@@ -7,6 +7,98 @@ use serde::{Deserialize, Serialize};
 const DEFAULT_VOLUME: f32 = 0.75;
 const DEFAULT_CACHE_LIMIT_MB: u64 = 250;
 
+/// Window backdrop rendering mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BackdropStyle {
+    /// Animated GPU Kawarp blurred album-art shader (matches ytm-rs).
+    #[default]
+    Kawarp,
+    /// Static blurred album-art shader (near-zero idle GPU/CPU cost).
+    StaticCover,
+    /// Soft multi-point radial ambient color glow.
+    AmbientGlow,
+    /// Minimal solid deep charcoal background.
+    SolidDark,
+}
+
+impl BackdropStyle {
+    pub const ALL: [Self; 4] = [
+        Self::Kawarp,
+        Self::StaticCover,
+        Self::AmbientGlow,
+        Self::SolidDark,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Kawarp => "Animated Cover Blur",
+            Self::StaticCover => "Static Cover Blur",
+            Self::AmbientGlow => "Ambient Color Glow",
+            Self::SolidDark => "Solid Dark",
+        }
+    }
+}
+
+/// Accent color preference for controls, progress bar, and highlights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentMode {
+    /// Automatically extracts a vivid accent hue from the active track's cover art.
+    #[default]
+    Dynamic,
+    SoundCloudOrange,
+    Crimson,
+    Violet,
+    Emerald,
+    Sky,
+}
+
+impl AccentMode {
+    pub const ALL: [Self; 6] = [
+        Self::Dynamic,
+        Self::SoundCloudOrange,
+        Self::Crimson,
+        Self::Violet,
+        Self::Emerald,
+        Self::Sky,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dynamic => "Dynamic (Cover)",
+            Self::SoundCloudOrange => "SoundCloud Orange",
+            Self::Crimson => "Crimson",
+            Self::Violet => "Violet",
+            Self::Emerald => "Emerald",
+            Self::Sky => "Sky Blue",
+        }
+    }
+
+    pub fn fixed_rgb(self) -> Option<[u8; 3]> {
+        match self {
+            Self::Dynamic => None,
+            Self::SoundCloudOrange => Some([255, 85, 0]),
+            Self::Crimson => Some([239, 68, 92]),
+            Self::Violet => Some([168, 85, 247]),
+            Self::Emerald => Some([52, 211, 153]),
+            Self::Sky => Some([56, 189, 248]),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+fn default_frameless() -> bool {
+    cfg!(target_os = "windows")
+}
+
 /// Persistent application settings stored in `config.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,6 +108,29 @@ pub struct AppConfig {
     pub volume: f32,
     pub prefer_hq: bool,
     pub audio_cache_limit_mb: u64,
+
+    // Audio & Equalizer
+    pub output_device: Option<String>,
+    #[serde(default = "default_one")]
+    pub playback_speed: f32,
+    pub eq_enabled: bool,
+    pub eq_gains: [f32; 10],
+    #[serde(default = "default_true")]
+    pub eq_no_clip: bool,
+
+    // Appearance
+    pub backdrop_style: BackdropStyle,
+    #[serde(default = "default_one")]
+    pub bg_brightness: f32,
+    pub accent_mode: AccentMode,
+    pub compact_rows: bool,
+    #[serde(default = "default_frameless")]
+    pub frameless_titlebar: bool,
+
+    // Window & System
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    pub sidebar_collapsed: bool,
 }
 
 impl Default for AppConfig {
@@ -26,6 +141,18 @@ impl Default for AppConfig {
             volume: DEFAULT_VOLUME,
             prefer_hq: true,
             audio_cache_limit_mb: DEFAULT_CACHE_LIMIT_MB,
+            output_device: None,
+            playback_speed: 1.0,
+            eq_enabled: false,
+            eq_gains: [0.0; 10],
+            eq_no_clip: true,
+            backdrop_style: BackdropStyle::Kawarp,
+            bg_brightness: 1.0,
+            accent_mode: AccentMode::Dynamic,
+            compact_rows: false,
+            frameless_titlebar: default_frameless(),
+            close_to_tray: true,
+            sidebar_collapsed: false,
         }
     }
 }
@@ -86,6 +213,11 @@ impl AppConfig {
             .as_deref()
             .and_then(normalize_oauth_token);
         cfg.volume = cfg.volume.clamp(0.0, 1.0);
+        cfg.playback_speed = cfg.playback_speed.clamp(0.5, 2.0);
+        cfg.bg_brightness = cfg.bg_brightness.clamp(0.4, 1.6);
+        for g in &mut cfg.eq_gains {
+            *g = if g.is_finite() { g.clamp(-12.0, 12.0) } else { 0.0 };
+        }
         cfg
     }
 
@@ -103,7 +235,6 @@ impl AppConfig {
         let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
         fs::write(&tmp, json).map_err(|e| format!("Failed to write temp config: {e}"))?;
         if let Err(err) = fs::rename(&tmp, path) {
-            // Windows rename cannot overwrite an existing target if a handle is open; remove and retry.
             let _ = fs::remove_file(path);
             if let Err(retry_err) = fs::rename(&tmp, path) {
                 let _ = fs::remove_file(&tmp);
@@ -151,6 +282,13 @@ mod tests {
             volume: 0.42,
             prefer_hq: true,
             audio_cache_limit_mb: 300,
+            playback_speed: 1.25,
+            eq_enabled: true,
+            eq_gains: [4.0, 3.0, 1.0, 0.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0],
+            backdrop_style: BackdropStyle::StaticCover,
+            accent_mode: AccentMode::Violet,
+            close_to_tray: false,
+            ..AppConfig::default()
         };
         cfg.save_to(&path).expect("save_to must succeed");
 
@@ -158,8 +296,34 @@ mod tests {
         assert_eq!(loaded.oauth_token.as_deref(), Some("2-test-token"));
         assert_eq!(loaded.client_id.as_deref(), Some("cid123"));
         assert!((loaded.volume - 0.42).abs() < 1e-5);
-        assert!(loaded.prefer_hq);
-        assert_eq!(loaded.audio_cache_limit_mb, 300);
+        assert!((loaded.playback_speed - 1.25).abs() < 1e-5);
+        assert!(loaded.eq_enabled);
+        assert_eq!(loaded.eq_gains[0], 4.0);
+        assert_eq!(loaded.backdrop_style, BackdropStyle::StaticCover);
+        assert_eq!(loaded.accent_mode, AccentMode::Violet);
+        assert!(!loaded.close_to_tray);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_v1_config_deserializes_with_safe_defaults() {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("motly_cfg_old_{}_{}", std::process::id(), seq));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{"oauth_token":"2-legacy","volume":0.8,"prefer_hq":true,"audio_cache_limit_mb":250}"#,
+        )
+        .unwrap();
+
+        let loaded = AppConfig::load_from(&path);
+        assert_eq!(loaded.oauth_token.as_deref(), Some("2-legacy"));
+        assert_eq!(loaded.playback_speed, 1.0);
+        assert!(loaded.close_to_tray);
+        assert!(loaded.eq_no_clip);
+        assert_eq!(loaded.backdrop_style, BackdropStyle::Kawarp);
 
         let _ = fs::remove_dir_all(&dir);
     }

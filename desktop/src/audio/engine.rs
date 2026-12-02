@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -7,6 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use cpal::traits::{DeviceTrait, HostTrait};
 use crossbeam_channel::Sender as CbSender;
 use rodio::mixer::Mixer;
 use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
@@ -18,19 +20,22 @@ use crate::audio::cache::{
     STREAM_WAITING,
 };
 use crate::audio::decode::{create_player_from_reader, is_ogg_opus};
+use crate::audio::eq::{EqParams, Gains};
+use crate::audio::headless::BgAction;
 use crate::models::{AppEvent, StreamQuality};
 
 const STREAM_START_BYTES: u64 = 128 * 1024;
 const DEVICE_RETRY_MIN_MS: u64 = 1_000;
 const DEVICE_RETRY_MAX_MS: u64 = 30_000;
 const DEVICE_INIT_WAIT_MS: u64 = 600;
-const WATCHER_INTERVAL_MS: u64 = 200;
-const STALL_THRESHOLD_MS: u64 = 2_500;
+const WATCHER_INTERVAL_MS: u64 = 500;
+const STALL_THRESHOLD_MS: u64 = 3_000;
 const STALL_COOLDOWN_MS: u64 = 10_000;
-const ENDED_SUPPRESS_MS: u64 = 1_000;
+const ENDED_SUPPRESS_MS: u64 = 1_200;
 
 enum AudioThreadCmd {
     Reconnect,
+    SwitchDevice(Option<String>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -58,13 +63,34 @@ fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Streaming low-RAM audio engine backed by `rodio` + `cpal`.
+/// Lists available OS audio output device names for the Settings device selector.
+pub fn list_output_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let Ok(devices) = host.output_devices() else {
+        return Vec::new();
+    };
+    let mut names = BTreeSet::new();
+    for dev in devices {
+        if let Ok(desc) = dev.description() {
+            let name = desc.name().trim().to_string();
+            if !name.is_empty() {
+                names.insert(name);
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+/// Streaming low-RAM audio engine backed by `rodio` + `cpal` + lock-free 10-band EQ.
 /// Holds only file paths on disk (never full-track byte buffers in RAM).
 #[derive(Clone)]
 pub struct AudioEngine {
     player: Arc<Mutex<Option<Player>>>,
     mixer: Arc<Mutex<Mixer>>,
     volume: Arc<Mutex<f32>>,
+    speed: Arc<Mutex<f32>>,
+    selected_device: Arc<Mutex<Option<String>>>,
+    eq_params: Arc<EqParams>,
     active: Arc<Mutex<Option<ActiveSource>>>,
     position_secs: Arc<Mutex<f64>>,
     has_track: Arc<AtomicBool>,
@@ -75,6 +101,8 @@ pub struct AudioEngine {
     device_reconnected: Arc<AtomicBool>,
     load_gen: Arc<AtomicU64>,
     audio_tx: Sender<AudioThreadCmd>,
+    bg_tx: Arc<Mutex<Option<CbSender<BgAction>>>>,
+    window_hidden: Arc<AtomicBool>,
     pub cache: AudioCache,
 }
 
@@ -85,7 +113,8 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn open_default_device_sink(
+fn open_device_sink(
+    preferred_name: Option<&str>,
     reconnect_tx: &Sender<AudioThreadCmd>,
     error_flag: &Arc<AtomicBool>,
 ) -> Result<MixerDeviceSink, String> {
@@ -94,8 +123,30 @@ fn open_default_device_sink(
     let tx = reconnect_tx.clone();
     let err_flag = error_flag.clone();
 
-    let mut sink = DeviceSinkBuilder::from_default_device()
-        .map_err(|e| format!("Audio device error: {e}"))?
+    let builder = if let Some(target_name) = preferred_name.filter(|s| !s.trim().is_empty()) {
+        let host = cpal::default_host();
+        let matched = host
+            .output_devices()
+            .ok()
+            .and_then(|mut devs| {
+                devs.find(|d| {
+                    d.description()
+                        .ok()
+                        .is_some_and(|desc| desc.name() == target_name)
+                })
+            });
+        match matched {
+            Some(dev) => DeviceSinkBuilder::from_device(dev)
+                .map_err(|e| format!("Audio device error: {e}"))?,
+            None => DeviceSinkBuilder::from_default_device()
+                .map_err(|e| format!("Audio device error: {e}"))?,
+        }
+    } else {
+        DeviceSinkBuilder::from_default_device()
+            .map_err(|e| format!("Audio device error: {e}"))?
+    };
+
+    let mut sink = builder
         .with_error_callback(move |_err: cpal::StreamError| {
             err_flag.store(true, Ordering::Relaxed);
             if !sent_clone.swap(true, Ordering::Relaxed) {
@@ -109,10 +160,15 @@ fn open_default_device_sink(
 }
 
 impl AudioEngine {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cache_dir: PathBuf,
         initial_volume: f32,
+        initial_speed: f32,
+        initial_device: Option<String>,
+        eq_params: Arc<EqParams>,
         event_tx: CbSender<AppEvent>,
+        window_hidden: Arc<AtomicBool>,
         repaint_notify: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<AudioThreadCmd>();
@@ -125,19 +181,22 @@ impl AudioEngine {
             NonZeroU32::new(48_000).unwrap(),
         );
         let shared_mixer = Arc::new(Mutex::new(silent_mixer));
+        let selected_device = Arc::new(Mutex::new(initial_device.clone()));
 
         let mixer_thread = shared_mixer.clone();
         let ready_thread = device_ready.clone();
         let err_thread = device_error.clone();
         let reconn_thread = device_reconnected.clone();
         let tx_thread = cmd_tx.clone();
+        let dev_thread = selected_device.clone();
 
         let _ = std::thread::Builder::new()
             .name("audio-output".into())
             .spawn(move || {
                 let mut retry_ms = DEVICE_RETRY_MIN_MS;
                 let mut sink = loop {
-                    match open_default_device_sink(&tx_thread, &err_thread) {
+                    let wanted = lock_unpoisoned(&dev_thread).clone();
+                    match open_device_sink(wanted.as_deref(), &tx_thread, &err_thread) {
                         Ok(s) => break s,
                         Err(_) => {
                             err_thread.store(true, Ordering::Relaxed);
@@ -152,20 +211,25 @@ impl AudioEngine {
                 reconn_thread.store(true, Ordering::Release);
 
                 while let Ok(cmd) = cmd_rx.recv() {
-                    match cmd {
+                    let wanted = match cmd {
                         AudioThreadCmd::Reconnect => {
-                            std::thread::sleep(Duration::from_millis(400));
-                            if let Ok(new_sink) = open_default_device_sink(&tx_thread, &err_thread)
-                            {
-                                *lock_unpoisoned(&mixer_thread) = new_sink.mixer().clone();
-                                drop(std::mem::replace(&mut sink, new_sink));
-                                err_thread.store(false, Ordering::Relaxed);
-                                ready_thread.store(true, Ordering::Release);
-                                reconn_thread.store(true, Ordering::Release);
-                            } else {
-                                err_thread.store(true, Ordering::Relaxed);
-                            }
+                            std::thread::sleep(Duration::from_millis(350));
+                            lock_unpoisoned(&dev_thread).clone()
                         }
+                        AudioThreadCmd::SwitchDevice(new_dev) => {
+                            *lock_unpoisoned(&dev_thread) = new_dev.clone();
+                            new_dev
+                        }
+                    };
+                    if let Ok(new_sink) = open_device_sink(wanted.as_deref(), &tx_thread, &err_thread)
+                    {
+                        *lock_unpoisoned(&mixer_thread) = new_sink.mixer().clone();
+                        drop(std::mem::replace(&mut sink, new_sink));
+                        err_thread.store(false, Ordering::Relaxed);
+                        ready_thread.store(true, Ordering::Release);
+                        reconn_thread.store(true, Ordering::Release);
+                    } else {
+                        err_thread.store(true, Ordering::Relaxed);
                     }
                 }
             });
@@ -174,6 +238,9 @@ impl AudioEngine {
             player: Arc::new(Mutex::new(None)),
             mixer: shared_mixer,
             volume: Arc::new(Mutex::new(initial_volume.clamp(0.0, 1.0))),
+            speed: Arc::new(Mutex::new(initial_speed.clamp(0.5, 2.0))),
+            selected_device,
+            eq_params,
             active: Arc::new(Mutex::new(None)),
             position_secs: Arc::new(Mutex::new(0.0)),
             has_track: Arc::new(AtomicBool::new(false)),
@@ -184,11 +251,17 @@ impl AudioEngine {
             device_reconnected,
             load_gen: Arc::new(AtomicU64::new(0)),
             audio_tx: cmd_tx,
+            bg_tx: Arc::new(Mutex::new(None)),
+            window_hidden,
             cache: AudioCache::new(cache_dir),
         };
 
         engine.spawn_watcher(event_tx, repaint_notify);
         engine
+    }
+
+    pub fn attach_headless_tx(&self, tx: CbSender<BgAction>) {
+        *lock_unpoisoned(&self.bg_tx) = Some(tx);
     }
 
     fn spawn_watcher(
@@ -245,8 +318,14 @@ impl AudioEngine {
                             && !suppressed
                             && !engine.ended_notified.swap(true, Ordering::Relaxed)
                         {
-                            let _ = event_tx.send(AppEvent::AudioEnded);
-                            repaint_notify();
+                            if engine.window_hidden.load(Ordering::Acquire) {
+                                if let Some(ref tx) = *lock_unpoisoned(&engine.bg_tx) {
+                                    let _ = tx.send(BgAction::AudioEnded);
+                                }
+                            } else {
+                                let _ = event_tx.send(AppEvent::AudioEnded);
+                                repaint_notify();
+                            }
                         }
                         continue;
                     }
@@ -366,7 +445,55 @@ impl AudioEngine {
             File::open(path).map_err(|e| format!("Failed to reopen {}: {e}", path.display()))?;
         let mixer = lock_unpoisoned(&self.mixer).clone();
         let vol = *lock_unpoisoned(&self.volume);
-        create_player_from_reader(file, byte_len, true, opus, &mixer, vol, start_paused)
+        let speed = *lock_unpoisoned(&self.speed);
+        create_player_from_reader(
+            file,
+            byte_len,
+            true,
+            opus,
+            &mixer,
+            vol,
+            speed,
+            self.eq_params.clone(),
+            start_paused,
+        )
+    }
+
+    pub fn set_output_device(&self, device_name: Option<String>) {
+        let _ = self.audio_tx.send(AudioThreadCmd::SwitchDevice(device_name));
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        let clamped = speed.clamp(0.5, 2.0);
+        *lock_unpoisoned(&self.speed) = clamped;
+        if let Some(ref p) = *lock_unpoisoned(&self.player) {
+            p.set_speed(clamped);
+        }
+    }
+
+    pub fn set_eq(&self, enabled: bool, gains: &Gains, no_clip: bool) {
+        self.eq_params.set(enabled, gains, no_clip);
+    }
+
+    pub fn eq_active(&self) -> bool {
+        self.eq_params.is_active()
+    }
+
+    pub fn active_track_id(&self) -> Option<u64> {
+        lock_unpoisoned(&self.active).as_ref().map(|a| a.track_id)
+    }
+
+    pub fn cache_stats(&self) -> (u64, usize) {
+        self.cache.stats()
+    }
+
+    pub fn clear_cache(&self) -> Result<usize, String> {
+        self.cache.clear(self.active_track_id())
+    }
+
+    #[allow(dead_code)]
+    pub fn selected_device(&self) -> Option<String> {
+        lock_unpoisoned(&self.selected_device).clone()
     }
 
     /// Plays a track by ID: uses disk cache immediately if present, otherwise streams via
@@ -496,10 +623,17 @@ impl AudioEngine {
                                     .map_err(|e| format!("GrowingReader failed: {e}"))?;
                                 let mixer = lock_unpoisoned(&engine_for_decode.mixer).clone();
                                 let vol = *lock_unpoisoned(&engine_for_decode.volume);
-                                // Always use seekable = false for live GrowingReader streams so
-                                // Symphonia streams HLS fMP4/MP3 incrementally without seeking to EOF.
+                                let speed = *lock_unpoisoned(&engine_for_decode.speed);
                                 create_player_from_reader(
-                                    reader, total, false, opus, &mixer, vol, false,
+                                    reader,
+                                    total,
+                                    false,
+                                    opus,
+                                    &mixer,
+                                    vol,
+                                    speed,
+                                    engine_for_decode.eq_params.clone(),
+                                    false,
                                 )
                             })
                             .await
@@ -533,8 +667,6 @@ impl AudioEngine {
                                     break;
                                 }
                                 Err(_) => {
-                                    // Container needs the complete file (e.g. moov at tail):
-                                    // stop re-probing in a tight loop and wait for full download.
                                     live_probe_failed = true;
                                 }
                             }
@@ -700,8 +832,6 @@ impl AudioEngine {
             }
         }
 
-        // Fallback when container requires reopen (e.g. unseekable live stream that now finished):
-        // reopen from disk with seekable = true without loading full file into RAM.
         let (path, was_paused) = {
             let active = lock_unpoisoned(&self.active);
             let Some(ref src) = *active else {

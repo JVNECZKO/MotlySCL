@@ -1,12 +1,17 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(target_os = "windows")]
+use std::sync::Mutex;
 
 use crossbeam_channel::Sender;
+
+use crate::audio::headless::BgAction;
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
-    ToggleWindow,
+    HideRequested,
+    ShowRequested,
     PlayPause,
     Next,
     Previous,
@@ -19,7 +24,6 @@ mod win {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         PostMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE,
     };
@@ -27,16 +31,22 @@ mod win {
     const ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
     pub struct TrayController {
-        _tray: TrayIcon,
+        tray: TrayIcon,
+        item_toggle: MenuItem,
+        item_play: MenuItem,
         hwnd: isize,
-        visible: Arc<AtomicBool>,
+        hidden: Arc<AtomicBool>,
         quit_flag: Arc<AtomicBool>,
+        bg_tx: Arc<Mutex<Option<Sender<BgAction>>>>,
+        last_tooltip: Mutex<String>,
+        last_playing: AtomicBool,
     }
 
     impl TrayController {
         pub fn init(
             hwnd: Option<isize>,
             action_tx: Sender<TrayAction>,
+            hidden: Arc<AtomicBool>,
             repaint: Arc<dyn Fn() + Send + Sync>,
         ) -> Option<Self> {
             let hwnd = hwnd?;
@@ -45,7 +55,7 @@ mod win {
             let icon = Icon::from_rgba(img.into_raw(), w, h).ok()?;
 
             let menu = Menu::new();
-            let item_toggle = MenuItem::new("Show / Hide", true, None);
+            let item_toggle = MenuItem::new("Hide MotlySCL", true, None);
             let item_play = MenuItem::new("Play / Pause", true, None);
             let item_next = MenuItem::new("Next Track", true, None);
             let item_prev = MenuItem::new("Previous Track", true, None);
@@ -73,10 +83,12 @@ mod win {
                 .build()
                 .ok()?;
 
-            let visible = Arc::new(AtomicBool::new(true));
             let quit_flag = Arc::new(AtomicBool::new(false));
+            let bg_tx: Arc<Mutex<Option<Sender<BgAction>>>> = Arc::new(Mutex::new(None));
 
-            let vis_click = visible.clone();
+            // Left click on tray icon: always restores window cleanly if hidden, or requests
+            // clean 2-frame drained hide if visible (never triggers eframe ControlFlow::Poll!).
+            let hid_click = hidden.clone();
             let tx_click = action_tx.clone();
             let repaint_click = repaint.clone();
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
@@ -86,33 +98,64 @@ mod win {
                     ..
                 } = event
                 {
-                    toggle_hwnd(hwnd, &vis_click);
-                    let _ = tx_click.send(TrayAction::ToggleWindow);
-                    repaint_click();
+                    if hid_click.load(Ordering::Acquire) {
+                        show_hwnd(hwnd, &hid_click);
+                        let _ = tx_click.send(TrayAction::ShowRequested);
+                        repaint_click();
+                    } else {
+                        let _ = tx_click.send(TrayAction::HideRequested);
+                        repaint_click();
+                    }
                 }
             }));
 
-            let vis_menu = visible.clone();
+            let hid_menu = hidden.clone();
             let quit_menu = quit_flag.clone();
+            let bg_menu = bg_tx.clone();
             MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
                 if event.id == id_toggle {
-                    toggle_hwnd(hwnd, &vis_menu);
-                    let _ = action_tx.send(TrayAction::ToggleWindow);
-                    repaint();
+                    if hid_menu.load(Ordering::Acquire) {
+                        show_hwnd(hwnd, &hid_menu);
+                        let _ = action_tx.send(TrayAction::ShowRequested);
+                        repaint();
+                    } else {
+                        let _ = action_tx.send(TrayAction::HideRequested);
+                        repaint();
+                    }
                 } else if event.id == id_play {
-                    let _ = action_tx.send(TrayAction::PlayPause);
-                    repaint();
+                    if hid_menu.load(Ordering::Acquire) {
+                        if let Some(ref tx) = *bg_menu.lock().unwrap_or_else(|e| e.into_inner()) {
+                            let _ = tx.send(BgAction::Toggle);
+                        }
+                    } else {
+                        let _ = action_tx.send(TrayAction::PlayPause);
+                        repaint();
+                    }
                 } else if event.id == id_next {
-                    let _ = action_tx.send(TrayAction::Next);
-                    repaint();
+                    if hid_menu.load(Ordering::Acquire) {
+                        if let Some(ref tx) = *bg_menu.lock().unwrap_or_else(|e| e.into_inner()) {
+                            let _ = tx.send(BgAction::Next);
+                        }
+                    } else {
+                        let _ = action_tx.send(TrayAction::Next);
+                        repaint();
+                    }
                 } else if event.id == id_prev {
-                    let _ = action_tx.send(TrayAction::Previous);
-                    repaint();
+                    if hid_menu.load(Ordering::Acquire) {
+                        if let Some(ref tx) = *bg_menu.lock().unwrap_or_else(|e| e.into_inner()) {
+                            let _ = tx.send(BgAction::Previous);
+                        }
+                    } else {
+                        let _ = action_tx.send(TrayAction::Previous);
+                        repaint();
+                    }
                 } else if event.id == id_quit {
                     quit_menu.store(true, Ordering::Release);
                     let _ = action_tx.send(TrayAction::Quit);
-                    // Wake hidden Win32 window message pump immediately so exit runs cleanly.
+                    // Un-hide before WM_CLOSE so winit always delivers Redraw/Close cleanly.
+                    hid_menu.store(false, Ordering::Release);
                     unsafe {
+                        ShowWindow(hwnd as HWND, SW_SHOW);
                         PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
                     }
                     repaint();
@@ -120,50 +163,85 @@ mod win {
             }));
 
             Some(Self {
-                _tray: tray,
+                tray,
+                item_toggle,
+                item_play,
                 hwnd,
-                visible,
+                hidden,
                 quit_flag,
+                bg_tx,
+                last_tooltip: Mutex::new("MotlySCL".to_string()),
+                last_playing: AtomicBool::new(false),
             })
         }
 
-        pub fn hide(&self) {
-            hide_hwnd(self.hwnd, &self.visible);
+        pub fn attach_headless_tx(&self, tx: Sender<BgAction>) {
+            *self.bg_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         }
 
-        pub fn is_visible(&self) -> bool {
-            self.visible.load(Ordering::Acquire)
+        /// Hides the window cleanly WITHOUT calling `SetProcessWorkingSetSize(-1, -1)`
+        /// (which previously evicted resident pages to 2.9 MB and caused constant page-fault CPU churn).
+        pub fn hide_now(&self) {
+            self.hidden.store(true, Ordering::Release);
+            self.item_toggle.set_text("Show MotlySCL");
+            unsafe {
+                ShowWindow(self.hwnd as HWND, SW_HIDE);
+            }
+        }
+
+        pub fn mark_shown(&self) {
+            self.item_toggle.set_text("Hide MotlySCL");
         }
 
         pub fn quit_requested(&self) -> bool {
             self.quit_flag.load(Ordering::Acquire)
         }
-    }
 
-    fn hide_hwnd(hwnd: isize, visible: &AtomicBool) {
-        unsafe {
-            ShowWindow(hwnd as HWND, SW_HIDE);
-            // Encourage Windows to trim idle pages when minimized to system tray.
-            SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        pub fn update_now_playing(&self, track: Option<(&str, &str)>, playing: bool) {
+            let prev_playing = self.last_playing.swap(playing, Ordering::Relaxed);
+            if prev_playing != playing {
+                self.item_play
+                    .set_text(if playing { "Pause" } else { "Play" });
+            }
+            let next_tip = match track {
+                Some((title, artist)) if !artist.is_empty() => {
+                    let s = format!("MotlySCL — {title} ({artist})");
+                    truncate_win_tooltip(&s)
+                }
+                Some((title, _)) => truncate_win_tooltip(&format!("MotlySCL — {title}")),
+                None => "MotlySCL".to_string(),
+            };
+            let mut guard = self.last_tooltip.lock().unwrap_or_else(|e| e.into_inner());
+            if *guard != next_tip {
+                *guard = next_tip.clone();
+                let _ = self.tray.set_tooltip(Some(next_tip));
+            }
         }
-        visible.store(false, Ordering::Release);
     }
 
-    fn show_hwnd(hwnd: isize, visible: &AtomicBool) {
+    fn show_hwnd(hwnd: isize, hidden: &AtomicBool) {
+        hidden.store(false, Ordering::Release);
         unsafe {
             ShowWindow(hwnd as HWND, SW_SHOW);
             ShowWindow(hwnd as HWND, SW_RESTORE);
             SetForegroundWindow(hwnd as HWND);
         }
-        visible.store(true, Ordering::Release);
     }
 
-    fn toggle_hwnd(hwnd: isize, visible: &AtomicBool) {
-        if visible.load(Ordering::Acquire) {
-            hide_hwnd(hwnd, visible);
-        } else {
-            show_hwnd(hwnd, visible);
+    fn truncate_win_tooltip(s: &str) -> String {
+        // Windows NOTIFYICONDATAW.szTip ceiling is 127 UTF-16 code units.
+        let mut out = String::new();
+        let mut units = 0usize;
+        for ch in s.chars() {
+            let u = ch.len_utf16();
+            if units + u > 124 {
+                out.push('…');
+                break;
+            }
+            out.push(ch);
+            units += u;
         }
+        out
     }
 }
 
@@ -172,7 +250,7 @@ mod stub {
     use super::*;
 
     pub struct TrayController {
-        visible: Arc<AtomicBool>,
+        hidden: Arc<AtomicBool>,
         quit_flag: Arc<AtomicBool>,
     }
 
@@ -180,25 +258,28 @@ mod stub {
         pub fn init(
             _hwnd: Option<isize>,
             _action_tx: Sender<TrayAction>,
+            hidden: Arc<AtomicBool>,
             _repaint: Arc<dyn Fn() + Send + Sync>,
         ) -> Option<Self> {
             Some(Self {
-                visible: Arc::new(AtomicBool::new(true)),
+                hidden,
                 quit_flag: Arc::new(AtomicBool::new(false)),
             })
         }
 
-        pub fn hide(&self) {
-            self.visible.store(false, Ordering::Release);
+        pub fn attach_headless_tx(&self, _tx: Sender<BgAction>) {}
+
+        pub fn hide_now(&self) {
+            self.hidden.store(true, Ordering::Release);
         }
 
-        pub fn is_visible(&self) -> bool {
-            self.visible.load(Ordering::Acquire)
-        }
+        pub fn mark_shown(&self) {}
 
         pub fn quit_requested(&self) -> bool {
             self.quit_flag.load(Ordering::Acquire)
         }
+
+        pub fn update_now_playing(&self, _track: Option<(&str, &str)>, _playing: bool) {}
     }
 }
 

@@ -1,4 +1,11 @@
+use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "windows")]
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
 use crossbeam_channel::Sender;
+
+use crate::audio::headless::BgAction;
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone)]
@@ -29,6 +36,7 @@ pub enum MediaCmd {
 #[derive(Clone)]
 pub struct MediaController {
     tx: Option<std::sync::mpsc::Sender<MediaCmd>>,
+    bg_tx: Arc<Mutex<Option<Sender<BgAction>>>>,
 }
 
 #[cfg(target_os = "windows")]
@@ -45,7 +53,8 @@ impl MediaController {
     pub fn start(
         hwnd: Option<*mut std::ffi::c_void>,
         action_tx: Sender<MediaAction>,
-        repaint: std::sync::Arc<dyn Fn() + Send + Sync>,
+        window_hidden: Arc<AtomicBool>,
+        repaint: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         use std::time::Duration;
 
@@ -57,16 +66,18 @@ impl MediaController {
             CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED,
         };
 
-        // Guard against missing HWND: souvlaki calls `config.hwnd.expect(...)` on Windows!
+        let bg_tx: Arc<Mutex<Option<Sender<BgAction>>>> = Arc::new(Mutex::new(None));
+
         let Some(hwnd_raw) = hwnd else {
-            return Self { tx: None };
+            return Self { tx: None, bg_tx };
         };
         let hwnd_addr = hwnd_raw as usize;
         if hwnd_addr == 0 {
-            return Self { tx: None };
+            return Self { tx: None, bg_tx };
         }
 
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<MediaCmd>();
+        let bg_tx_cb = bg_tx.clone();
 
         let spawned = std::thread::Builder::new()
             .name("media-controls".into())
@@ -103,8 +114,16 @@ impl MediaController {
                                 _ => None,
                             };
                             if let Some(action) = mapped {
-                                let _ = action_tx.send(action);
-                                repaint();
+                                if window_hidden.load(Ordering::Acquire) {
+                                    if let Some(ref tx) =
+                                        *bg_tx_cb.lock().unwrap_or_else(|e| e.into_inner())
+                                    {
+                                        let _ = tx.send(BgAction::from(action));
+                                    }
+                                } else {
+                                    let _ = action_tx.send(action);
+                                    repaint();
+                                }
                             }
                         });
 
@@ -151,9 +170,12 @@ impl MediaController {
             });
 
         if spawned.is_ok() {
-            Self { tx: Some(cmd_tx) }
+            Self {
+                tx: Some(cmd_tx),
+                bg_tx,
+            }
         } else {
-            Self { tx: None }
+            Self { tx: None, bg_tx }
         }
     }
 
@@ -161,9 +183,17 @@ impl MediaController {
     pub fn start(
         _hwnd: Option<*mut std::ffi::c_void>,
         _action_tx: Sender<MediaAction>,
-        _repaint: std::sync::Arc<dyn Fn() + Send + Sync>,
+        _window_hidden: Arc<AtomicBool>,
+        _repaint: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
-        Self { tx: None }
+        Self {
+            tx: None,
+            bg_tx: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn attach_headless_tx(&self, tx: Sender<BgAction>) {
+        *self.bg_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     }
 
     pub fn set_metadata(&self, title: &str, artist: &str, duration_secs: f64) {

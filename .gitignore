@@ -12,9 +12,10 @@ cache/
 .env.*
 *.log
 
-# OS & editor files
+# OS, editor & local debug screenshots
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
 .serena/
+Screenshot*.png

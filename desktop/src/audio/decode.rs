@@ -2,12 +2,15 @@ use std::collections::VecDeque;
 use std::io::{BufReader, Read, Seek};
 use std::num::NonZero;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
 use std::time::Duration;
 
 use opus_decoder::OpusDecoder;
 use rodio::mixer::Mixer;
 use rodio::source::SeekError;
 use rodio::{Decoder, Player, Source};
+
+use crate::audio::eq::{EqParams, EqSource};
 
 const READ_BUF_CAPACITY: usize = 64 * 1024;
 const OPUS_SAMPLE_RATE: u32 = 48_000;
@@ -319,6 +322,7 @@ impl<R: Read + Seek> Source for OpusSource<R> {
 /// `seekable` MUST be `false` for in-progress live streams (`GrowingReader`, especially HLS fMP4
 /// where `byte_len == 0`): Symphonia's `IsoMp4Reader` errors with `SeekError(Unseekable)` when
 /// `is_seekable == true` without a known `byte_len`, which makes rodio hit `unreachable!()`.
+#[allow(clippy::too_many_arguments)]
 pub fn create_player_from_reader<R>(
     reader: R,
     byte_len: u64,
@@ -326,6 +330,8 @@ pub fn create_player_from_reader<R>(
     opus: bool,
     mixer: &Mixer,
     volume: f32,
+    speed: f32,
+    eq_params: Arc<EqParams>,
     start_paused: bool,
 ) -> Result<(Player, Option<f64>), String>
 where
@@ -333,6 +339,7 @@ where
 {
     let player = Player::connect_new(mixer);
     player.set_volume(volume.clamp(0.0, 1.0));
+    player.set_speed(speed.clamp(0.5, 2.0));
     if start_paused {
         player.pause();
     }
@@ -343,7 +350,7 @@ where
             .map_err(|_| "Opus decoder init panicked".to_string())??;
         let safe = PanicSafeSource::try_new(source)?;
         let dur = safe.total_duration().map(|d| d.as_secs_f64());
-        player.append(safe);
+        player.append(EqSource::new(safe, eq_params));
         dur
     } else {
         let enable_seek = seekable && byte_len > 0;
@@ -358,7 +365,7 @@ where
             .map_err(|e| format!("Failed to decode stream: {e}"))?;
         let safe = PanicSafeSource::try_new(source)?;
         let dur = safe.total_duration().map(|d| d.as_secs_f64());
-        player.append(safe);
+        player.append(EqSource::new(safe, eq_params));
         dur
     };
 
@@ -392,6 +399,7 @@ mod tests {
         ftyp.extend_from_slice(b"iso5mp41");
 
         let mixer = test_mixer();
+        let eq = Arc::new(EqParams::default());
         let res = create_player_from_reader(
             Cursor::new(ftyp),
             0,
@@ -399,6 +407,8 @@ mod tests {
             false,
             &mixer,
             0.5,
+            1.0,
+            eq,
             true,
         );
         assert!(res.is_err(), "partial header without audio must return Err cleanly");
@@ -407,6 +417,7 @@ mod tests {
     #[test]
     fn corrupt_stream_returns_err_without_panic() {
         let mixer = test_mixer();
+        let eq = Arc::new(EqParams::default());
         let junk = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01, 0x02, 0x03];
         let res = create_player_from_reader(
             Cursor::new(junk),
@@ -415,6 +426,8 @@ mod tests {
             false,
             &mixer,
             0.5,
+            1.0,
+            eq,
             true,
         );
         assert!(res.is_err());

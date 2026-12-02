@@ -2,9 +2,16 @@ use std::collections::{HashMap, HashSet};
 
 use reqwest::Method;
 use serde::Deserialize;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::api::{SoundCloudClient, SC_API_V2};
 use crate::models::{Playlist, Track};
+
+/// Normalizes text to Unicode NFC so Vietnamese combining diacritics render
+/// cleanly on precomposed glyphs in `egui` without drifting off base letters.
+pub fn normalize_nfc(raw: &str) -> String {
+    raw.trim().nfc().collect()
+}
 
 #[derive(Debug, Deserialize)]
 struct RawUserDto {
@@ -96,7 +103,7 @@ pub fn compact_artwork_url(url: Option<&str>) -> Option<String> {
 }
 
 fn map_raw_track(raw: RawTrackDto, force_liked: bool) -> Option<Track> {
-    let title = raw.title?.trim().to_string();
+    let title = normalize_nfc(raw.title.as_deref()?);
     if title.is_empty() {
         return None;
     }
@@ -105,17 +112,15 @@ fn map_raw_track(raw: RawTrackDto, force_liked: bool) -> Option<Track> {
         .publisher_metadata
         .as_ref()
         .and_then(|p| p.artist.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .map(normalize_nfc)
+        .filter(|s| !s.is_empty());
 
     let uploader = raw
         .user
         .as_ref()
         .and_then(|u| u.username.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .map(normalize_nfc)
+        .filter(|s| !s.is_empty());
 
     let artist = publisher_artist
         .or(uploader)
@@ -236,8 +241,9 @@ impl SoundCloudClient {
                 .user
                 .as_ref()
                 .and_then(|u| u.username.as_deref())
-                .unwrap_or("Unknown")
-                .to_string();
+                .map(normalize_nfc)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Unknown".to_string());
             let first_art = raw
                 .tracks
                 .first()
@@ -251,9 +257,16 @@ impl SoundCloudClient {
                 .filter_map(|t| map_raw_track(t, false))
                 .collect();
 
+            let pl_title = raw
+                .title
+                .as_deref()
+                .map(normalize_nfc)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Untitled Playlist".to_string());
+
             playlists.push(Playlist {
                 id: raw.id,
-                title: raw.title.unwrap_or_else(|| "Untitled Playlist".to_string()),
+                title: pl_title,
                 creator,
                 artwork_url,
                 track_count,
@@ -328,5 +341,11 @@ mod tests {
             Some("https://i1.sndcdn.com/avatars-0001-t200x200.png")
         );
         assert_eq!(compact_artwork_url(Some("")), None);
+    }
+
+    #[test]
+    fn normalize_nfc_composes_vietnamese_diacritics() {
+        let nfd = "  Gỡ choa\u{0301}ng ca\u{0301} đâ\u{0300}u - NGHE\u{0300}O THÌ  ";
+        assert_eq!(normalize_nfc(nfd), "Gỡ choáng cá đầu - NGHÈO THÌ");
     }
 }

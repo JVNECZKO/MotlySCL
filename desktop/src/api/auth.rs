@@ -2,6 +2,7 @@ use regex::Regex;
 use reqwest::{Client, Method};
 use serde::Deserialize;
 
+use crate::api::catalog::normalize_nfc;
 use crate::api::{SoundCloudClient, SC_API_V2, SC_BASE_URL};
 use crate::models::User;
 
@@ -121,7 +122,7 @@ impl SoundCloudClient {
 
         Ok(User {
             id: me.id,
-            username: me.username,
+            username: normalize_nfc(&me.username),
             avatar_url: me.avatar_url,
             permalink_url: me.permalink_url,
             subscription_plan: plan_name,

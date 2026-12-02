@@ -66,7 +66,7 @@ fn main() -> eframe::Result<()> {
         .parent()
         .map(|p| p.join("crash.log"))
         .unwrap_or_else(|| PathBuf::from("crash.log"));
-    install_panic_logger(log_path);
+    install_panic_logger(log_path.clone());
 
     let cfg = config::AppConfig::load_from(&cfg_path);
 
@@ -77,10 +77,13 @@ fn main() -> eframe::Result<()> {
         .build()
         .expect("failed to build Tokio runtime");
 
+    let frameless_win = cfg.frameless_titlebar
+        || (cfg!(feature = "demo-capture") && std::env::var_os("MOTLY_DEMO_VIEW").is_some());
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("MotlySCL")
+        .with_decorations(!frameless_win)
         .with_inner_size([1180.0, 760.0])
-        .with_min_inner_size([880.0, 560.0]);
+        .with_min_inner_size([860.0, 540.0]);
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -98,7 +101,12 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             Ok(Box::new(ui::MotlyApp::new(
-                cc, rt_handle, cfg_path, cache_dir, cfg,
+                cc,
+                rt_handle,
+                cfg_path,
+                cache_dir,
+                log_path,
+                cfg,
             )))
         }),
     )

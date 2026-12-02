@@ -1,6 +1,11 @@
 use std::sync::Arc;
 
-use egui::{Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Stroke, Visuals};
+use egui::{
+    Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Stroke,
+    Visuals,
+};
+
+use crate::config::AccentMode;
 
 const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(
@@ -11,28 +16,24 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     )
 }
 
-// ── Liquid Glass + ytm-rs Dark Palette ────────────────────────────────────────
-pub const BG_BASE: Color32 = Color32::from_rgb(9, 9, 12);
-pub const GLASS_SIDEBAR: Color32 = rgba(16, 16, 21, 214);
-pub const GLASS_STAGE: Color32 = rgba(14, 14, 19, 188);
-pub const GLASS_PLAYER: Color32 = rgba(20, 20, 27, 238);
-pub const GLASS_MODAL: Color32 = rgba(22, 22, 30, 248);
+// ── ytm-rs Seamless Translucent Dark Palette ──────────────────────────────────
+pub const BG_BASE: Color32 = Color32::from_rgb(10, 10, 14);
+pub const SURFACE_SIDEBAR: Color32 = rgba(8, 8, 12, 118);
+pub const SURFACE_PLAYER: Color32 = rgba(12, 12, 17, 206);
+pub const GLASS_MODAL: Color32 = rgba(20, 20, 27, 248);
 pub const GLASS_INPUT: Color32 = rgba(255, 255, 255, 16);
 
 pub const ACCENT: Color32 = Color32::from_rgb(255, 85, 0);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(255, 110, 38);
-
-pub const TEXT_PRIMARY: Color32 = rgba(245, 245, 248, 245);
-pub const TEXT_SECONDARY: Color32 = rgba(205, 207, 218, 175);
-pub const TEXT_MUTED: Color32 = rgba(185, 188, 202, 110);
+pub const TEXT_PRIMARY: Color32 = rgba(246, 246, 250, 248);
+pub const TEXT_SECONDARY: Color32 = rgba(206, 208, 220, 178);
+pub const TEXT_MUTED: Color32 = rgba(182, 185, 200, 116);
 
 pub const GREEN_GO: Color32 = Color32::from_rgb(52, 211, 153);
 pub const ERROR_RED: Color32 = Color32::from_rgb(248, 113, 113);
 
-pub const RADIUS_PANEL: CornerRadius = CornerRadius::same(16);
-pub const RADIUS_BAR: CornerRadius = CornerRadius::same(18);
-pub const RADIUS_CARD: CornerRadius = CornerRadius::same(12);
-pub const RADIUS_ROW: CornerRadius = CornerRadius::same(10);
+pub const RADIUS_PANEL: CornerRadius = CornerRadius::same(14);
+pub const RADIUS_CARD: CornerRadius = CornerRadius::same(10);
+pub const RADIUS_ROW: CornerRadius = CornerRadius::same(8);
 
 pub fn glass(alpha: f32) -> Color32 {
     Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
@@ -47,15 +48,39 @@ pub fn with_alpha(c: Color32, alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
+pub fn resolve_accent(mode: AccentMode, extracted: Option<Color32>) -> Color32 {
+    match mode.fixed_rgb() {
+        Some([r, g, b]) => Color32::from_rgb(r, g, b),
+        None => extracted.unwrap_or(ACCENT),
+    }
+}
+
+/// Smoothly interpolates colors and guarantees exact convergence (prevents u8 fixed-point stalls).
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
-    let u = 1.0 - t;
+    let step = |x: u8, y: u8| -> u8 {
+        let diff = y as i16 - x as i16;
+        if diff.abs() <= 1 {
+            return y;
+        }
+        let next = (x as f32 + diff as f32 * t).round() as i16;
+        if next == x as i16 {
+            (x as i16 + diff.signum()).clamp(0, 255) as u8
+        } else {
+            next.clamp(0, 255) as u8
+        }
+    };
     Color32::from_rgba_unmultiplied(
-        (a.r() as f32 * u + b.r() as f32 * t).round() as u8,
-        (a.g() as f32 * u + b.g() as f32 * t).round() as u8,
-        (a.b() as f32 * u + b.b() as f32 * t).round() as u8,
-        (a.a() as f32 * u + b.a() as f32 * t).round() as u8,
+        step(a.r(), b.r()),
+        step(a.g(), b.g()),
+        step(a.b(), b.b()),
+        step(a.a(), b.a()),
     )
+}
+
+pub fn ease_in_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 pub fn anim_bool(ctx: &egui::Context, id: egui::Id, on: bool, secs: f32) -> f32 {
@@ -74,9 +99,6 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(Arc::from("bold")))
 }
 
-/// Applies the Liquid Glass + ytm-rs Dark theme and loads native typography
-/// with proper weight families (`Segoe UI` / `Semibold` / `Bold` on Windows).
-/// Symbol fallback fonts are strictly appended at the END so they never override text.
 pub fn apply_theme(ctx: &egui::Context) {
     load_system_fonts(ctx);
 
@@ -96,7 +118,7 @@ pub fn apply_theme(ctx: &egui::Context) {
 
     visuals.window_corner_radius = RADIUS_PANEL;
     visuals.menu_corner_radius = RADIUS_CARD;
-    visuals.window_stroke = Stroke::new(1.0_f32, glass(0.12));
+    visuals.window_stroke = Stroke::new(1.0_f32, glass(0.10));
     visuals.interact_cursor = Some(CursorIcon::PointingHand);
 
     visuals.selection.bg_fill = with_alpha(ACCENT, 0.28);
@@ -107,7 +129,7 @@ pub fn apply_theme(ctx: &egui::Context) {
 
     visuals.widgets.noninteractive.bg_fill = glass(0.05);
     visuals.widgets.noninteractive.weak_bg_fill = glass(0.04);
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, glass(0.08));
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, glass(0.07));
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.noninteractive.corner_radius = RADIUS_ROW;
 
@@ -187,7 +209,6 @@ fn load_system_fonts(ctx: &egui::Context) {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         ],
     );
-    // Symbol / CJK fallback MUST be appended AFTER primary text fonts so it NEVER overrides Latin glyphs.
     let has_fallback = try_insert_font(
         &mut defs,
         "ui_fallback",
@@ -226,8 +247,7 @@ fn load_system_fonts(ctx: &egui::Context) {
     }
     bold_chain.extend(reg_chain.iter().cloned());
 
-    defs.families
-        .insert(FontFamily::Proportional, reg_chain);
+    defs.families.insert(FontFamily::Proportional, reg_chain);
     defs.families
         .insert(FontFamily::Name(Arc::from("semibold")), semi_chain);
     defs.families
@@ -252,5 +272,23 @@ pub fn format_duration_secs(secs: f64) -> String {
         format!("{hours}:{mins:02}:{rem_secs:02}")
     } else {
         format!("{mins}:{rem_secs:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lerp_color_converges_to_exact_target() {
+        let mut cur = Color32::from_rgb(255, 85, 0);
+        let target = Color32::from_rgb(40, 190, 255);
+        for _ in 0..300 {
+            cur = lerp_color(cur, target, 0.10);
+            if cur == target {
+                break;
+            }
+        }
+        assert_eq!(cur, target, "lerp_color must never stall before reaching target");
     }
 }

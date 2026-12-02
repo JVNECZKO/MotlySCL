@@ -44,6 +44,19 @@ pub enum NavTab {
     Likes,
     Playlists,
     Queue,
+    Settings,
+}
+
+/// Sections inside the Settings view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Audio,
+    Equalizer,
+    Appearance,
+    Storage,
+    Account,
+    About,
 }
 
 /// Playback repeat cycle modes.

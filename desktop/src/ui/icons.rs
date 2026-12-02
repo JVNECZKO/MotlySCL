@@ -1,456 +1,551 @@
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+//! Pure-Rust Lucide SVG path rasterizer (4× supersampled AA textures cached per pixel size,
+//! modeled on `ytm-rs`'s `vector.rs`) plus crisp parametric Heart & transport glyphs.
+
 use std::sync::OnceLock;
 
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke};
+use egui::{pos2, vec2, Color32, ColorImage, Id, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 
-use crate::ui::theme::{bold, with_alpha, ACCENT, ACCENT_HOVER};
+// ── Lucide 24×24 SVG paths (ISC license) ──────────────────────────────────────
+pub const LUCIDE_SEARCH: &str = "M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM21 21l-4.35-4.35";
+pub const LUCIDE_PLAYLISTS: &str = "M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5a2.5 2.5 0 1 0 0 5zM12 12H3M16 6H3M12 18H3";
+pub const LUCIDE_QUEUE: &str = "M3 12h12M3 6h18M3 18h8M19 14v8M15 18h8";
+pub const LUCIDE_SETTINGS: &str = "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41";
+pub const LUCIDE_SLIDERS: &str = "M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4";
+pub const LUCIDE_SHUFFLE: &str = "M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22M18 2l4 4-4 4M2 6h1.9c1.5 0 2.9.9 3.6 2.2M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8M18 14l4 4-4 4";
+pub const LUCIDE_REPEAT: &str = "M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3";
+pub const LUCIDE_SKIP_BACK: &str = "M19 20L9 12l10-8v16zM5 19V5";
+pub const LUCIDE_SKIP_FORWARD: &str = "M5 4l10 8-10 8V4zM19 5v14";
+pub const LUCIDE_VOLUME_HIGH: &str = "M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14";
+pub const LUCIDE_VOLUME_LOW: &str = "M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 0 1 0 7.07";
+pub const LUCIDE_VOLUME_MUTE: &str = "M11 5L6 9H2v6h4l5 4V5zM22 9l-6 6M16 9l6 6";
+pub const LUCIDE_CHEVRON_UP: &str = "M18 15l-6-6-6 6";
+pub const LUCIDE_CHEVRON_DOWN: &str = "M6 9l6 6 6-6";
+pub const LUCIDE_CHEVRON_LEFT: &str = "M15 18l-6-6 6-6";
+pub const LUCIDE_PLUS: &str = "M12 5v14M5 12h14";
+pub const LUCIDE_X: &str = "M18 6L6 18M6 6l12 12";
+pub const LUCIDE_REFRESH: &str = "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5";
+pub const LUCIDE_MENU: &str = "M4 6h16M4 12h16M4 18h16";
+pub const LUCIDE_USER: &str = "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8z";
+pub const LUCIDE_COPY: &str = "M8 8h12v12H8zM4 16H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v1";
+pub const LUCIDE_TRASH: &str = "M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2";
+pub const LUCIDE_SPEAKER: &str = "M4 4h16v16H4zM12 6h.01M12 10a4 4 0 1 0 0 8a4 4 0 1 0 0-8z";
+pub const LUCIDE_MUSIC: &str = "M9 18V5l12-2v13M6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 19a3 3 0 1 0 0-6a3 3 0 1 0 0 6z";
 
-/// SoundCloud-inspired glowing rounded emblem with crisp audio waveform bars.
-pub fn brand_emblem(painter: &Painter, rect: Rect) {
-    let radius = CornerRadius::same((rect.width() * 0.28).round() as u8);
-    // Warm vertical mesh gradient inside the emblem
-    painter.rect_filled(rect, radius, ACCENT);
-    let top_glow = Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() * 0.52));
-    painter.rect_filled(top_glow, radius, with_alpha(ACCENT_HOVER, 0.55));
-    painter.rect_stroke(
+// ── SVG Path Flattening + 4× Supersampled Coverage Rasterizer ─────────────────
+
+struct Tokens<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl Tokens<'_> {
+    fn skip(&mut self) {
+        while self.i < self.s.len()
+            && (self.s[self.i].is_ascii_whitespace() || self.s[self.i] == b',')
+        {
+            self.i += 1;
+        }
+    }
+
+    fn command_or_number(&mut self) -> Option<Option<u8>> {
+        self.skip();
+        let c = *self.s.get(self.i)?;
+        if c.is_ascii_alphabetic() {
+            self.i += 1;
+            Some(Some(c))
+        } else {
+            Some(None)
+        }
+    }
+
+    fn flag(&mut self) -> Option<bool> {
+        self.skip();
+        let c = *self.s.get(self.i)?;
+        self.i += 1;
+        Some(c == b'1')
+    }
+
+    fn number(&mut self) -> Option<f32> {
+        self.skip();
+        let begin = self.i;
+        let (mut dot, mut digits) = (false, false);
+        while let Some(&c) = self.s.get(self.i) {
+            let at_start = self.i == begin;
+            match c {
+                b'+' | b'-' if at_start => {}
+                b'+' | b'-' if matches!(self.s[self.i - 1], b'e' | b'E') => {}
+                b'0'..=b'9' => digits = true,
+                b'.' if !dot => dot = true,
+                b'e' | b'E' if digits => {}
+                _ => break,
+            }
+            self.i += 1;
+        }
+        std::str::from_utf8(&self.s[begin..self.i]).ok()?.parse().ok()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flatten_arc(
+    out: &mut Vec<[f32; 2]>,
+    from: [f32; 2],
+    to: [f32; 2],
+    rx: f32,
+    ry: f32,
+    rot: f32,
+    large: bool,
+    sweep: bool,
+) {
+    let (mut rx, mut ry) = (rx.abs(), ry.abs());
+    if rx == 0.0 || ry == 0.0 || from == to {
+        out.push(to);
+        return;
+    }
+    let (sin, cos) = rot.to_radians().sin_cos();
+    let (dx, dy) = ((from[0] - to[0]) / 2.0, (from[1] - to[1]) / 2.0);
+    let (x1, y1) = (cos * dx + sin * dy, -sin * dx + cos * dy);
+    let k = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry);
+    if k > 1.0 {
+        let s = k.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+    let num = (rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1).max(0.0);
+    let den = (rx * rx * y1 * y1 + ry * ry * x1 * x1).max(1e-9);
+    let co = (num / den).sqrt() * if large == sweep { -1.0 } else { 1.0 };
+    let (cxp, cyp) = (co * rx * y1 / ry, -co * ry * x1 / rx);
+    let (cx, cy) = (
+        cos * cxp - sin * cyp + (from[0] + to[0]) / 2.0,
+        sin * cxp + cos * cyp + (from[1] + to[1]) / 2.0,
+    );
+    let a0 = ((y1 - cyp) / ry).atan2((x1 - cxp) / rx);
+    let a1 = ((-y1 - cyp) / ry).atan2((-x1 - cxp) / rx);
+    let mut delta = a1 - a0;
+    if sweep && delta < 0.0 {
+        delta += std::f32::consts::TAU;
+    } else if !sweep && delta > 0.0 {
+        delta -= std::f32::consts::TAU;
+    }
+    let steps = ((delta.abs() / 0.22).ceil() as usize).clamp(4, 36);
+    for i in 1..=steps {
+        let a = a0 + delta * i as f32 / steps as f32;
+        let (s, c) = a.sin_cos();
+        out.push([
+            cos * rx * c - sin * ry * s + cx,
+            sin * rx * c + cos * ry * s + cy,
+        ]);
+    }
+}
+
+fn flatten_paths(d: &str, close_ends: bool) -> Vec<Vec<[f32; 2]>> {
+    let mut tokens = Tokens {
+        s: d.as_bytes(),
+        i: 0,
+    };
+    let mut polys: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut cur: Vec<[f32; 2]> = Vec::new();
+    let (mut x, mut y) = (0.0f32, 0.0f32);
+    let (mut sx, mut sy) = (0.0f32, 0.0f32);
+    let (mut cx, mut cy) = (0.0f32, 0.0f32);
+    let mut cmd = b'M';
+    let mut last = b' ';
+
+    while let Some(next) = tokens.command_or_number() {
+        if let Some(c) = next {
+            cmd = c;
+        }
+        let rel = cmd.is_ascii_lowercase();
+        let (ox, oy) = if rel { (x, y) } else { (0.0, 0.0) };
+        match cmd.to_ascii_uppercase() {
+            b'Z' => {
+                if next.is_none() {
+                    break;
+                }
+                if !cur.is_empty() {
+                    if close_ends {
+                        cur.push([sx, sy]);
+                    }
+                    polys.push(std::mem::take(&mut cur));
+                }
+                x = sx;
+                y = sy;
+            }
+            b'M' => {
+                let (Some(a), Some(b)) = (tokens.number(), tokens.number()) else {
+                    break;
+                };
+                if !cur.is_empty() {
+                    polys.push(std::mem::take(&mut cur));
+                }
+                x = a + ox;
+                y = b + oy;
+                sx = x;
+                sy = y;
+                cur.push([x, y]);
+                cmd = if rel { b'l' } else { b'L' };
+            }
+            b'L' => {
+                let (Some(a), Some(b)) = (tokens.number(), tokens.number()) else {
+                    break;
+                };
+                x = a + ox;
+                y = b + oy;
+                cur.push([x, y]);
+            }
+            b'H' => {
+                let Some(a) = tokens.number() else { break };
+                x = a + ox;
+                cur.push([x, y]);
+            }
+            b'V' => {
+                let Some(a) = tokens.number() else { break };
+                y = a + oy;
+                cur.push([x, y]);
+            }
+            b'C' | b'S' => {
+                let smooth = cmd.eq_ignore_ascii_case(&b'S');
+                let (x1, y1) = if smooth {
+                    if matches!(last.to_ascii_uppercase(), b'C' | b'S') {
+                        (2.0 * x - cx, 2.0 * y - cy)
+                    } else {
+                        (x, y)
+                    }
+                } else {
+                    let (Some(a), Some(b)) = (tokens.number(), tokens.number()) else {
+                        break;
+                    };
+                    (a + ox, b + oy)
+                };
+                let (Some(a), Some(b), Some(e), Some(f)) = (
+                    tokens.number(),
+                    tokens.number(),
+                    tokens.number(),
+                    tokens.number(),
+                ) else {
+                    break;
+                };
+                let (x2, y2, ex, ey) = (a + ox, b + oy, e + ox, f + oy);
+                for k in 1..=12 {
+                    let t = k as f32 / 12.0;
+                    let u = 1.0 - t;
+                    cur.push([
+                        u * u * u * x
+                            + 3.0 * u * u * t * x1
+                            + 3.0 * u * t * t * x2
+                            + t * t * t * ex,
+                        u * u * u * y
+                            + 3.0 * u * u * t * y1
+                            + 3.0 * u * t * t * y2
+                            + t * t * t * ey,
+                    ]);
+                }
+                cx = x2;
+                cy = y2;
+                x = ex;
+                y = ey;
+            }
+            b'A' => {
+                let (Some(rx), Some(ry), Some(rot), Some(large), Some(sweep), Some(e), Some(f)) = (
+                    tokens.number(),
+                    tokens.number(),
+                    tokens.number(),
+                    tokens.flag(),
+                    tokens.flag(),
+                    tokens.number(),
+                    tokens.number(),
+                ) else {
+                    break;
+                };
+                let (ex, ey) = (e + ox, f + oy);
+                flatten_arc(&mut cur, [x, y], [ex, ey], rx, ry, rot, large, sweep);
+                x = ex;
+                y = ey;
+            }
+            _ => break,
+        }
+        last = cmd;
+    }
+    if !cur.is_empty() {
+        polys.push(cur);
+    }
+    polys
+}
+
+fn stroke_outline(lines: &[Vec<[f32; 2]>], width: f32) -> Vec<Vec<[f32; 2]>> {
+    const ROUND: usize = 12;
+    let r = width / 2.0;
+    let mut out = Vec::new();
+    for line in lines {
+        for (i, a) in line.iter().enumerate() {
+            out.push(
+                (0..ROUND)
+                    .map(|k| {
+                        let (s, c) =
+                            (-(k as f32) / ROUND as f32 * std::f32::consts::TAU).sin_cos();
+                        [a[0] + c * r, a[1] + s * r]
+                    })
+                    .collect(),
+            );
+            let Some(b) = line.get(i + 1) else {
+                continue;
+            };
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = dx.hypot(dy);
+            if len > 0.0 {
+                let (nx, ny) = (-dy / len * r, dx / len * r);
+                out.push(vec![
+                    [a[0] + nx, a[1] + ny],
+                    [b[0] + nx, b[1] + ny],
+                    [b[0] - nx, b[1] - ny],
+                    [a[0] - nx, a[1] - ny],
+                ]);
+            }
+        }
+    }
+    out
+}
+
+fn coverage(polys: &[Vec<[f32; 2]>], w: usize, h: usize) -> Vec<f32> {
+    const LINES: usize = 4;
+    let mut cover = vec![0.0f32; w * h];
+    let mut crossings: Vec<(f32, i32)> = Vec::new();
+    for row in 0..h * LINES {
+        let y = (row as f32 + 0.5) / LINES as f32;
+        crossings.clear();
+        for poly in polys {
+            for (i, a) in poly.iter().enumerate() {
+                let b = &poly[(i + 1) % poly.len()];
+                if (a[1] <= y) != (b[1] <= y) {
+                    crossings.push((
+                        a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]),
+                        if b[1] > a[1] { 1 } else { -1 },
+                    ));
+                }
+            }
+        }
+        crossings.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let line = &mut cover[(row / LINES) * w..(row / LINES + 1) * w];
+        let mut winding = 0;
+        for pair in crossings.windows(2) {
+            winding += pair[0].1;
+            if winding == 0 {
+                continue;
+            }
+            let (from, to) = (pair[0].0.max(0.0), pair[1].0.min(w as f32));
+            if to <= from {
+                continue;
+            }
+            for (x, c) in line
+                .iter_mut()
+                .enumerate()
+                .take(to.ceil() as usize)
+                .skip(from.floor() as usize)
+            {
+                let span = (x as f32 + 1.0).min(to) - (x as f32).max(from);
+                *c += span.max(0.0) / LINES as f32;
+            }
+        }
+    }
+    cover
+}
+
+fn rasterize_lucide(d: &str, px: usize, stroke_units: f32) -> ColorImage {
+    let scale = px as f32 / 24.0;
+    let mut polys = flatten_paths(d, stroke_units > 0.0);
+    for pt in polys.iter_mut().flatten() {
+        *pt = [pt[0] * scale, pt[1] * scale];
+    }
+    if stroke_units > 0.0 {
+        polys = stroke_outline(&polys, stroke_units * scale);
+    }
+    let cover = coverage(&polys, px, px);
+    let pixels = cover
+        .iter()
+        .map(|c| Color32::from_white_alpha((c.clamp(0.0, 1.0) * 255.0) as u8))
+        .collect();
+    ColorImage {
+        size: [px, px],
+        source_size: Vec2::splat(px as f32),
+        pixels,
+    }
+}
+
+/// Paints a razor-sharp cached Lucide 24×24 SVG icon centered at `center`.
+pub fn paint_lucide(
+    ctx: &egui::Context,
+    painter: &Painter,
+    d: &'static str,
+    center: Pos2,
+    size: f32,
+    color: Color32,
+) {
+    let ppp = ctx.pixels_per_point();
+    let px = (((size * ppp) as usize + 1) & !1).clamp(12, 160);
+    let key = Id::new(("motly_lucide", d.as_ptr() as usize, px));
+    let tex = ctx
+        .data(|data| data.get_temp::<TextureHandle>(key))
+        .unwrap_or_else(|| {
+            let img = rasterize_lucide(d, px, 1.9);
+            let t = ctx.load_texture(format!("lucide-{px}"), img, TextureOptions::LINEAR);
+            ctx.data_mut(|data| data.insert_temp(key, t.clone()));
+            t
+        });
+    let min = ((center.to_vec2() * ppp - Vec2::splat(px as f32 / 2.0)).round() / ppp).to_pos2();
+    let rect = Rect::from_min_size(min, Vec2::splat(px as f32 / ppp));
+    painter.image(
+        tex.id(),
         rect,
-        radius,
-        Stroke::new(1.0_f32, Color32::from_white_alpha(48)),
-        egui::StrokeKind::Inside,
-    );
-
-    // 5 crisp rounded waveform bars centered inside
-    let heights = [0.28f32, 0.50, 0.72, 0.56, 0.34];
-    let bar_w = (rect.width() * 0.088).max(2.0);
-    let gap = bar_w * 0.85;
-    let total_w = bar_w * heights.len() as f32 + gap * (heights.len() - 1) as f32;
-    let x0 = rect.center().x - total_w * 0.5;
-    let cy = rect.center().y;
-    for (i, frac) in heights.iter().enumerate() {
-        let h = rect.height() * 0.62 * frac;
-        let x = x0 + i as f32 * (bar_w + gap);
-        let bar = Rect::from_min_size(pos2(x, cy - h * 0.5), vec2(bar_w, h));
-        painter.rect_filled(bar, bar_w * 0.5, Color32::WHITE);
-    }
-}
-
-/// Centroid-balanced play triangle (looks dead-center inside circular FABs).
-pub fn play_triangle(painter: &Painter, center: Pos2, r: f32, color: Color32) {
-    let pts = vec![
-        center + vec2(-r * 0.58 + r * 0.08, -r * 0.95),
-        center + vec2(r * 0.98 + r * 0.08, 0.0),
-        center + vec2(-r * 0.58 + r * 0.08, r * 0.95),
-    ];
-    painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
-}
-
-/// Crisp twin rounded pause bars.
-pub fn pause_bars(painter: &Painter, center: Pos2, r: f32, color: Color32) {
-    let w = (r * 0.42).max(2.2);
-    let h = r * 1.65;
-    let offset = r * 0.46;
-    for dx in [-offset, offset] {
-        let bar = Rect::from_center_size(center + vec2(dx, 0.0), vec2(w, h));
-        painter.rect_filled(bar, w * 0.4, color);
-    }
-}
-
-/// Skip Previous icon (vertical stop bar on left + left-pointing triangle).
-pub fn skip_prev(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let r = size * 0.45;
-    let bar = Rect::from_center_size(
-        center + vec2(-r * 0.85, 0.0),
-        vec2((size * 0.12).max(1.8), r * 1.65),
-    );
-    painter.rect_filled(bar, 1.0, color);
-
-    let pts = vec![
-        center + vec2(r * 0.92, -r * 0.85),
-        center + vec2(-r * 0.52, 0.0),
-        center + vec2(r * 0.92, r * 0.85),
-    ];
-    painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
-}
-
-/// Skip Next icon (right-pointing triangle + vertical stop bar on right).
-pub fn skip_next(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let r = size * 0.45;
-    let pts = vec![
-        center + vec2(-r * 0.92, -r * 0.85),
-        center + vec2(r * 0.52, 0.0),
-        center + vec2(-r * 0.92, r * 0.85),
-    ];
-    painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
-
-    let bar = Rect::from_center_size(
-        center + vec2(r * 0.85, 0.0),
-        vec2((size * 0.12).max(1.8), r * 1.65),
-    );
-    painter.rect_filled(bar, 1.0, color);
-}
-
-/// Magnifying glass search icon.
-pub fn search(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let stroke = Stroke::new((size * 0.11).clamp(1.4, 2.2), color);
-    let r = size * 0.30;
-    let lens = center + vec2(-size * 0.08, -size * 0.08);
-    painter.circle_stroke(lens, r, stroke);
-    let diag = r * 0.72;
-    painter.line_segment(
-        [
-            lens + vec2(diag, diag),
-            lens + vec2(diag + size * 0.24, diag + size * 0.24),
-        ],
-        stroke,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        color,
     );
 }
 
-fn heart_unit_points() -> &'static [[f32; 2]] {
-    static PTS: OnceLock<Vec<[f32; 2]>> = OnceLock::new();
-    PTS.get_or_init(|| {
-        (0..40)
+// ── Smooth Parametric Heart (cached texture, identical quality to ytm-rs) ─────
+
+fn heart_curve() -> &'static [[f32; 2]] {
+    static CURVE: OnceLock<Vec<[f32; 2]>> = OnceLock::new();
+    CURVE.get_or_init(|| {
+        (0..64)
             .map(|i| {
-                let t = i as f32 / 40.0 * TAU;
-                let x = 16.0 * t.sin().powi(3);
-                let y = -(13.0 * t.cos()
-                    - 5.0 * (2.0 * t).cos()
-                    - 2.0 * (3.0 * t).cos()
-                    - (4.0 * t).cos());
-                [x / 32.0, (y - 2.0) / 32.0]
+                let t = i as f32 / 64.0 * std::f32::consts::TAU;
+                let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+                [16.0 * t.sin().powi(3), -y - 2.5]
             })
             .collect()
     })
 }
 
-/// Smooth parametric heart icon (outline or filled).
-pub fn heart(painter: &Painter, center: Pos2, size: f32, filled: bool, color: Color32) {
-    let pts: Vec<Pos2> = heart_unit_points()
+fn rasterize_heart(px: usize, filled: bool, stroke_px: f32) -> ColorImage {
+    let s = px as f32 / 1.25 / 34.0;
+    let mut pts: Vec<[f32; 2]> = heart_curve()
         .iter()
-        .map(|&[x, y]| center + vec2(x * size, y * size))
+        .map(|p| [p[0] * s + px as f32 / 2.0, p[1] * s + px as f32 / 2.0])
         .collect();
-
-    if filled {
-        // Fan triangulation from the heart's interior centroid (stays cleanly inside the concave top cleft).
-        let hub = center + vec2(0.0, size * 0.06);
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(hub, color);
-        for &p in &pts {
-            mesh.colored_vertex(p, color);
-        }
-        let n = pts.len() as u32;
-        for i in 0..n {
-            mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
-        }
-        painter.add(Shape::mesh(mesh));
+    let polys = if filled {
+        vec![pts]
     } else {
-        painter.add(Shape::closed_line(
-            pts,
-            Stroke::new((size * 0.105).clamp(1.3, 2.0), color),
-        ));
-    }
-}
-
-/// Playlists / Library stacked records icon.
-pub fn library(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let stroke = Stroke::new((size * 0.10).clamp(1.3, 1.9), color);
-    let s = size * 0.38;
-    // Main front rounded square
-    let front = Rect::from_center_size(center + vec2(0.0, size * 0.08), vec2(s * 1.9, s * 1.55));
-    painter.rect_stroke(front, 3.0, stroke, egui::StrokeKind::Middle);
-    // Two stepped top edges giving a layered albums look
-    let y1 = front.top() - size * 0.14;
-    painter.line_segment(
-        [
-            pos2(front.left() + size * 0.10, y1),
-            pos2(front.right() - size * 0.10, y1),
-        ],
-        stroke,
-    );
-    let y2 = y1 - size * 0.13;
-    painter.line_segment(
-        [
-            pos2(front.left() + size * 0.20, y2),
-            pos2(front.right() - size * 0.20, y2),
-        ],
-        stroke,
-    );
-}
-
-/// Queue icon (three clean horizontal tracks + small play arrow at bottom-right).
-pub fn queue(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let stroke = Stroke::new((size * 0.105).clamp(1.4, 2.0), color);
-    let half = size * 0.40;
-    let dy = size * 0.26;
-    painter.line_segment(
-        [
-            center + vec2(-half, -dy),
-            center + vec2(half, -dy),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            center + vec2(-half, 0.0),
-            center + vec2(half, 0.0),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            center + vec2(-half, dy),
-            center + vec2(half * 0.15, dy),
-        ],
-        stroke,
-    );
-    play_triangle(painter, center + vec2(half * 0.68, dy), size * 0.17, color);
-}
-
-/// Shuffle icon (two sleek crossing paths with arrowheads).
-pub fn shuffle(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let stroke = Stroke::new((size * 0.105).clamp(1.3, 1.9), color);
-    let w = size * 0.40;
-    let h = size * 0.28;
-    // Bottom-left -> top-right
-    painter.line(
-        vec![
-            center + vec2(-w, h),
-            center + vec2(-w * 0.25, h),
-            center + vec2(w * 0.25, -h),
-            center + vec2(w, -h),
-        ],
-        stroke,
-    );
-    // Top-left -> bottom-right
-    painter.line(
-        vec![
-            center + vec2(-w, -h),
-            center + vec2(-w * 0.25, -h),
-            center + vec2(w * 0.25, h),
-            center + vec2(w, h),
-        ],
-        stroke,
-    );
-    let tip = size * 0.16;
-    for sy in [-h, h] {
-        let p = center + vec2(w, sy);
-        painter.line(
-            vec![p + vec2(-tip, -tip * 0.8), p, p + vec2(-tip, tip * 0.8)],
-            stroke,
-        );
-    }
-}
-
-/// Repeat icon (rounded loop with arrows + optional `"1"` center badge for Repeat One).
-pub fn repeat(painter: &Painter, center: Pos2, size: f32, repeat_one: bool, color: Color32) {
-    let stroke = Stroke::new((size * 0.105).clamp(1.3, 1.9), color);
-    let w = size * 0.40;
-    let h = size * 0.26;
-    // Top path going right
-    painter.line(
-        vec![
-            center + vec2(-w, 0.0),
-            center + vec2(-w, -h),
-            center + vec2(w, -h),
-        ],
-        stroke,
-    );
-    // Bottom path going left
-    painter.line(
-        vec![
-            center + vec2(w, 0.0),
-            center + vec2(w, h),
-            center + vec2(-w, h),
-        ],
-        stroke,
-    );
-    let tip = size * 0.15;
-    let tr = center + vec2(w, -h);
-    painter.line(
-        vec![tr + vec2(-tip, -tip * 0.8), tr, tr + vec2(-tip, tip * 0.8)],
-        stroke,
-    );
-    let bl = center + vec2(-w, h);
-    painter.line(
-        vec![bl + vec2(tip, -tip * 0.8), bl, bl + vec2(tip, tip * 0.8)],
-        stroke,
-    );
-
-    if repeat_one {
-        painter.text(
-            center + vec2(0.0, 0.5),
-            Align2::CENTER_CENTER,
-            "1",
-            bold(size * 0.44),
-            color,
-        );
-    }
-}
-
-/// Speaker + dynamic sound wave arcs (or crisp X when muted).
-pub fn volume(painter: &Painter, center: Pos2, size: f32, level: f32, color: Color32) {
-    let s = size * 0.42;
-    let body = vec![
-        center + vec2(-s * 0.95, -s * 0.36),
-        center + vec2(-s * 0.42, -s * 0.36),
-        center + vec2(s * 0.12, -s * 0.82),
-        center + vec2(s * 0.12, s * 0.82),
-        center + vec2(-s * 0.42, s * 0.36),
-        center + vec2(-s * 0.95, s * 0.36),
-    ];
-    painter.add(Shape::convex_polygon(body, color, Stroke::NONE));
-
-    let stroke = Stroke::new((size * 0.10).clamp(1.3, 1.8), color);
-    if level <= 0.001 {
-        let xc = center + vec2(s * 0.65, 0.0);
-        let d = s * 0.32;
-        painter.line_segment([xc + vec2(-d, -d), xc + vec2(d, d)], stroke);
-        painter.line_segment([xc + vec2(-d, d), xc + vec2(d, -d)], stroke);
-        return;
-    }
-
-    let origin = center + vec2(s * 0.15, 0.0);
-    let draw_arc = |radius: f32| {
-        let pts: Vec<Pos2> = (0..=8)
-            .map(|i| {
-                let a = -0.72 + 1.44 * (i as f32 / 8.0);
-                origin + vec2(a.cos() * radius, a.sin() * radius)
-            })
-            .collect();
-        painter.line(pts, stroke);
+        pts.push(pts[0]);
+        stroke_outline(&[pts], stroke_px)
     };
-    draw_arc(s * 0.46);
-    if level > 0.45 {
-        draw_arc(s * 0.82);
+    let pixels = coverage(&polys, px, px)
+        .iter()
+        .map(|c| Color32::from_white_alpha((c.clamp(0.0, 1.0) * 255.0) as u8))
+        .collect();
+    ColorImage {
+        size: [px, px],
+        source_size: Vec2::splat(px as f32),
+        pixels,
     }
 }
 
-pub fn plus(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let stroke = Stroke::new((size * 0.12).clamp(1.4, 2.0), color);
-    let r = size * 0.36;
-    painter.line_segment([center + vec2(-r, 0.0), center + vec2(r, 0.0)], stroke);
-    painter.line_segment([center + vec2(0.0, -r), center + vec2(0.0, r)], stroke);
-}
-
-pub fn close_x(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let stroke = Stroke::new((size * 0.12).clamp(1.4, 2.0), color);
-    let r = size * 0.32;
-    painter.line_segment([center + vec2(-r, -r), center + vec2(r, r)], stroke);
-    painter.line_segment([center + vec2(-r, r), center + vec2(r, -r)], stroke);
-}
-
-pub fn refresh(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let stroke = Stroke::new((size * 0.11).clamp(1.4, 2.0), color);
-    let r = size * 0.35;
-    let pts: Vec<Pos2> = (0..=16)
-        .map(|i| {
-            let a = -FRAC_PI_2 + (i as f32 / 16.0) * (TAU * 0.78);
-            center + vec2(a.cos() * r, a.sin() * r)
-        })
-        .collect();
-    painter.line(pts, stroke);
-    let head = center + vec2(0.0, -r);
-    let t = size * 0.16;
-    painter.line(
-        vec![head + vec2(-t, -t * 0.5), head, head + vec2(-t * 0.6, t)],
-        stroke,
+pub fn paint_heart(
+    ctx: &egui::Context,
+    painter: &Painter,
+    center: Pos2,
+    size: f32,
+    filled: bool,
+    color: Color32,
+) {
+    let ppp = ctx.pixels_per_point();
+    let side = size * 1.25;
+    let px = (((side * ppp) as usize + 1) & !1).clamp(12, 160);
+    let key = Id::new(("motly_heart", filled, px, (ppp * 100.0) as u32));
+    let tex = ctx
+        .data(|data| data.get_temp::<TextureHandle>(key))
+        .unwrap_or_else(|| {
+            let img = rasterize_heart(px, filled, 1.8 * ppp);
+            let t = ctx.load_texture(format!("heart-{filled}-{px}"), img, TextureOptions::LINEAR);
+            ctx.data_mut(|data| data.insert_temp(key, t.clone()));
+            t
+        });
+    let min = ((center.to_vec2() * ppp - Vec2::splat(px as f32 / 2.0)).round() / ppp).to_pos2();
+    let rect = Rect::from_min_size(min, Vec2::splat(px as f32 / ppp));
+    painter.image(
+        tex.id(),
+        rect,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        color,
     );
 }
 
-pub fn back_arrow(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let stroke = Stroke::new((size * 0.115).clamp(1.5, 2.1), color);
-    let r = size * 0.36;
-    painter.line_segment([center + vec2(r, 0.0), center + vec2(-r, 0.0)], stroke);
-    painter.line(
-        vec![
-            center + vec2(-r * 0.15, -r * 0.75),
-            center + vec2(-r, 0.0),
-            center + vec2(-r * 0.15, r * 0.75),
-        ],
-        stroke,
-    );
-}
+// ── Crisp Geometric Transport Glyphs ──────────────────────────────────────────
 
-pub fn user(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let stroke = Stroke::new((size * 0.105).clamp(1.3, 1.9), color);
-    painter.circle_stroke(center + vec2(0.0, -size * 0.16), size * 0.19, stroke);
-    let pts: Vec<Pos2> = (0..=10)
-        .map(|i| {
-            let a = PI + (i as f32 / 10.0) * PI;
-            center + vec2(a.cos() * size * 0.34, size * 0.38 + a.sin() * size * 0.22)
-        })
-        .collect();
-    painter.line(pts, stroke);
-}
-
-pub fn music_note(painter: &Painter, center: Pos2, size: f32, color: Color32) {
-    let s = size * 0.42;
-    let stroke = Stroke::new((size * 0.10).clamp(1.4, 2.2), color);
-    let left_head = center + vec2(-s * 0.48, s * 0.52);
-    let right_head = center + vec2(s * 0.44, s * 0.36);
-    painter.circle_filled(left_head, s * 0.25, color);
-    painter.circle_filled(right_head, s * 0.25, color);
-    let lt = center + vec2(-s * 0.26, -s * 0.56);
-    let rt = center + vec2(s * 0.66, -s * 0.72);
-    painter.line_segment([left_head + vec2(s * 0.22, 0.0), lt], stroke);
-    painter.line_segment([right_head + vec2(s * 0.22, 0.0), rt], stroke);
-    painter.line_segment([lt, rt], Stroke::new((size * 0.14).clamp(2.0, 3.2), color));
-}
-
-pub fn expand(painter: &Painter, center: Pos2, size: f32, expanded: bool, color: Color32) {
-    let stroke = Stroke::new((size * 0.11).clamp(1.4, 2.0), color);
-    let w = size * 0.32;
-    let h = size * 0.18;
-    let pts = if expanded {
-        vec![
-            center + vec2(-w, -h * 0.6),
-            center + vec2(0.0, h),
-            center + vec2(w, -h * 0.6),
-        ]
-    } else {
-        vec![
-            center + vec2(-w, h * 0.6),
-            center + vec2(0.0, -h),
-            center + vec2(w, h * 0.6),
-        ]
-    };
-    painter.line(pts, stroke);
-}
-
-/// Smoothly animated 3-bar bouncing equalizer for the active track (inspired by ytm-rs).
-pub fn equalizer_bars(painter: &Painter, rect: Rect, time: f64, playing: bool, color: Color32) {
-    let bar_w = (rect.width() * 0.22).max(2.4);
-    let gap = bar_w * 0.75;
-    let total = bar_w * 3.0 + gap * 2.0;
-    let left = rect.center().x - total * 0.5;
-    let t = time as f32;
-    const WAVES: [(f32, f32, f32, f32); 3] = [
-        (4.3, 2.5, 0.0, 0.34),
-        (3.5, 5.1, 1.8, 0.62),
-        (4.8, 3.0, 3.6, 0.44),
+pub fn paint_play(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    let pts = vec![
+        pos2(center.x - radius * 0.44, center.y - radius * 0.78),
+        pos2(center.x - radius * 0.44, center.y + radius * 0.78),
+        pos2(center.x + radius * 0.84, center.y),
     ];
-    for (i, (a, b, off, rest)) in WAVES.into_iter().enumerate() {
-        let amp = if playing {
-            let wave = 0.5 + 0.3 * (t * a + off).sin() + 0.2 * (t * b + off * 1.7).sin();
-            0.28 + 0.72 * wave.clamp(0.0, 1.0)
-        } else {
-            rest
-        };
-        let h = (rect.height() * amp).max(bar_w);
-        let x = left + i as f32 * (bar_w + gap);
-        let bar = Rect::from_min_max(pos2(x, rect.bottom() - h), pos2(x + bar_w, rect.bottom()));
-        painter.rect_filled(bar, bar_w * 0.5, color);
+    painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+}
+
+pub fn paint_pause(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    let w = (radius * 0.44).max(2.6);
+    let h = radius * 1.44;
+    let gap = radius * 0.44;
+    let cr = egui::CornerRadius::same((w * 0.45).round() as u8);
+    painter.rect_filled(
+        Rect::from_center_size(pos2(center.x - gap, center.y), vec2(w, h)),
+        cr,
+        color,
+    );
+    painter.rect_filled(
+        Rect::from_center_size(pos2(center.x + gap, center.y), vec2(w, h)),
+        cr,
+        color,
+    );
+}
+
+pub fn paint_brand_mark(painter: &Painter, center: Pos2, radius: f32, accent: Color32) {
+    let heights = [0.42f32, 0.72, 1.0, 0.72, 0.42];
+    let bar_w = (radius * 0.26).max(2.4);
+    let step = radius * 0.38;
+    let start_x = center.x - step * 2.0;
+    let cr = egui::CornerRadius::same((bar_w * 0.5).ceil() as u8);
+    for (i, h) in heights.iter().enumerate() {
+        let bh = radius * 1.55 * h;
+        let rect = Rect::from_center_size(pos2(start_x + i as f32 * step, center.y), vec2(bar_w, bh));
+        painter.rect_filled(rect, cr, accent);
     }
 }
 
-/// Smooth spinning buffering arc inside the Play FAB.
-pub fn loading_arc(painter: &Painter, center: Pos2, radius: f32, time: f64, color: Color32) {
-    let start = (time as f32 * 4.8) % TAU;
-    let sweep = PI * 1.35;
-    let pts: Vec<Pos2> = (0..=18)
-        .map(|i| {
-            let a = start + sweep * (i as f32 / 18.0);
-            center + vec2(a.cos() * radius, a.sin() * radius)
-        })
-        .collect();
-    painter.line(pts, Stroke::new(2.2_f32, color));
+pub fn paint_repeat_one(
+    ctx: &egui::Context,
+    painter: &Painter,
+    center: Pos2,
+    size: f32,
+    color: Color32,
+) {
+    paint_lucide(ctx, painter, LUCIDE_REPEAT, center, size, color);
+    painter.text(
+        center + vec2(0.0, 0.5),
+        egui::Align2::CENTER_CENTER,
+        "1",
+        crate::ui::theme::bold((size * 0.44).max(7.5)),
+        color,
+    );
+}
+
+pub fn paint_music_placeholder(
+    ctx: &egui::Context,
+    painter: &Painter,
+    rect: Rect,
+    cr: egui::CornerRadius,
+) {
+    painter.rect_filled(rect, cr, Color32::from_rgb(26, 26, 34));
+    painter.rect_stroke(
+        rect,
+        cr,
+        egui::Stroke::new(0.8_f32, crate::ui::theme::glass(0.09)),
+        egui::StrokeKind::Inside,
+    );
+    let icon_sz = (rect.width().min(rect.height()) * 0.42).clamp(14.0, 48.0);
+    paint_lucide(
+        ctx,
+        painter,
+        LUCIDE_MUSIC,
+        rect.center(),
+        icon_sz,
+        crate::ui::theme::TEXT_MUTED,
+    );
 }

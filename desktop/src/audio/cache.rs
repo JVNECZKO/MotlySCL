@@ -496,6 +496,56 @@ impl AudioCache {
             }
         }
     }
+
+    /// Returns `(total_bytes, cached_track_count)` for cached `.audio` files on disk.
+    pub fn stats(&self) -> (u64, usize) {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return (0, 0);
+        };
+        let mut total_bytes = 0u64;
+        let mut count = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_file() && is_audio_file(&path) {
+                total_bytes = total_bytes.saturating_add(meta.len());
+                count += 1;
+            }
+        }
+        (total_bytes, count)
+    }
+
+    /// Removes all cached audio files except an optional currently playing track.
+    pub fn clear(&self, protected_track_id: Option<u64>) -> Result<usize, String> {
+        let protected_name = protected_track_id.map(track_filename);
+        let entries = fs::read_dir(&self.dir)
+            .map_err(|e| format!("Failed to read cache directory: {e}"))?;
+        let mut removed = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if protected_name.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            if is_audio_file(&path) {
+                if fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                    let _ = fs::remove_file(path.with_extension("q"));
+                }
+            } else if is_temp_file(&path) {
+                let _ = fs::remove_file(&path);
+            }
+        }
+        Ok(removed)
+    }
 }
 
 #[cfg(test)]
