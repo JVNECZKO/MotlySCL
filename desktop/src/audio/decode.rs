@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{BufReader, Read, Seek};
 use std::num::NonZero;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Duration;
 
 use opus_decoder::OpusDecoder;
@@ -54,6 +55,91 @@ fn opus_packet_samples_48k(pkt: &[u8]) -> u64 {
         _ => pkt.get(1).map(|b| (b & 0x3F) as u64).unwrap_or(1).max(1),
     };
     frame_samples * frame_count
+}
+
+/// Wraps any `rodio::Source` so panics inside third-party demuxers or codecs
+/// (`symphonia-format-isomp4`, `opus-decoder`, etc.) cleanly end the track
+/// instead of unwinding into the CPAL WASAPI audio output callback.
+pub struct PanicSafeSource<S: Source> {
+    inner: Option<S>,
+    channels: NonZero<u16>,
+    sample_rate: NonZero<u32>,
+    total_duration: Option<Duration>,
+}
+
+impl<S: Source> PanicSafeSource<S> {
+    pub fn try_new(source: S) -> Result<Self, String> {
+        let (channels, sample_rate, total_duration) =
+            catch_unwind(AssertUnwindSafe(|| {
+                (source.channels(), source.sample_rate(), source.total_duration())
+            }))
+            .map_err(|_| "Audio source metadata probe panicked".to_string())?;
+
+        Ok(Self {
+            inner: Some(source),
+            channels,
+            sample_rate,
+            total_duration,
+        })
+    }
+}
+
+impl<S: Source> Iterator for PanicSafeSource<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let inner = self.inner.as_mut()?;
+        match catch_unwind(AssertUnwindSafe(|| inner.next())) {
+            Ok(sample) => {
+                if sample.is_none() {
+                    self.inner = None;
+                }
+                sample
+            }
+            Err(_) => {
+                self.inner = None;
+                None
+            }
+        }
+    }
+}
+
+impl<S: Source> Source for PanicSafeSource<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        let inner = self.inner.as_ref()?;
+        catch_unwind(AssertUnwindSafe(|| inner.current_span_len()))
+            .ok()
+            .flatten()
+    }
+
+    fn channels(&self) -> NonZero<u16> {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> NonZero<u32> {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.total_duration
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        let Some(inner) = self.inner.as_mut() else {
+            return Err(SeekError::NotSupported {
+                underlying_source: "stream ended",
+            });
+        };
+        match catch_unwind(AssertUnwindSafe(|| inner.try_seek(pos))) {
+            Ok(res) => res,
+            Err(_) => {
+                self.inner = None;
+                Err(SeekError::NotSupported {
+                    underlying_source: "decoder seek panicked",
+                })
+            }
+        }
+    }
 }
 
 /// Pure-Rust streaming Ogg Opus source backed by `ogg` + `opus-decoder`.
@@ -229,9 +315,14 @@ impl<R: Read + Seek> Source for OpusSource<R> {
 }
 
 /// Builds a streaming `rodio::Player` backed by a 64 KB `BufReader` — never loads the full track into RAM.
+///
+/// `seekable` MUST be `false` for in-progress live streams (`GrowingReader`, especially HLS fMP4
+/// where `byte_len == 0`): Symphonia's `IsoMp4Reader` errors with `SeekError(Unseekable)` when
+/// `is_seekable == true` without a known `byte_len`, which makes rodio hit `unreachable!()`.
 pub fn create_player_from_reader<R>(
     reader: R,
     byte_len: u64,
+    seekable: bool,
     opus: bool,
     mixer: &Mixer,
     volume: f32,
@@ -248,22 +339,127 @@ where
 
     let buffered = BufReader::with_capacity(READ_BUF_CAPACITY, reader);
     let duration = if opus {
-        let source = OpusSource::from_reader(buffered)?;
-        let dur = source.total_duration().map(|d| d.as_secs_f64());
-        player.append(source);
+        let source = catch_unwind(AssertUnwindSafe(|| OpusSource::from_reader(buffered)))
+            .map_err(|_| "Opus decoder init panicked".to_string())??;
+        let safe = PanicSafeSource::try_new(source)?;
+        let dur = safe.total_duration().map(|d| d.as_secs_f64());
+        player.append(safe);
         dur
     } else {
-        let mut builder = Decoder::builder().with_data(buffered).with_seekable(true);
+        let enable_seek = seekable && byte_len > 0;
+        let mut builder = Decoder::builder()
+            .with_data(buffered)
+            .with_seekable(enable_seek);
         if byte_len > 0 {
             builder = builder.with_byte_len(byte_len);
         }
-        let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builder.build()))
+        let source = catch_unwind(AssertUnwindSafe(|| builder.build()))
             .map_err(|_| "Decoder probe interrupted by stream boundary".to_string())?
             .map_err(|e| format!("Failed to decode stream: {e}"))?;
-        let dur = source.total_duration().map(|d| d.as_secs_f64());
-        player.append(source);
+        let safe = PanicSafeSource::try_new(source)?;
+        let dur = safe.total_duration().map(|d| d.as_secs_f64());
+        player.append(safe);
         dur
     };
 
     Ok((player, duration))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::num::{NonZeroU16, NonZeroU32};
+
+    fn test_mixer() -> Mixer {
+        let (mixer, _out) = rodio::mixer::mixer(
+            NonZeroU16::new(2).unwrap(),
+            NonZeroU32::new(48_000).unwrap(),
+        );
+        mixer
+    }
+
+    #[test]
+    fn isomp4_unseekable_zero_len_does_not_panic() {
+        // Minimal synthetic ftyp box mimicking the start of a SoundCloud HLS fMP4 stream
+        // with unknown length (`byte_len = 0`, `seekable = false`). Must return a clean `Err`
+        // (not panic inside rodio/symphonia).
+        let mut ftyp = Vec::new();
+        ftyp.extend_from_slice(&24u32.to_be_bytes());
+        ftyp.extend_from_slice(b"ftyp");
+        ftyp.extend_from_slice(b"iso5");
+        ftyp.extend_from_slice(&0u32.to_be_bytes());
+        ftyp.extend_from_slice(b"iso5mp41");
+
+        let mixer = test_mixer();
+        let res = create_player_from_reader(
+            Cursor::new(ftyp),
+            0,
+            false,
+            false,
+            &mixer,
+            0.5,
+            true,
+        );
+        assert!(res.is_err(), "partial header without audio must return Err cleanly");
+    }
+
+    #[test]
+    fn corrupt_stream_returns_err_without_panic() {
+        let mixer = test_mixer();
+        let junk = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01, 0x02, 0x03];
+        let res = create_player_from_reader(
+            Cursor::new(junk),
+            8,
+            true,
+            false,
+            &mixer,
+            0.5,
+            true,
+        );
+        assert!(res.is_err());
+    }
+
+    struct PanickingSource {
+        emitted: usize,
+    }
+
+    impl Iterator for PanickingSource {
+        type Item = f32;
+
+        fn next(&mut self) -> Option<f32> {
+            if self.emitted == 0 {
+                self.emitted += 1;
+                Some(0.25)
+            } else {
+                panic!("simulated codec panic mid-track");
+            }
+        }
+    }
+
+    impl Source for PanickingSource {
+        fn current_span_len(&self) -> Option<usize> {
+            None
+        }
+
+        fn channels(&self) -> NonZero<u16> {
+            NonZero::new(2).unwrap()
+        }
+
+        fn sample_rate(&self) -> NonZero<u32> {
+            NonZero::new(48_000).unwrap()
+        }
+
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    #[test]
+    fn panic_safe_source_swallows_next_panic_cleanly() {
+        let mut safe = PanicSafeSource::try_new(PanickingSource { emitted: 0 }).unwrap();
+        assert_eq!(safe.next(), Some(0.25));
+        assert_eq!(safe.next(), None);
+        assert_eq!(safe.next(), None);
+    }
 }

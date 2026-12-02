@@ -8,6 +8,8 @@ mod models;
 mod platform;
 mod ui;
 
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -24,8 +26,48 @@ fn load_window_icon() -> Option<Arc<egui::IconData>> {
     }))
 }
 
+fn install_panic_logger(log_path: PathBuf) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let tname = thread.name().unwrap_or("unnamed");
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            let _ = writeln!(file, "[{ts}] PANIC on thread '{tname}' at {loc}: {msg}");
+        }
+        prev(info);
+    }));
+}
+
 fn main() -> eframe::Result<()> {
     let (cfg_path, cache_dir) = config::resolve_app_paths();
+    let log_path = cfg_path
+        .parent()
+        .map(|p| p.join("crash.log"))
+        .unwrap_or_else(|| PathBuf::from("crash.log"));
+    install_panic_logger(log_path);
+
     let cfg = config::AppConfig::load_from(&cfg_path);
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -37,8 +79,8 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("MotlySCL")
-        .with_inner_size([1120.0, 720.0])
-        .with_min_inner_size([840.0, 540.0]);
+        .with_inner_size([1180.0, 760.0])
+        .with_min_inner_size([880.0, 560.0]);
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);
     }

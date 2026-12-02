@@ -1,29 +1,82 @@
-use egui::{Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
+use std::sync::Arc;
 
-pub const BG_CANVAS: Color32 = Color32::from_rgb(15, 15, 15);
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(20, 20, 20);
-pub const BG_SURFACE: Color32 = Color32::from_rgb(24, 24, 24);
-pub const BG_INPUT: Color32 = Color32::from_rgb(30, 30, 30);
-pub const BG_HOVER: Color32 = Color32::from_rgb(36, 36, 36);
-pub const BG_ACTIVE_ROW: Color32 = Color32::from_rgb(42, 26, 18);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(44, 44, 44);
+use egui::{Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Stroke, Visuals};
+
+const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(
+        ((r as u16 * a as u16 + 127) / 255) as u8,
+        ((g as u16 * a as u16 + 127) / 255) as u8,
+        ((b as u16 * a as u16 + 127) / 255) as u8,
+        a,
+    )
+}
+
+// ── Liquid Glass + ytm-rs Dark Palette ────────────────────────────────────────
+pub const BG_BASE: Color32 = Color32::from_rgb(9, 9, 12);
+pub const GLASS_SIDEBAR: Color32 = rgba(16, 16, 21, 214);
+pub const GLASS_STAGE: Color32 = rgba(14, 14, 19, 188);
+pub const GLASS_PLAYER: Color32 = rgba(20, 20, 27, 238);
+pub const GLASS_MODAL: Color32 = rgba(22, 22, 30, 248);
+pub const GLASS_INPUT: Color32 = rgba(255, 255, 255, 16);
 
 pub const ACCENT: Color32 = Color32::from_rgb(255, 85, 0);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(255, 108, 36);
-pub const ACCENT_SOFT: Color32 = Color32::from_rgb(56, 26, 12);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(255, 110, 38);
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(243, 243, 243);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(156, 156, 156);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(108, 108, 108);
+pub const TEXT_PRIMARY: Color32 = rgba(245, 245, 248, 245);
+pub const TEXT_SECONDARY: Color32 = rgba(205, 207, 218, 175);
+pub const TEXT_MUTED: Color32 = rgba(185, 188, 202, 110);
 
-pub const GREEN_GO: Color32 = Color32::from_rgb(34, 197, 94);
-pub const ERROR_RED: Color32 = Color32::from_rgb(239, 68, 68);
+pub const GREEN_GO: Color32 = Color32::from_rgb(52, 211, 153);
+pub const ERROR_RED: Color32 = Color32::from_rgb(248, 113, 113);
 
-pub const RADIUS_CARD: CornerRadius = CornerRadius::same(8);
-pub const RADIUS_THUMB: CornerRadius = CornerRadius::same(6);
+pub const RADIUS_PANEL: CornerRadius = CornerRadius::same(16);
+pub const RADIUS_BAR: CornerRadius = CornerRadius::same(18);
+pub const RADIUS_CARD: CornerRadius = CornerRadius::same(12);
+pub const RADIUS_ROW: CornerRadius = CornerRadius::same(10);
 
-/// Applies a ytm-rs inspired Dark Mode theme with SoundCloud `#FF5500` accents
-/// and loads crisp native system fonts (Segoe UI on Windows) without bloating the binary.
+pub fn glass(alpha: f32) -> Color32 {
+    Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+pub fn shade(alpha: f32) -> Color32 {
+    Color32::from_black_alpha((alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+pub fn with_alpha(c: Color32, alpha: f32) -> Color32 {
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let u = 1.0 - t;
+    Color32::from_rgba_unmultiplied(
+        (a.r() as f32 * u + b.r() as f32 * t).round() as u8,
+        (a.g() as f32 * u + b.g() as f32 * t).round() as u8,
+        (a.b() as f32 * u + b.b() as f32 * t).round() as u8,
+        (a.a() as f32 * u + b.a() as f32 * t).round() as u8,
+    )
+}
+
+pub fn anim_bool(ctx: &egui::Context, id: egui::Id, on: bool, secs: f32) -> f32 {
+    ctx.animate_bool_with_time(id, on, secs)
+}
+
+pub fn regular(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(Arc::from("semibold")))
+}
+
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(Arc::from("bold")))
+}
+
+/// Applies the Liquid Glass + ytm-rs Dark theme and loads native typography
+/// with proper weight families (`Segoe UI` / `Semibold` / `Bold` on Windows).
+/// Symbol fallback fonts are strictly appended at the END so they never override text.
 pub fn apply_theme(ctx: &egui::Context) {
     load_system_fonts(ctx);
 
@@ -34,93 +87,153 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.override_text_color = Some(TEXT_PRIMARY);
     visuals.weak_text_color = Some(TEXT_SECONDARY);
 
-    visuals.panel_fill = BG_CANVAS;
-    visuals.window_fill = BG_SURFACE;
-    visuals.faint_bg_color = BG_SURFACE;
-    visuals.extreme_bg_color = BG_INPUT;
-    visuals.text_edit_bg_color = Some(BG_INPUT);
-    visuals.code_bg_color = BG_INPUT;
+    visuals.panel_fill = Color32::TRANSPARENT;
+    visuals.window_fill = GLASS_MODAL;
+    visuals.faint_bg_color = glass(0.04);
+    visuals.extreme_bg_color = GLASS_INPUT;
+    visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+    visuals.code_bg_color = glass(0.08);
 
-    visuals.window_corner_radius = RADIUS_CARD;
+    visuals.window_corner_radius = RADIUS_PANEL;
     visuals.menu_corner_radius = RADIUS_CARD;
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.window_stroke = Stroke::new(1.0_f32, glass(0.12));
     visuals.interact_cursor = Some(CursorIcon::PointingHand);
 
-    visuals.selection.bg_fill = ACCENT_SOFT;
+    visuals.selection.bg_fill = with_alpha(ACCENT, 0.28);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.hyperlink_color = ACCENT;
     visuals.warn_fg_color = ACCENT;
     visuals.error_fg_color = ERROR_RED;
 
-    visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
-    visuals.widgets.noninteractive.weak_bg_fill = BG_SURFACE;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.bg_fill = glass(0.05);
+    visuals.widgets.noninteractive.weak_bg_fill = glass(0.04);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, glass(0.08));
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.noninteractive.corner_radius = RADIUS_CARD;
+    visuals.widgets.noninteractive.corner_radius = RADIUS_ROW;
 
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(32, 32, 32);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(32, 32, 32);
+    visuals.widgets.inactive.bg_fill = glass(0.07);
+    visuals.widgets.inactive.weak_bg_fill = glass(0.06);
     visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.corner_radius = RADIUS_CARD;
+    visuals.widgets.inactive.corner_radius = RADIUS_ROW;
 
-    visuals.widgets.hovered.bg_fill = BG_HOVER;
-    visuals.widgets.hovered.weak_bg_fill = BG_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(64, 64, 64));
+    visuals.widgets.hovered.bg_fill = glass(0.12);
+    visuals.widgets.hovered.weak_bg_fill = glass(0.11);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, glass(0.16));
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.hovered.corner_radius = RADIUS_CARD;
+    visuals.widgets.hovered.corner_radius = RADIUS_ROW;
     visuals.widgets.hovered.expansion = 0.0;
 
     visuals.widgets.active.bg_fill = ACCENT;
     visuals.widgets.active.weak_bg_fill = ACCENT;
     visuals.widgets.active.bg_stroke = Stroke::NONE;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.active.corner_radius = RADIUS_CARD;
+    visuals.widgets.active.corner_radius = RADIUS_ROW;
     visuals.widgets.active.expansion = 0.0;
 
-    visuals.widgets.open.bg_fill = BG_HOVER;
-    visuals.widgets.open.weak_bg_fill = BG_HOVER;
-    visuals.widgets.open.corner_radius = RADIUS_CARD;
+    visuals.widgets.open.bg_fill = glass(0.12);
+    visuals.widgets.open.weak_bg_fill = glass(0.12);
+    visuals.widgets.open.corner_radius = RADIUS_ROW;
 
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
-    style.spacing.window_margin = egui::Margin::same(14);
-    style.spacing.scroll.bar_width = 6.0;
+    style.spacing.button_padding = egui::vec2(14.0, 8.0);
+    style.spacing.window_margin = egui::Margin::same(16);
+    style.spacing.scroll.bar_width = 5.0;
     style.spacing.scroll.floating = true;
+    style.spacing.scroll.floating_allocated_width = 0.0;
 
     ctx.set_style(style);
 }
 
-fn load_system_fonts(ctx: &egui::Context) {
-    let candidates = [
-        ("segoe_ui", r"C:\Windows\Fonts\segoeui.ttf"),
-        ("segoe_sym", r"C:\Windows\Fonts\seguisym.ttf"),
-        (
-            "noto_sans",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        ),
-        (
-            "dejavu",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        ),
-    ];
-
-    let mut defs = FontDefinitions::default();
-    let mut loaded_any = false;
-    for (name, path) in candidates {
+fn try_insert_font(defs: &mut FontDefinitions, key: &str, paths: &[&str]) -> bool {
+    for path in paths {
         if let Ok(bytes) = std::fs::read(path) {
             defs.font_data
-                .insert(name.to_string(), FontData::from_owned(bytes).into());
-            if let Some(family) = defs.families.get_mut(&FontFamily::Proportional) {
-                family.insert(0, name.to_string());
-            }
-            loaded_any = true;
+                .insert(key.to_string(), FontData::from_owned(bytes).into());
+            return true;
         }
     }
-    if loaded_any {
-        ctx.set_fonts(defs);
+    false
+}
+
+fn load_system_fonts(ctx: &egui::Context) {
+    let mut defs = FontDefinitions::default();
+
+    let has_reg = try_insert_font(
+        &mut defs,
+        "ui_regular",
+        &[
+            r"C:\Windows\Fonts\segoeui.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ],
+    );
+    let has_semi = try_insert_font(
+        &mut defs,
+        "ui_semibold",
+        &[
+            r"C:\Windows\Fonts\seguisb.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ],
+    );
+    let has_bold = try_insert_font(
+        &mut defs,
+        "ui_bold",
+        &[
+            r"C:\Windows\Fonts\segoeuib.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ],
+    );
+    // Symbol / CJK fallback MUST be appended AFTER primary text fonts so it NEVER overrides Latin glyphs.
+    let has_fallback = try_insert_font(
+        &mut defs,
+        "ui_fallback",
+        &[
+            r"C:\Windows\Fonts\seguisym.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ],
+    );
+
+    let default_prop = defs
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut reg_chain = Vec::new();
+    if has_reg {
+        reg_chain.push("ui_regular".to_string());
     }
+    reg_chain.extend(default_prop.iter().cloned());
+    if has_fallback {
+        reg_chain.push("ui_fallback".to_string());
+    }
+
+    let mut semi_chain = Vec::new();
+    if has_semi {
+        semi_chain.push("ui_semibold".to_string());
+    }
+    semi_chain.extend(reg_chain.iter().cloned());
+
+    let mut bold_chain = Vec::new();
+    if has_bold {
+        bold_chain.push("ui_bold".to_string());
+    } else if has_semi {
+        bold_chain.push("ui_semibold".to_string());
+    }
+    bold_chain.extend(reg_chain.iter().cloned());
+
+    defs.families
+        .insert(FontFamily::Proportional, reg_chain);
+    defs.families
+        .insert(FontFamily::Name(Arc::from("semibold")), semi_chain);
+    defs.families
+        .insert(FontFamily::Name(Arc::from("bold")), bold_chain);
+
+    ctx.set_fonts(defs);
 }
 
 pub fn format_duration_ms(ms: u64) -> String {
@@ -140,11 +253,4 @@ pub fn format_duration_secs(secs: f64) -> String {
     } else {
         format!("{mins}:{rem_secs:02}")
     }
-}
-
-/// Draws a rounded SoundCloud-orange primary button.
-pub fn accent_button<'a>(text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
-    egui::Button::new(text)
-        .fill(ACCENT)
-        .corner_radius(RADIUS_CARD)
 }

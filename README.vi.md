@@ -17,7 +17,7 @@
 [![UI](https://img.shields.io/badge/UI-eframe%20%2F%20egui%200.33-FF5500?style=for-the-badge)](https://github.com/emilk/egui)
 [![Audio](https://img.shields.io/badge/Audio-rodio%200.22%20%2B%20Go%2B%20256k-1DB954?style=for-the-badge)](https://github.com/RustAudio/rodio)
 [![Platform](https://img.shields.io/badge/N%E1%BB%81n%20t%E1%BA%A3ng-Windows%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#t%E1%BA%A3i-xu%E1%BB%91ng)
-[![Binary](https://img.shields.io/badge/File%20ch%E1%BA%A1y-7.0%20MB%20Static-181818?style=for-the-badge)](#ki%E1%BA%BFn-tr%C3%BAc--t%E1%BB%91i-%C6%B0u-ram)
+[![Binary](https://img.shields.io/badge/File%20ch%E1%BA%A1y-7.7%20MB%20Static-181818?style=for-the-badge)](#ki%E1%BA%BFn-tr%C3%BAc--t%E1%BB%91i-%C6%B0u-ram)
 [![License: MIT](https://img.shields.io/badge/Gi%E1%BA%A5y%20ph%C3%A9p-MIT-yellow?style=for-the-badge)](./LICENSE)
 
 </div>
@@ -28,11 +28,11 @@
 
 Các ứng dụng desktop dùng Electron hoặc WebView2 thường ngốn **300–450 MB RAM** chỉ để chạy vỏ trình duyệt. **MotlySCL** loại bỏ hoàn toàn WebView/Electron và thay thế bằng một engine **Rust thuần native** sử dụng **`eframe` / `egui` (`glow`)** kết hợp **`rodio`**.
 
-- ⚡ **Thuần Native Rust (`.exe` chỉ `7.0 MB`):** Một file thực thi tĩnh duy nhất cho Windows — không Electron, không WebView2, không OpenSSL, không cần kèm DLL rời.
-- 🪶 **Kiến Trúc Siêu Nhẹ (~50 MB RAM mục tiêu):** Phát nhạc streaming qua buffer 64 KB, giới hạn chặt cache ảnh bìa (~3 MB), chỉ vẽ lại UI khi cần thiết và tự động thu gọn RAM qua Win32 `SetProcessWorkingSetSize` khi ẩn xuống khay hệ thống.
-- 🎵 **Hỗ Trợ SoundCloud Go+ HQ:** Ưu tiên stream chất lượng cao **256kbps AAC (`aac_256k`)**, hỗ trợ đầy đủ `aac_160k`, `mp3_1_0`, và **Opus (`opus_0_0`)** thuần Rust cho cả progressive stream lẫn HLS fMP4 (`#EXT-X-MAP`).
+- ⚡ **Thuần Native Rust (`.exe` chỉ `7.7 MB`):** Một file thực thi tĩnh duy nhất cho Windows — không Electron, không WebView2, không OpenSSL, không cần kèm DLL rời.
+- 🪶 **Kiến Trúc Siêu Nhẹ (~50 MB RAM mục tiêu):** Phát nhạc streaming qua buffer 64 KB, giới hạn chặt cache ảnh bìa (~3.4 MB), vẽ UI phản hồi và tự động thu gọn RAM qua Win32 `SetProcessWorkingSetSize` khi ẩn xuống khay hệ thống.
+- 🎵 **Hỗ Trợ SoundCloud Go+ HQ:** Ưu tiên stream chất lượng cao **256kbps AAC (`aac_256k`)**, hỗ trợ đầy đủ `aac_160k`, `mp3_1_0`, và **Opus (`opus_0_0`)** thuần Rust cho cả progressive stream lẫn HLS fMP4 (`#EXT-X-MAP`), bọc `PanicSafeSource` + `panic = "unwind"` bảo vệ luồng phát nhạc.
 - 🔒 **100% Mã Nguồn Mở & Gọi API Trực Tiếp:** Kết nối thẳng tới `https://api-v2.soundcloud.com` bằng chính `oauth_token` của bạn và tự động lấy `client_id` — **không qua server trung gian**, không theo dõi dữ liệu người dùng.
-- 🎨 **Giao Diện Tối Hiện Đại (`ytm-rs` style):** Tông nền tối sâu (`#0F0F0F` / `#181818`), màu nhấn cam SoundCloud (`#FF5500`), bo góc `8px`, font `Segoe UI` sắc nét, danh sách ảo hóa mượt mà với bố cục 3 phần quen thuộc (Sidebar trái, Khu vực chính, Thanh Player đáy).
+- 🎨 **Giao Diện Liquid Glass + `ytm-rs` Thuần Rust:** Nền ambient glow tự đổi màu mượt theo ảnh bìa đang phát, các bảng kính mờ bo tròn nổi + thanh Player dock có đổ bóng mềm, **100% icon vector sắc nét** (không dùng emoji thô), font `Segoe UI` Regular/Semibold/Bold chuẩn Windows, lưới thẻ Playlist có nút Play nổi, Hero header cho Likes/Playlist, màn hình Now Playing, Shuffle/Repeat và Toast thông báo nổi.
 - 🪟 **Tích Hợp Sâu Windows:** Ẩn xuống **System Tray** khi đóng cửa sổ và điều khiển qua phím cứng **Media Keys** (Windows SMTC thông qua `souvlaki`).
 
 ---
@@ -41,10 +41,10 @@ Các ứng dụng desktop dùng Electron hoặc WebView2 thường ngốn **300�
 
 | Nhóm | Chi tiết |
 | :--- | :--- |
-| **Thư viện & Phát nhạc** | **Search** (dùng được ngay cả khi chưa đăng nhập), **Likes**, **Playlists**, và quản lý hàng đợi **Queue** |
-| **Audio Engine Streaming** | Bắt đầu phát ngay sau khi tải **128 KB** đầu tiên qua `GrowingReader`, streaming liên tục bằng buffer **64 KB**, tua (seek), chỉnh âm lượng và tự động kết nối lại khi đổi thiết bị âm thanh |
+| **Thư viện & Phát nhạc** | Thanh **Search** toàn cục (dùng được ngay không cần đăng nhập), **Likes** dạng Hero, lưới thẻ **Playlists** + danh sách nhanh ở sidebar, **Queue**, màn hình **Now Playing**, **Shuffle** & **Repeat** (`Off` / `All` / `One`) |
+| **Audio Engine Streaming** | Bắt đầu phát ngay sau khi tải **128 KB** đầu tiên qua `GrowingReader`, streaming liên tục bằng buffer **64 KB**, thanh tua xem trước thời gian khi rê chuột, chỉnh âm lượng, tự nối lại thiết bị audio và cách ly lỗi decoder bằng `PanicSafeSource` |
 | **Disk Cache Nhạc** | Cache ổ đĩa LRU giới hạn tối đa **250 MB** kèm file metadata chất lượng `.q` (tự nâng cấp bản lưu nếu tài khoản có Go+ HQ) |
-| **Xử Lý Ảnh Bìa** | Tải bất đồng bộ (tối đa `4` luồng), thu nhỏ về `128×128 RGBA` và lưu trong **LRU cache tối đa 48 ảnh** (~3 MB RAM/VRAM) |
+| **Ảnh Bìa & Ambient Glow** | Tải bất đồng bộ (tối đa `4` luồng), thu nhỏ về `128×128 RGBA` trong **LRU cache tối đa 48 ảnh** (~3 MB) + trích xuất màu chủ đạo cho nền sáng ambient (+ 1 ảnh hero `320×320` cho Now Playing) |
 | **Điều Khiển Windows** | Menu **System Tray** (`Show / Hide`, `Play / Pause`, `Next Track`, `Previous Track`, `Quit`) + phím cứng **Media Keys** |
 | **Phím Tắt Nhanh** | `Space` (Phát / Tạm dừng) · `Ctrl + Right` (Bài tiếp theo) · `Ctrl + Left` (Bài trước) *(hoạt động khi không nhập văn bản)* |
 | **Chế Độ Portable** | Tự động dùng `config.json` & `cache\audio` cạnh `motly-scl.exe` nếu có sẵn; mặc định lưu trong `%APPDATA%` / `%LOCALAPPDATA%` |
@@ -68,7 +68,7 @@ MotlySCL không cần mở cửa sổ trình duyệt để đăng nhập. Bạn 
    Authorization: OAuth 2-298422-...
    ```
    *(Hoặc copy trực tiếp giá trị của cookie `oauth_token` tại domain `https://soundcloud.com`.)*
-4. Copy chuỗi token (bỏ phần chữ `OAuth ` ở đầu) và dán vào ô nhập **`oauth_token`** trên Sidebar bên trái của MotlySCL.
+4. Copy chuỗi token (bỏ phần chữ `OAuth ` ở đầu), nhấn **Sign In** ở góc trên phải hoặc cuối Sidebar của MotlySCL và dán vào ô **`oauth_token`**.
 
 ### Vị Trí Lưu Cấu Hình & Cache
 
@@ -85,24 +85,24 @@ Toàn bộ crate đều là thuần Rust (`reqwest` dùng `rustls-tls`, `opus-de
 
 ```text
 desktop/
-├── Cargo.toml                  # Cấu hình crate & profile release (opt-level="s", lto=true, strip=true)
+├── Cargo.toml                  # Cấu hình crate & profile release (opt-level="s", lto=true, panic="unwind")
 ├── .cargo/config.toml          # Cấu hình linker cross-compile Windows GNU
 └── src/
-    ├── main.rs                 # Điểm khởi chạy, Tokio runtime (2 workers), mở cửa sổ eframe
+    ├── main.rs                 # Điểm khởi chạy, panic hook crash.log, Tokio runtime (2 workers)
     ├── config.rs               # Đọc/ghi AppConfig dạng atomic (AppData hoặc Portable)
-    ├── models.rs               # Kiểu dữ liệu Track, Playlist, Queue, Stream
+    ├── models.rs               # Kiểu dữ liệu Track, Playlist, Queue, RepeatMode, Toast, Stream
     ├── api/
     │   ├── auth.rs             # Tự động lấy client_id & xác thực /me + trạng thái Go+
     │   ├── catalog.rs          # Search, Likes (GET/PUT/DELETE), Playlists & batch tracks
     │   └── stream.rs           # Go+ HQ (aac_256k -> aac_160k -> mp3_1_0 -> opus_0_0) & HLS
     ├── audio/
     │   ├── cache.rs            # GrowingReader, ngưỡng phát 128 KB, cache ổ đĩa LRU 250 MB
-    │   ├── decode.rs           # Giải mã buffer 64 KB (MP3/AAC/Vorbis/Opus thuần Rust)
+    │   ├── decode.rs           # Buffer 64 KB + PanicSafeSource (MP3/AAC/Vorbis/Opus thuần Rust)
     │   ├── engine.rs           # Điều khiển phát nhạc, tua, âm lượng, tự nối lại thiết bị audio
-    │   └── media_keys.rs       # Hỗ trợ Windows SMTC Media Keys qua souvlaki
-    ├── artwork/mod.rs          # Tải ảnh bất đồng bộ + LRU cache 48 ảnh (128x128 RGBA)
+    │   └── media_keys.rs       # Hỗ trợ Windows SMTC Media Keys qua souvlaki + COM init
+    ├── artwork/mod.rs          # Tải ảnh bất đồng bộ + LRU cache 48 ảnh + trích xuất màu ambient
     ├── platform/tray.rs        # Windows System Tray & giải phóng RAM qua SetProcessWorkingSetSize
-    └── ui/                     # Giao diện egui phong cách ytm-rs (theme, sidebar, main view, bar)
+    └── ui/                     # Giao diện Liquid Glass + ytm-rs (theme, icons, widgets, views, modal)
 ```
 
 ### Chi Tiết Các Lớp Tối Ưu Bộ Nhớ
@@ -111,8 +111,8 @@ desktop/
 | :--- | :--- | :--- |
 | **Vỏ giao diện** | Dùng `eframe` / `egui` (`glow`) thay cho Electron / WebView2 | Loại bỏ ~200–350 MB RAM từ Chromium |
 | **Phát âm thanh** | `BufReader` / `BufWriter` 64 KB + cửa sổ HLS tối đa 2 segment | Không giải mã toàn bộ bài hát vào RAM |
-| **Ảnh bìa** | Thu nhỏ `128×128 RGBA`, giới hạn cứng `48` ảnh trong LRU | Cố định tối đa ~3 MB bộ nhớ ảnh |
-| **Vòng lặp vẽ UI** | Vẽ phản hồi (`4 Hz` khi đang phát; `0 Hz` khi tạm dừng/ẩn tray) | Gần như không tiêu tốn CPU/GPU khi chờ |
+| **Ảnh bìa** | Thu nhỏ `128×128 RGBA`, giới hạn cứng `48` ảnh LRU (+ 1 ảnh hero) | Cố định tối đa ~3.4 MB bộ nhớ ảnh |
+| **Vòng lặp vẽ UI** | Vẽ phản hồi (chỉ hoạt ảnh khi phát & hiển thị; `0 Hz` khi tạm dừng/ẩn tray) | Gần như không tiêu tốn CPU/GPU khi chờ |
 | **System Tray** | Bấm nút X thu gọn xuống tray + gọi Win32 `SetProcessWorkingSetSize` | Giải phóng working-set RAM ngay khi chạy nền |
 
 ---
@@ -128,7 +128,7 @@ Cài `mingw-w64` và thêm target `x86_64-pc-windows-gnu` cho Rust:
 sudo apt-get update && sudo apt-get install -y mingw-w64
 rustup target add x86_64-pc-windows-gnu
 
-# Kiểm tra, chạy test, clippy và build file .exe release (7.0 MB)
+# Kiểm tra, chạy test, clippy và build file .exe release (7.7 MB)
 cd desktop
 cargo check --target x86_64-pc-windows-gnu
 cargo test

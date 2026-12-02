@@ -46,6 +46,49 @@ pub enum NavTab {
     Queue,
 }
 
+/// Playback repeat cycle modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl RepeatMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Repeat: Off",
+            Self::All => "Repeat: All",
+            Self::One => "Repeat: One",
+        }
+    }
+}
+
+/// Severity for floating glass toast notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Error,
+}
+
+/// Transient floating toast displayed above the player bar.
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub message: String,
+    pub kind: ToastKind,
+    pub created_at: f64,
+}
+
 /// Active audio stream quality tier reported to the player bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamQuality {
@@ -59,8 +102,8 @@ pub enum StreamQuality {
 impl StreamQuality {
     pub fn badge(self) -> &'static str {
         match self {
-            Self::Hq256 => "HQ 256",
-            Self::Hq160 => "HQ 160",
+            Self::Hq256 => "256K AAC",
+            Self::Hq160 => "160K AAC",
             Self::SqMp3 => "MP3 128",
             Self::SqOpus => "OPUS",
             Self::Standard => "SQ",
