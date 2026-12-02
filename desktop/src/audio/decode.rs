@@ -1,0 +1,269 @@
+use std::collections::VecDeque;
+use std::io::{BufReader, Read, Seek};
+use std::num::NonZero;
+use std::time::Duration;
+
+use opus_decoder::OpusDecoder;
+use rodio::mixer::Mixer;
+use rodio::source::SeekError;
+use rodio::{Decoder, Player, Source};
+
+const READ_BUF_CAPACITY: usize = 64 * 1024;
+const OPUS_SAMPLE_RATE: u32 = 48_000;
+const OPUS_MAX_FRAME_SAMPLES: usize = 5760;
+
+pub fn is_ogg_opus(bytes: &[u8]) -> bool {
+    bytes.len() >= 36
+        && &bytes[0..4] == b"OggS"
+        && bytes[..bytes.len().min(64)]
+            .windows(8)
+            .any(|w| w == b"OpusHead")
+}
+
+/// Counts samples at 48 kHz in an Opus packet from its RFC 6716 TOC byte.
+fn opus_packet_samples_48k(pkt: &[u8]) -> u64 {
+    let Some(&toc) = pkt.first() else {
+        return 960;
+    };
+    let config = toc >> 3;
+    let frame_samples: u64 = match config {
+        0..=11 => match config % 4 {
+            0 => 480,
+            1 => 960,
+            2 => 1920,
+            _ => 2880,
+        },
+        12..=15 => {
+            if config % 2 == 0 {
+                480
+            } else {
+                960
+            }
+        }
+        16..=31 => match config % 4 {
+            0 => 120,
+            1 => 240,
+            2 => 480,
+            _ => 960,
+        },
+        _ => 960,
+    };
+    let frame_count: u64 = match toc & 0x03 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => pkt.get(1).map(|b| (b & 0x3F) as u64).unwrap_or(1).max(1),
+    };
+    frame_samples * frame_count
+}
+
+/// Pure-Rust streaming Ogg Opus source backed by `ogg` + `opus-decoder`.
+pub struct OpusSource<R: Read + Seek> {
+    reader: ogg::reading::PacketReader<R>,
+    decoder: OpusDecoder,
+    channels: NonZero<u16>,
+    /// Reusable PCM scratch buffer sized once (`5760 * channels`) to avoid per-packet allocations.
+    scratch: Vec<f32>,
+    buf_len: usize,
+    buf_pos: usize,
+    serial: u32,
+    pre_skip: usize,
+    samples_skipped: usize,
+    head_pre_skip: usize,
+    queued: VecDeque<Vec<u8>>,
+}
+
+impl<R: Read + Seek> OpusSource<R> {
+    pub fn from_reader(reader: R) -> Result<Self, String> {
+        let mut reader = ogg::reading::PacketReader::new(reader);
+
+        let head_pkt = reader
+            .read_packet()
+            .map_err(|e| format!("OGG read error: {e}"))?
+            .ok_or_else(|| "Missing OpusHead packet".to_string())?;
+
+        let head = &head_pkt.data;
+        if head.len() < 19 || &head[..8] != b"OpusHead" {
+            return Err("Invalid OpusHead header".to_string());
+        }
+
+        let serial = head_pkt.stream_serial();
+        let ch_count = if head[9] == 1 { 1usize } else { 2usize };
+        let pre_skip = u16::from_le_bytes([head[10], head[11]]) as usize;
+
+        // Skip OpusTags packet.
+        reader
+            .read_packet()
+            .map_err(|e| format!("OGG OpusTags read error: {e}"))?;
+
+        let decoder = OpusDecoder::new(OPUS_SAMPLE_RATE, ch_count)
+            .map_err(|e| format!("OpusDecoder init error: {e:?}"))?;
+
+        Ok(Self {
+            reader,
+            decoder,
+            channels: NonZero::new(ch_count as u16).unwrap(),
+            scratch: vec![0.0f32; OPUS_MAX_FRAME_SAMPLES * ch_count],
+            buf_len: 0,
+            buf_pos: 0,
+            serial,
+            pre_skip: pre_skip * ch_count,
+            samples_skipped: 0,
+            head_pre_skip: pre_skip,
+            queued: VecDeque::new(),
+        })
+    }
+
+    fn decode_next_packet(&mut self) -> bool {
+        let channels = self.channels.get() as usize;
+        loop {
+            let packet = match self.queued.pop_front() {
+                Some(pkt) => pkt,
+                None => match self.reader.read_packet() {
+                    Ok(Some(pkt)) => pkt.data,
+                    _ => return false,
+                },
+            };
+            if packet.is_empty() {
+                continue;
+            }
+            let Ok(samples_per_ch) = self.decoder.decode_float(&packet, &mut self.scratch, false)
+            else {
+                continue;
+            };
+            let total = (samples_per_ch * channels).min(self.scratch.len());
+            if total == 0 {
+                continue;
+            }
+            if self.samples_skipped < self.pre_skip {
+                let skip = (self.pre_skip - self.samples_skipped).min(total);
+                self.samples_skipped += skip;
+                if skip >= total {
+                    continue;
+                }
+                self.buf_pos = skip;
+            } else {
+                self.buf_pos = 0;
+            }
+            self.buf_len = total;
+            return true;
+        }
+    }
+}
+
+impl<R: Read + Seek> Iterator for OpusSource<R> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.buf_pos >= self.buf_len && !self.decode_next_packet() {
+            return None;
+        }
+        let sample = self.scratch[self.buf_pos];
+        self.buf_pos += 1;
+        Some(sample)
+    }
+}
+
+impl<R: Read + Seek> Source for OpusSource<R> {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> NonZero<u16> {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> NonZero<u32> {
+        NonZero::new(OPUS_SAMPLE_RATE).unwrap()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        let target_gp = (pos.as_secs_f64() * OPUS_SAMPLE_RATE as f64) as u64;
+        self.reader
+            .seek_absgp(Some(self.serial), target_gp)
+            .map_err(|_| SeekError::NotSupported {
+                underlying_source: "ogg seek failed",
+            })?;
+
+        self.queued.clear();
+        let mut samples = 0u64;
+        let mut end_gp = None;
+        while let Ok(Some(pkt)) = self.reader.read_packet() {
+            if !pkt.data.is_empty() {
+                samples += opus_packet_samples_48k(&pkt.data);
+            }
+            let last = pkt.last_in_page();
+            let gp = pkt.absgp_page();
+            self.queued.push_back(pkt.data);
+            if last {
+                end_gp = Some(gp);
+                break;
+            }
+            if self.queued.len() > 512 {
+                break;
+            }
+        }
+
+        let skip_frames = end_gp
+            .map(|end| {
+                let page_start = end.saturating_sub(samples);
+                (target_gp + self.head_pre_skip as u64).saturating_sub(page_start)
+            })
+            .unwrap_or(0);
+
+        let channels = self.channels.get() as usize;
+        self.decoder = OpusDecoder::new(OPUS_SAMPLE_RATE, channels).map_err(|_| {
+            SeekError::NotSupported {
+                underlying_source: "opus decoder reinit failed",
+            }
+        })?;
+        self.buf_len = 0;
+        self.buf_pos = 0;
+        self.pre_skip = skip_frames as usize * channels;
+        self.samples_skipped = 0;
+        Ok(())
+    }
+}
+
+/// Builds a streaming `rodio::Player` backed by a 64 KB `BufReader` — never loads the full track into RAM.
+pub fn create_player_from_reader<R>(
+    reader: R,
+    byte_len: u64,
+    opus: bool,
+    mixer: &Mixer,
+    volume: f32,
+    start_paused: bool,
+) -> Result<(Player, Option<f64>), String>
+where
+    R: Read + Seek + Send + Sync + 'static,
+{
+    let player = Player::connect_new(mixer);
+    player.set_volume(volume.clamp(0.0, 1.0));
+    if start_paused {
+        player.pause();
+    }
+
+    let buffered = BufReader::with_capacity(READ_BUF_CAPACITY, reader);
+    let duration = if opus {
+        let source = OpusSource::from_reader(buffered)?;
+        let dur = source.total_duration().map(|d| d.as_secs_f64());
+        player.append(source);
+        dur
+    } else {
+        let mut builder = Decoder::builder().with_data(buffered).with_seekable(true);
+        if byte_len > 0 {
+            builder = builder.with_byte_len(byte_len);
+        }
+        let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builder.build()))
+            .map_err(|_| "Decoder probe interrupted by stream boundary".to_string())?
+            .map_err(|e| format!("Failed to decode stream: {e}"))?;
+        let dur = source.total_duration().map(|d| d.as_secs_f64());
+        player.append(source);
+        dur
+    };
+
+    Ok((player, duration))
+}

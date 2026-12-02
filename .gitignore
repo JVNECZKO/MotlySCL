@@ -1,0 +1,20 @@
+# Rust build artifacts & local lockfile
+/target/
+/desktop/target/
+/desktop/Cargo.lock
+
+# Runtime config & cache
+config.json
+cache/
+
+# Environment & logs
+.env
+.env.*
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.serena/

@@ -1,0 +1,54 @@
+name: Release Windows Binary
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Windows Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 cross-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mingw-w64
+
+      - name: Install Rust stable with Windows GNU target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Build Windows release binary
+        working-directory: desktop
+        run: cargo build --release --target x86_64-pc-windows-gnu
+
+      - name: Prepare release artifacts
+        run: |
+          mkdir -p release-dist
+          cp desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe release-dist/motly-scl.exe
+          (cd release-dist && sha256sum motly-scl.exe > SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ inputs.tag }}" \
+            release-dist/motly-scl.exe \
+            release-dist/SHA256SUMS.txt \
+            --title "MotlySCL ${{ inputs.tag }}" \
+            --generate-notes

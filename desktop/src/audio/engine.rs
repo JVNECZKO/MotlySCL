@@ -1,0 +1,731 @@
+use std::fs::File;
+use std::io::Read;
+use std::num::{NonZeroU16, NonZeroU32};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::Sender as CbSender;
+use rodio::mixer::Mixer;
+use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
+use rodio::Player;
+
+use crate::api::SoundCloudClient;
+use crate::audio::cache::{
+    get_live, is_valid_cached_file, register_live, AudioCache, DiskStreamSink, GrowingReader,
+    STREAM_WAITING,
+};
+use crate::audio::decode::{create_player_from_reader, is_ogg_opus};
+use crate::models::{AppEvent, StreamQuality};
+
+const STREAM_START_BYTES: u64 = 128 * 1024;
+const DEVICE_RETRY_MIN_MS: u64 = 1_000;
+const DEVICE_RETRY_MAX_MS: u64 = 30_000;
+const WATCHER_INTERVAL_MS: u64 = 200;
+const STALL_THRESHOLD_MS: u64 = 2_500;
+const STALL_COOLDOWN_MS: u64 = 10_000;
+const ENDED_SUPPRESS_MS: u64 = 1_000;
+
+enum AudioThreadCmd {
+    Reconnect,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PlaybackSnapshot {
+    pub has_track: bool,
+    pub is_playing: bool,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+}
+
+pub struct PlayTrackRequest {
+    pub track_id: u64,
+    pub duration_hint_ms: u64,
+    pub prefer_hq: bool,
+    pub cache_limit_mb: u64,
+}
+
+struct ActiveSource {
+    track_id: u64,
+    cached_path: Option<PathBuf>,
+    duration_secs: f64,
+}
+
+/// Streaming low-RAM audio engine backed by `rodio` + `cpal`.
+/// Holds only file paths on disk (never full-track byte buffers in RAM).
+#[derive(Clone)]
+pub struct AudioEngine {
+    player: Arc<Mutex<Option<Player>>>,
+    mixer: Arc<Mutex<Mixer>>,
+    volume: Arc<Mutex<f32>>,
+    active: Arc<Mutex<Option<ActiveSource>>>,
+    position_secs: Arc<Mutex<f64>>,
+    has_track: Arc<AtomicBool>,
+    ended_notified: Arc<AtomicBool>,
+    suppress_ended_until_ms: Arc<AtomicU64>,
+    device_error: Arc<AtomicBool>,
+    device_reconnected: Arc<AtomicBool>,
+    load_gen: Arc<AtomicU64>,
+    audio_tx: Sender<AudioThreadCmd>,
+    pub cache: AudioCache,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn open_default_device_sink(
+    reconnect_tx: &Sender<AudioThreadCmd>,
+    error_flag: &Arc<AtomicBool>,
+) -> Result<MixerDeviceSink, String> {
+    let sent = Arc::new(AtomicBool::new(false));
+    let sent_clone = sent.clone();
+    let tx = reconnect_tx.clone();
+    let err_flag = error_flag.clone();
+
+    let mut sink = DeviceSinkBuilder::from_default_device()
+        .map_err(|e| format!("Audio device error: {e}"))?
+        .with_error_callback(move |_err: cpal::StreamError| {
+            err_flag.store(true, Ordering::Relaxed);
+            if !sent_clone.swap(true, Ordering::Relaxed) {
+                let _ = tx.send(AudioThreadCmd::Reconnect);
+            }
+        })
+        .open_stream()
+        .map_err(|e| format!("Audio stream open failed: {e}"))?;
+    sink.log_on_drop(false);
+    Ok(sink)
+}
+
+impl AudioEngine {
+    pub fn new(
+        cache_dir: PathBuf,
+        initial_volume: f32,
+        event_tx: CbSender<AppEvent>,
+        repaint_notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<AudioThreadCmd>();
+        let device_error = Arc::new(AtomicBool::new(false));
+        let device_reconnected = Arc::new(AtomicBool::new(false));
+
+        let (silent_mixer, _silent_out) = rodio::mixer::mixer(
+            NonZeroU16::new(2).unwrap(),
+            NonZeroU32::new(48_000).unwrap(),
+        );
+        let shared_mixer = Arc::new(Mutex::new(silent_mixer));
+
+        let mixer_thread = shared_mixer.clone();
+        let err_thread = device_error.clone();
+        let reconn_thread = device_reconnected.clone();
+        let tx_thread = cmd_tx.clone();
+
+        std::thread::Builder::new()
+            .name("audio-output".into())
+            .spawn(move || {
+                let mut retry_ms = DEVICE_RETRY_MIN_MS;
+                let mut attempts = 0u32;
+                let mut sink = loop {
+                    match open_default_device_sink(&tx_thread, &err_thread) {
+                        Ok(s) => break s,
+                        Err(_) => {
+                            attempts += 1;
+                            err_thread.store(true, Ordering::Relaxed);
+                            std::thread::sleep(Duration::from_millis(retry_ms));
+                            retry_ms = (retry_ms * 2).min(DEVICE_RETRY_MAX_MS);
+                        }
+                    }
+                };
+                *mixer_thread.lock().unwrap() = sink.mixer().clone();
+                err_thread.store(false, Ordering::Relaxed);
+                if attempts > 0 {
+                    reconn_thread.store(true, Ordering::Release);
+                }
+
+                while let Ok(cmd) = cmd_rx.recv() {
+                    match cmd {
+                        AudioThreadCmd::Reconnect => {
+                            std::thread::sleep(Duration::from_millis(400));
+                            if let Ok(new_sink) = open_default_device_sink(&tx_thread, &err_thread)
+                            {
+                                *mixer_thread.lock().unwrap() = new_sink.mixer().clone();
+                                drop(std::mem::replace(&mut sink, new_sink));
+                                err_thread.store(false, Ordering::Relaxed);
+                                reconn_thread.store(true, Ordering::Release);
+                            } else {
+                                err_thread.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("spawn audio-output thread");
+
+        let engine = Self {
+            player: Arc::new(Mutex::new(None)),
+            mixer: shared_mixer,
+            volume: Arc::new(Mutex::new(initial_volume.clamp(0.0, 1.0))),
+            active: Arc::new(Mutex::new(None)),
+            position_secs: Arc::new(Mutex::new(0.0)),
+            has_track: Arc::new(AtomicBool::new(false)),
+            ended_notified: Arc::new(AtomicBool::new(false)),
+            suppress_ended_until_ms: Arc::new(AtomicU64::new(0)),
+            device_error,
+            device_reconnected,
+            load_gen: Arc::new(AtomicU64::new(0)),
+            audio_tx: cmd_tx,
+            cache: AudioCache::new(cache_dir),
+        };
+
+        engine.spawn_watcher(event_tx, repaint_notify);
+        engine
+    }
+
+    fn spawn_watcher(
+        &self,
+        event_tx: CbSender<AppEvent>,
+        repaint_notify: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        let engine = self.clone();
+        std::thread::Builder::new()
+            .name("audio-watcher".into())
+            .spawn(move || {
+                let mut last_pos_ms = 0u64;
+                let mut last_progress = Instant::now();
+                let mut stall_cooldown = Instant::now();
+
+                loop {
+                    std::thread::sleep(Duration::from_millis(WATCHER_INTERVAL_MS));
+
+                    if engine.device_reconnected.swap(false, Ordering::Acquire) {
+                        let _ = engine.reload_on_current_device();
+                    }
+
+                    if !engine.has_track.load(Ordering::Relaxed) {
+                        last_pos_ms = 0;
+                        last_progress = Instant::now();
+                        continue;
+                    }
+
+                    let snapshot = {
+                        let guard = engine.player.lock().unwrap();
+                        match guard.as_ref() {
+                            None => None,
+                            Some(p) if p.empty() => Some((true, 0.0, 0, false)),
+                            Some(p) => {
+                                let pos = p.get_pos();
+                                Some((false, pos.as_secs_f64(), pos.as_millis() as u64, !p.is_paused()))
+                            }
+                        }
+                    };
+
+                    let Some((is_empty, pos_secs, pos_ms, playing)) = snapshot else {
+                        continue;
+                    };
+
+                    if is_empty {
+                        let suppressed =
+                            now_ms() < engine.suppress_ended_until_ms.load(Ordering::Relaxed);
+                        if !engine.device_error.load(Ordering::Relaxed)
+                            && !suppressed
+                            && !engine.ended_notified.swap(true, Ordering::Relaxed)
+                        {
+                            let _ = event_tx.send(AppEvent::AudioEnded);
+                            repaint_notify();
+                        }
+                        continue;
+                    }
+
+                    *engine.position_secs.lock().unwrap() = pos_secs;
+
+                    let now = Instant::now();
+                    if !playing || pos_ms > last_pos_ms || pos_ms < last_pos_ms.saturating_sub(500) {
+                        last_pos_ms = pos_ms;
+                        last_progress = now;
+                        continue;
+                    }
+
+                    if now < stall_cooldown || STREAM_WAITING.load(Ordering::Relaxed) {
+                        last_progress = now;
+                        continue;
+                    }
+
+                    if now.duration_since(last_progress).as_millis() as u64 > STALL_THRESHOLD_MS {
+                        let _ = engine.audio_tx.send(AudioThreadCmd::Reconnect);
+                        stall_cooldown = now + Duration::from_millis(STALL_COOLDOWN_MS);
+                        last_progress = now;
+                    }
+                }
+            })
+            .expect("spawn audio-watcher thread");
+    }
+
+    fn suppress_ended(&self) {
+        self.suppress_ended_until_ms
+            .store(now_ms() + ENDED_SUPPRESS_MS, Ordering::Relaxed);
+    }
+
+    fn commit_player(
+        &self,
+        new_player: Player,
+        track_id: u64,
+        cached_path: Option<PathBuf>,
+        duration_secs: f64,
+    ) {
+        self.suppress_ended();
+        {
+            let mut guard = self.player.lock().unwrap();
+            if let Some(old) = guard.take() {
+                old.stop();
+            }
+            *guard = Some(new_player);
+        }
+        *self.active.lock().unwrap() = Some(ActiveSource {
+            track_id,
+            cached_path,
+            duration_secs,
+        });
+        *self.position_secs.lock().unwrap() = 0.0;
+        self.has_track.store(true, Ordering::Relaxed);
+        self.ended_notified.store(false, Ordering::Relaxed);
+        self.device_error.store(false, Ordering::Relaxed);
+    }
+
+    fn reload_on_current_device(&self) -> Result<(), String> {
+        let (path, track_id, resume_pos, was_paused) = {
+            let active = self.active.lock().unwrap();
+            let Some(ref src) = *active else {
+                return Ok(());
+            };
+            let Some(ref p) = src.cached_path else {
+                return Ok(());
+            };
+            let paused = self
+                .player
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|pl| pl.is_paused())
+                .unwrap_or(false);
+            let pos = *self.position_secs.lock().unwrap();
+            (p.clone(), src.track_id, pos, paused)
+        };
+
+        let (new_player, _) = self.build_player_from_file(&path, was_paused)?;
+        if resume_pos > 0.5 {
+            let _ = new_player.try_seek(Duration::from_secs_f64(resume_pos));
+        }
+        self.suppress_ended();
+        let mut guard = self.player.lock().unwrap();
+        if let Some(old) = guard.take() {
+            old.stop();
+        }
+        *guard = Some(new_player);
+        let _ = track_id;
+        Ok(())
+    }
+
+    fn build_player_from_file(
+        &self,
+        path: &PathBuf,
+        start_paused: bool,
+    ) -> Result<(Player, Option<f64>), String> {
+        let mut file =
+            File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+        let byte_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut head = [0u8; 64];
+        let n = file.read(&mut head).unwrap_or(0);
+        drop(file);
+
+        let opus = is_ogg_opus(&head[..n]);
+        let file =
+            File::open(path).map_err(|e| format!("Failed to reopen {}: {e}", path.display()))?;
+        let mixer = self.mixer.lock().unwrap().clone();
+        let vol = *self.volume.lock().unwrap();
+        create_player_from_reader(file, byte_len, opus, &mixer, vol, start_paused)
+    }
+
+    /// Plays a track by ID: uses disk cache immediately if present, otherwise streams via
+    /// `.part` + `GrowingReader` starting playback as soon as 128 KB arrives.
+    pub fn play_track(
+        &self,
+        rt: &tokio::runtime::Handle,
+        client: SoundCloudClient,
+        req: PlayTrackRequest,
+        event_tx: CbSender<AppEvent>,
+        repaint_notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> u64 {
+        let PlayTrackRequest {
+            track_id,
+            duration_hint_ms,
+            prefer_hq,
+            cache_limit_mb,
+        } = req;
+        let generation = self.load_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        let engine = self.clone();
+        let fallback_duration = (duration_hint_ms as f64) / 1000.0;
+
+        rt.spawn(async move {
+            // 1. Fast cached path (opens File directly via 64 KB BufReader, zero full-track RAM).
+            if let Some(cached) = engine.cache.resolve_valid_cached(track_id) {
+                let engine_clone = engine.clone();
+                let path_clone = cached.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    engine_clone.build_player_from_file(&path_clone, false)
+                })
+                .await
+                .map_err(|e| format!("Audio decode join failed: {e}"))
+                .and_then(|r| r);
+
+                if engine.load_gen.load(Ordering::Relaxed) != generation {
+                    if let Ok((p, _)) = res {
+                        p.stop();
+                    }
+                    return;
+                }
+                match res {
+                    Ok((player, decoded_dur)) => {
+                        let dur = decoded_dur.unwrap_or(fallback_duration).max(fallback_duration);
+                        let quality = engine.cache.read_quality(track_id);
+                        engine.commit_player(player, track_id, Some(cached), dur);
+                        let _ = event_tx.send(AppEvent::TrackLoadReady {
+                            generation,
+                            quality,
+                        });
+                        repaint_notify();
+                        return;
+                    }
+                    Err(_) => {
+                        let _ = std::fs::remove_file(&cached);
+                    }
+                }
+            }
+
+            // 2. Streaming download + play-while-downloading.
+            let final_path = engine.cache.track_path(track_id);
+            let part_path = engine.cache.part_path(track_id, generation);
+            let live_guard = register_live(track_id, part_path.clone());
+            let sink = match DiskStreamSink::create(part_path.clone(), live_guard.live.clone()) {
+                Ok(s) => Arc::new(s),
+                Err(err) => {
+                    let _ = event_tx.send(AppEvent::TrackLoadFailed {
+                        generation,
+                        error: err,
+                    });
+                    repaint_notify();
+                    return;
+                }
+            };
+
+            let dl_client = client.clone();
+            let dl_sink = sink.clone();
+            let dl_final = final_path.clone();
+            let dl_task = tokio::spawn(async move {
+                let res = dl_client
+                    .stream_track_to_sink(track_id, prefer_hq, dl_sink.as_ref())
+                    .await;
+                match res {
+                    Ok(quality) => {
+                        live_guard.complete();
+                        if let Err(e) = dl_sink.finalize_to(&dl_final) {
+                            Err(e)
+                        } else {
+                            Ok(quality)
+                        }
+                    }
+                    Err(e) => {
+                        drop(live_guard);
+                        let _ = std::fs::remove_file(&part_path);
+                        Err(e)
+                    }
+                }
+            });
+
+            // Wait until >= 128 KB lands or the download finishes cleanly/fails.
+            let mut stream_started = false;
+            loop {
+                if engine.load_gen.load(Ordering::Relaxed) != generation {
+                    dl_task.abort();
+                    return;
+                }
+
+                if let Some(live) = get_live(track_id) {
+                    let total = live.total();
+                    let ready = live.written() >= STREAM_START_BYTES
+                        || (!live.is_running() && live.written() > 0)
+                        || (total > 0 && live.written() >= total);
+                    if ready {
+                        let live_for_decode = live.clone();
+                        let engine_for_decode = engine.clone();
+                        let built = tokio::task::spawn_blocking(move || {
+                            let mut head = [0u8; 64];
+                            let n = File::open(&live_for_decode.part_path)
+                                .and_then(|mut f| f.read(&mut head))
+                                .map_err(|e| format!("Open live stream failed: {e}"))?;
+                            let opus = is_ogg_opus(&head[..n]);
+                            let total = live_for_decode.total();
+                            let reader = GrowingReader::open(live_for_decode)
+                                .map_err(|e| format!("GrowingReader failed: {e}"))?;
+                            let mixer = engine_for_decode.mixer.lock().unwrap().clone();
+                            let vol = *engine_for_decode.volume.lock().unwrap();
+                            create_player_from_reader(reader, total, opus, &mixer, vol, false)
+                        })
+                        .await
+                        .map_err(|e| format!("Live decode task error: {e}"))
+                        .and_then(|r| r);
+
+                        if engine.load_gen.load(Ordering::Relaxed) != generation {
+                            if let Ok((p, _)) = built {
+                                p.stop();
+                            }
+                            dl_task.abort();
+                            return;
+                        }
+
+                        if let Ok((player, decoded_dur)) = built {
+                            let dur =
+                                decoded_dur.unwrap_or(fallback_duration).max(fallback_duration);
+                            engine.commit_player(player, track_id, None, dur);
+                            let _ = event_tx.send(AppEvent::TrackLoadReady {
+                                generation,
+                                quality: if prefer_hq {
+                                    StreamQuality::Hq256
+                                } else {
+                                    StreamQuality::Standard
+                                },
+                            });
+                            repaint_notify();
+                            stream_started = true;
+                            break;
+                        }
+                    }
+                }
+
+                if dl_task.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(35)).await;
+            }
+
+            // Await final download result so quality badge updates and final cached path is recorded.
+            match dl_task.await {
+                Ok(Ok(quality)) => {
+                    engine.cache.write_quality(track_id, quality);
+                    if engine.load_gen.load(Ordering::Relaxed) != generation {
+                        return;
+                    }
+                    if stream_started {
+                        if let Some(ref mut act) = *engine.active.lock().unwrap() {
+                            if act.track_id == track_id {
+                                act.cached_path = Some(final_path.clone());
+                            }
+                        }
+                        let _ = event_tx.send(AppEvent::TrackLoadReady {
+                            generation,
+                            quality,
+                        });
+                        repaint_notify();
+                    } else {
+                        let engine_clone = engine.clone();
+                        let path_clone = final_path.clone();
+                        let built = tokio::task::spawn_blocking(move || {
+                            engine_clone.build_player_from_file(&path_clone, false)
+                        })
+                        .await
+                        .map_err(|e| format!("Audio decode join failed: {e}"))
+                        .and_then(|r| r);
+
+                        if engine.load_gen.load(Ordering::Relaxed) != generation {
+                            if let Ok((p, _)) = built {
+                                p.stop();
+                            }
+                            return;
+                        }
+                        match built {
+                            Ok((player, decoded_dur)) => {
+                                let dur = decoded_dur
+                                    .unwrap_or(fallback_duration)
+                                    .max(fallback_duration);
+                                engine.commit_player(player, track_id, Some(final_path), dur);
+                                let _ = event_tx.send(AppEvent::TrackLoadReady {
+                                    generation,
+                                    quality,
+                                });
+                            }
+                            Err(e) => {
+                                let _ = event_tx.send(AppEvent::TrackLoadFailed {
+                                    generation,
+                                    error: e,
+                                });
+                            }
+                        }
+                        repaint_notify();
+                    }
+
+                    // Enforce disk LRU ceiling in the background.
+                    let cache = engine.cache.clone();
+                    tokio::task::spawn_blocking(move || {
+                        cache.enforce_limit(cache_limit_mb, Some(track_id));
+                    });
+                }
+                Ok(Err(err)) => {
+                    if engine.load_gen.load(Ordering::Relaxed) == generation && !stream_started {
+                        let _ = event_tx.send(AppEvent::TrackLoadFailed {
+                            generation,
+                            error: err,
+                        });
+                        repaint_notify();
+                    }
+                }
+                Err(err) => {
+                    if engine.load_gen.load(Ordering::Relaxed) == generation && !stream_started {
+                        let _ = event_tx.send(AppEvent::TrackLoadFailed {
+                            generation,
+                            error: format!("Download task failed: {err}"),
+                        });
+                        repaint_notify();
+                    }
+                }
+            }
+        });
+
+        generation
+    }
+
+    pub fn play(&self) {
+        if self.device_error.load(Ordering::Relaxed) {
+            let _ = self.audio_tx.send(AudioThreadCmd::Reconnect);
+        }
+        if let Some(ref p) = *self.player.lock().unwrap() {
+            p.play();
+        }
+    }
+
+    pub fn pause(&self) {
+        if let Some(ref p) = *self.player.lock().unwrap() {
+            p.pause();
+        }
+    }
+
+    pub fn toggle_pause(&self) -> bool {
+        if let Some(ref p) = *self.player.lock().unwrap() {
+            if p.is_paused() {
+                if self.device_error.load(Ordering::Relaxed) {
+                    let _ = self.audio_tx.send(AudioThreadCmd::Reconnect);
+                }
+                p.play();
+                return true;
+            } else {
+                p.pause();
+                return false;
+            }
+        }
+        false
+    }
+
+    pub fn stop(&self) {
+        self.has_track.store(false, Ordering::Relaxed);
+        self.load_gen.fetch_add(1, Ordering::Relaxed);
+        if let Some(old) = self.player.lock().unwrap().take() {
+            old.stop();
+        }
+        *self.active.lock().unwrap() = None;
+        *self.position_secs.lock().unwrap() = 0.0;
+    }
+
+    pub fn set_volume(&self, vol: f32) {
+        let clamped = vol.clamp(0.0, 1.0);
+        *self.volume.lock().unwrap() = clamped;
+        if let Some(ref p) = *self.player.lock().unwrap() {
+            p.set_volume(clamped);
+        }
+    }
+
+    pub fn seek(&self, target_secs: f64) -> Result<(), String> {
+        let target_secs = target_secs.max(0.0);
+        self.suppress_ended();
+
+        {
+            let guard = self.player.lock().unwrap();
+            if let Some(ref p) = *guard {
+                if p.try_seek(Duration::from_secs_f64(target_secs)).is_ok() {
+                    *self.position_secs.lock().unwrap() = target_secs;
+                    self.ended_notified.store(false, Ordering::Relaxed);
+                    return Ok(());
+                }
+            }
+        }
+
+        // Fallback when container requires reopen: reopen from disk without loading full file into RAM.
+        let (path, was_paused) = {
+            let active = self.active.lock().unwrap();
+            let Some(ref src) = *active else {
+                return Err("No active track".to_string());
+            };
+            let path = src
+                .cached_path
+                .clone()
+                .or_else(|| {
+                    is_valid_cached_file(&self.cache.track_path(src.track_id))
+                        .then(|| self.cache.track_path(src.track_id))
+                })
+                .ok_or_else(|| "Track still downloading; seek unavailable yet".to_string())?;
+            let paused = self
+                .player
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|p| p.is_paused())
+                .unwrap_or(false);
+            (path, paused)
+        };
+
+        let (new_player, _) = self.build_player_from_file(&path, was_paused)?;
+        if target_secs > 0.0 {
+            new_player
+                .try_seek(Duration::from_secs_f64(target_secs))
+                .map_err(|e| format!("Seek error: {e}"))?;
+        }
+        let mut guard = self.player.lock().unwrap();
+        if let Some(old) = guard.take() {
+            old.stop();
+        }
+        *guard = Some(new_player);
+        *self.position_secs.lock().unwrap() = target_secs;
+        self.ended_notified.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> PlaybackSnapshot {
+        let has_track = self.has_track.load(Ordering::Relaxed);
+        if !has_track {
+            return PlaybackSnapshot::default();
+        }
+        let is_playing = self
+            .player
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|p| !p.is_paused() && !p.empty())
+            .unwrap_or(false);
+        let position_secs = *self.position_secs.lock().unwrap();
+        let duration_secs = self
+            .active
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|a| a.duration_secs)
+            .unwrap_or(0.0);
+
+        PlaybackSnapshot {
+            has_track,
+            is_playing,
+            position_secs,
+            duration_secs,
+        }
+    }
+}
