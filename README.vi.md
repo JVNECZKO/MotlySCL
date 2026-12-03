@@ -13,8 +13,27 @@
 ---
 
 <p align="center">
-  <img src="docs/preview-library.png" alt="Giao diện Thư viện MotlySCL" width="100%" />
+  <img src="docs/showcase-hero.png" alt="MotlySCL Showcase — Thư viện, Now Playing, Hồ sơ Nghệ sĩ và Equalizer 10 dải" width="100%" />
 </p>
+
+## Đo đạc hiệu năng & Mức chiếm tài nguyên
+
+| | **MotlySCL (`v1.6.0`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
+| :--- | :--- | :--- | :--- |
+| **RAM (Thu nhỏ xuống Khay hệ thống)** | **5.2 MB** (`0%` CPU) | Tiến trình trình duyệt vẫn chạy nền | Runtime Chromium / WebView2 vẫn thường trực |
+| **RAM (Đang phát nhạc trực tiếp)** | **35.2 MB** (`0%` CPU) | Nguyên tab trình duyệt + JS VM + media stack | Tiến trình trình duyệt nhúng + âm thanh |
+| **Tệp tải xuống (Windows)** | **8.64 MiB** (1 tệp `.exe` duy nhất) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
+| **Dung lượng trên ổ đĩa** | **~8.64 MiB** (Portable, không cần cài) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
+| **Chạy nhân trình duyệt bên trong** | **Không** (Thuần Native Rust OpenGL) | Có | Có |
+
+| Trạng thái | Ảnh chụp thực tế Windows Task Manager |
+| :--- | :--- |
+| **Ẩn xuống Khay hệ thống** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="Mức RAM MotlySCL khi ẩn xuống khay hệ thống: 5.2 MB, 0% CPU" width="686" /> |
+| **Đang phát nhạc** (`35.2 MB` · `0%` CPU) | <img src="docs/ram-playing.png" alt="Mức RAM MotlySCL khi đang phát nhạc: 35.2 MB, 0% CPU" width="685" /> |
+
+<sub><b>Ghi chú:</b> Các thông số RAM & CPU trên được đo trực tiếp bằng Windows Task Manager trên <b>Windows 11 Pro PC</b> với bản phát hành Portable <code>motly-scl.exe</code> (<code>v1.6.0</code>).</sub>
+
+---
 
 ## Tổng quan
 
@@ -28,31 +47,23 @@ MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập cho Windows đư�
 
 ---
 
-## Hình ảnh giao diện
+## Hình ảnh giao diện tổng quan
 
-### Màn hình Now Playing
-
-Sân khấu Now Playing Liquid Glass trượt mượt trên lớp nền chuyển động 3 màu lấy từ ảnh bìa bài hát, kết hợp danh sách phát tiếp theo (Up Next) ngay bên cạnh.
+Tổng hợp 4 khu vực chính trong cùng không gian **Liquid Glass** — **Thư viện & Playlists**, **Hồ sơ Nghệ sĩ xác minh**, **Equalizer 10 dải**, và **Cài đặt Tài khoản & Khay hệ thống**:
 
 <p align="center">
-  <img src="docs/preview-nowplaying.png" alt="Màn hình Now Playing MotlySCL" width="100%" />
+  <img src="docs/showcase-features.png" alt="Tổng hợp giao diện MotlySCL — Thư viện, Hồ sơ Nghệ sĩ, Equalizer 10 dải, Tài khoản và Khay hệ thống" width="100%" />
 </p>
 
-### Trang Hồ sơ Nghệ sĩ (Artist Profile)
+<details>
+<summary>Xem từng ảnh chi tiết ở độ phân giải gốc</summary>
 
-Nhấp vào tên nghệ sĩ ở mọi bài hát, thanh phát nhạc hoặc chế độ tìm kiếm Nghệ sĩ để mở trang Profile Liquid Glass đầy đủ huy hiệu xác minh, số người theo dõi, nút Follow, các mục `Popular` / `Tracks` / `Playlists & Albums` / `Likes` và phát nhạc trực tiếp.
+- **Thư viện & Liked Tracks:** [docs/preview-library.png](docs/preview-library.png)
+- **Màn hình Now Playing & Up Next:** [docs/preview-nowplaying.png](docs/preview-nowplaying.png)
+- **Trang Hồ sơ Nghệ sĩ:** [docs/preview-profile.png](docs/preview-profile.png)
+- **Bộ cân bằng Equalizer 10 dải:** [docs/preview-equalizer.png](docs/preview-equalizer.png)
 
-<p align="center">
-  <img src="docs/preview-profile.png" alt="Trang Hồ sơ Nghệ sĩ MotlySCL" width="100%" />
-</p>
-
-### Bộ cân bằng âm thanh 10 dải (Equalizer) & Cài đặt
-
-Bộ lọc RBJ biquad 10 dải thuần Rust áp dụng trực tiếp theo thời gian thực không cần tải lại bài, có biểu đồ đáp tuyến tần số, chống méo tiếng tự động (Auto-Headroom), 8 preset dựng sẵn, đổi thiết bị đầu ra âm thanh trực tiếp, chỉnh tốc độ phát (`0.50x` đến `2.00x`), tuỳ chỉnh nền/màu nhấn và quản lý bộ nhớ đệm đĩa.
-
-<p align="center">
-  <img src="docs/preview-equalizer.png" alt="Bộ Equalizer 10 dải MotlySCL" width="100%" />
-</p>
+</details>
 
 ---
 
@@ -119,6 +130,6 @@ Tệp thực thi đầu ra: `desktop/target/x86_64-pc-windows-gnu/release/motly-
 
 ## Giấy phép
 
-Phát hành theo [Giấy phép MIT](LICENSE).
+MotlySCL (`Copyright (C) 2026 Motlysuana`) được phát hành theo **[Giấy phép Công cộng GNU phiên bản 3 (GPLv3)](LICENSE)**.
 
-Core API & auth logic adapted from LazerProOk1/soundcloud_mod (MIT License).
+Phần logic API SoundCloud nền tảng, xác thực và cảm hứng thiết kế kế thừa từ [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) được giữ nguyên thông báo bản quyền theo **[Giấy phép MIT gốc của tác giả cũ](THIRD_PARTY_NOTICES.md)**.

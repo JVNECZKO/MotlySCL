@@ -13,8 +13,27 @@
 ---
 
 <p align="center">
-  <img src="docs/preview-library.png" alt="MotlySCL Library View" width="100%" />
+  <img src="docs/showcase-hero.png" alt="MotlySCL Showcase — Liked Tracks, Immersive Now Playing, Verified Artist Profile, and 10-Band Equalizer" width="100%" />
 </p>
+
+## Benchmarks & Footprint
+
+| | **MotlySCL (`v1.6.0`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
+| :--- | :--- | :--- | :--- |
+| **Memory (Minimized to Tray)** | **5.2 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
+| **Memory (Active Playback)** | **35.2 MB** (`0%` CPU) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
+| **Windows Download** | **8.64 MiB** (single `.exe`) | Browser required | Full runtime installer |
+| **Installed Disk Size** | **~8.64 MiB** (Portable) | Browser installation + cache | Runtime + bundled web assets |
+| **Runs a Web Browser Inside** | **No** (Native Rust OpenGL) | Yes | Yes |
+
+| State | Windows Task Manager Capture |
+| :--- | :--- |
+| **Minimized to System Tray** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
+| **Active Song Playback** (`35.2 MB` · `0%` CPU) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB, 0% CPU" width="685" /> |
+
+<sub><b>Note:</b> RAM and CPU numbers above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> running portable <code>motly-scl.exe</code> (<code>v1.6.0</code>).</sub>
+
+---
 
 ## Overview
 
@@ -28,31 +47,23 @@ MotlySCL is a standalone desktop SoundCloud player written entirely in native Ru
 
 ---
 
-## Interface Previews
+## Interface Showcase
 
-### Immersive Now Playing
-
-Animated slide-up Liquid Glass stage over a moving 3-color cover-extracted backdrop with shadowed artwork, stream quality badge, and an integrated Up Next queue panel.
+One unified view of MotlySCL's Liquid Glass workspace — **Liked Tracks & Playlists**, **Verified Artist Profiles**, **10-Band Parametric Equalizer**, and **Browser Login & Tray Settings**:
 
 <p align="center">
-  <img src="docs/preview-nowplaying.png" alt="MotlySCL Now Playing" width="100%" />
+  <img src="docs/showcase-features.png" alt="MotlySCL Interface Showcase — Library, Artist Profile, 10-Band Equalizer, Account and Tray Settings" width="100%" />
 </p>
 
-### Artist & Creator Profiles
+<details>
+<summary>Inspect individual full-resolution views</summary>
 
-Clickable artist links across the Library, Search, Player Bar, and Now Playing open a full Liquid Glass Artist Profile with verified status, follower stats, Follow toggle, `Popular` / `Tracks` / `Playlists & Albums` / `Likes` sub-tabs, and inline album detail navigation.
+- **Library & Liked Tracks:** [docs/preview-library.png](docs/preview-library.png)
+- **Immersive Now Playing & Up Next:** [docs/preview-nowplaying.png](docs/preview-nowplaying.png)
+- **Artist & Creator Profiles:** [docs/preview-profile.png](docs/preview-profile.png)
+- **10-Band Graphic Equalizer:** [docs/preview-equalizer.png](docs/preview-equalizer.png)
 
-<p align="center">
-  <img src="docs/preview-profile.png" alt="MotlySCL Artist Profile" width="100%" />
-</p>
-
-### 10-Band Graphic Equalizer & Settings
-
-Real-time RBJ biquad filter bank with live frequency-response graph, click-free gain gliding, automatic anti-clipping headroom, 8 built-in presets, live audio output device switching, playback speed (`0.50x` to `2.00x`), backdrop/accent controls, and disk cache management.
-
-<p align="center">
-  <img src="docs/preview-equalizer.png" alt="MotlySCL 10-Band Graphic Equalizer" width="100%" />
-</p>
+</details>
 
 ---
 
@@ -119,6 +130,6 @@ Output binary: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
 
 ## License
 
-Released under the [MIT License](LICENSE).
+MotlySCL (`Copyright (C) 2026 Motlysuana`) is released under the **[GNU General Public License v3.0 (GPLv3)](LICENSE)**.
 
-Core API & auth logic adapted from LazerProOk1/soundcloud_mod (MIT License).
+Core SoundCloud API, authentication, and design foundations adapted from [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) remain attributed under their original **[MIT License](THIRD_PARTY_NOTICES.md)** notice.
