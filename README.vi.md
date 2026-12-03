@@ -6,7 +6,7 @@
 
 **Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows.**
 
-[English](README.md) · [Tiếng Việt](README.vi.md) · [Bảo mật & Quyền riêng tư](#quy%E1%BB%81n-ri%C3%AAng-t%C6%B0--b%E1%BA%A3o-m%E1%BA%ADt) · [Lộ trình v2.0](#l%E1%BB%99-tr%C3%ACnh-ph%C3%A1t-tri%E1%BB%83n-t%E1%BB%9Bi-v20) · [Trang chủ](https://motlysuana.org) · [Tải bản phát hành mới nhất](https://github.com/motly-suana/MotlySCL/releases/latest) · [Mã nguồn Auth API](https://github.com/motly-suana/motly-auth-api)
+[English](README.md) · [Tiếng Việt](README.vi.md) · [Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md) · [Lộ trình v2.0](#l%E1%BB%99-tr%C3%ACnh-ph%C3%A1t-tri%E1%BB%83n-t%E1%BB%9Bi-v20) · [Trang chủ](https://motlysuana.org) · [Tải bản phát hành mới nhất](https://github.com/motly-suana/MotlySCL/releases/latest) · [Mã nguồn Auth API](https://github.com/motly-suana/motly-auth-api)
 
 <p>
   <a href="https://motlysuana.org"><img src="https://img.shields.io/badge/Website-motlysuana.org-FF5C1A?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Trang chủ" /></a>
@@ -125,7 +125,7 @@ Thông tin đăng nhập được lưu cục bộ tại `%APPDATA%\MotlySCL\Motl
 
 ## Quyền riêng tư & Bảo mật
 
-MotlySCL được thiết kế để cộng đồng có thể kiểm chứng hoàn toàn cả mã nguồn ứng dụng desktop lẫn máy chủ OAuth đi kèm:
+MotlySCL được thiết kế để cộng đồng có thể kiểm chứng hoàn toàn cả mã nguồn ứng dụng desktop lẫn máy chủ OAuth đi kèm — xem chi tiết đầy đủ mô hình tin cậy, danh sách kết nối mạng và kênh báo cáo lỗ hổng mật tại **[Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md)**:
 
 - **Cơ chế hoạt động của `motlysuana.org` (Motly Auth API) — Mã nguồn mở 100%:**
   - Luồng SoundCloud OAuth 2.1 + PKCE yêu cầu `SC_CLIENT_SECRET` ở phía server để đổi authorization code và làm mới refresh token dùng một lần, nhằm tránh nhúng secret vào file `.exe`.
@@ -200,4 +200,4 @@ Tệp thực thi đầu ra: `desktop/target/x86_64-pc-windows-gnu/release/motly-
 
 MotlySCL (`Copyright (C) 2026 Motlysuana`) được phát hành theo **[Giấy phép Công cộng GNU phiên bản 3 (GPLv3)](LICENSE)**.
 
-Phần logic API SoundCloud nền tảng, xác thực và cảm hứng thiết kế kế thừa từ [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) được giữ nguyên thông báo bản quyền theo **[Giấy phép MIT gốc của tác giả cũ](THIRD_PARTY_NOTICES.md)**.
+Phần logic API SoundCloud nền tảng, xác thực và cảm hứng thiết kế kế thừa từ [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) được giữ nguyên thông báo bản quyền theo **[Giấy phép MIT gốc của tác giả cũ](THIRD_PARTY_NOTICES.md)**. Để xem chính sách bảo mật và kênh báo cáo lỗ hổng riêng tư, hãy xem **[Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md)**.

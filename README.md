@@ -6,7 +6,7 @@
 
 **Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows.**
 
-[English](README.md) · [Tiếng Việt](README.vi.md) · [Privacy & Security](#privacy--security) · [Roadmap](#roadmap-to-v20) · [Website](https://motlysuana.org) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API Source](https://github.com/motly-suana/motly-auth-api)
+[English](README.md) · [Tiếng Việt](README.vi.md) · [Security Policy](SECURITY.md) · [Roadmap](#roadmap-to-v20) · [Website](https://motlysuana.org) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API Source](https://github.com/motly-suana/motly-auth-api)
 
 <p>
   <a href="https://motlysuana.org"><img src="https://img.shields.io/badge/Website-motlysuana.org-FF5C1A?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Website" /></a>
@@ -125,7 +125,7 @@ Your credentials are saved locally in `%APPDATA%\MotlySCL\MotlySCL\config\config
 
 ## Privacy & Security
 
-MotlySCL is built to be auditable end-to-end across both the desktop client and the optional OAuth gateway:
+MotlySCL is built to be auditable end-to-end across both the desktop client and the optional OAuth gateway — see the full **[Security Policy (`SECURITY.md`)](SECURITY.md)** for our complete trust-boundary and outbound-network inventory and private vulnerability reporting:
 
 - **How `motlysuana.org` (Motly Auth API) works — 100% Open Source:**
   - SoundCloud's OAuth 2.1 + PKCE `Authorization Code` flow requires an app `client_secret` during code exchange and token refresh, so a lightweight gateway handles that exchange without ever embedding app secrets in the desktop binary.
@@ -200,4 +200,4 @@ Output binary: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
 
 MotlySCL (`Copyright (C) 2026 Motlysuana`) is released under the **[GNU General Public License v3.0 (GPLv3)](LICENSE)**.
 
-Core SoundCloud API, authentication, and design foundations adapted from [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) remain attributed under their original **[MIT License](THIRD_PARTY_NOTICES.md)** notice.
+Core SoundCloud API, authentication, and design foundations adapted from [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) remain attributed under their original **[MIT License](THIRD_PARTY_NOTICES.md)** notice. For security disclosures and threat-model details, see **[Security Policy (`SECURITY.md`)](SECURITY.md)**.
