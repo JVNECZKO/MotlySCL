@@ -160,6 +160,10 @@ pub enum AppEvent {
         revert_to: bool,
         error: String,
     },
+    TrackBuffering {
+        generation: u64,
+        buffering: bool,
+    },
     TrackLoadReady {
         generation: u64,
         quality: StreamQuality,

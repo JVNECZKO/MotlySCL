@@ -16,24 +16,22 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     )
 }
 
-// ── ytm-rs Seamless Translucent Dark Palette ──────────────────────────────────
-pub const BG_BASE: Color32 = Color32::from_rgb(10, 10, 14);
-pub const SURFACE_SIDEBAR: Color32 = rgba(8, 8, 12, 118);
-pub const SURFACE_PLAYER: Color32 = rgba(12, 12, 17, 206);
-pub const GLASS_MODAL: Color32 = rgba(20, 20, 27, 248);
+// ── Liquid Glass Smoked Translucent Palette (soundcloud_mod inspired) ─────────
+pub const BG_BASE: Color32 = Color32::from_rgb(8, 9, 13);
+pub const GLASS_MODAL: Color32 = rgba(18, 19, 26, 238);
 pub const GLASS_INPUT: Color32 = rgba(255, 255, 255, 16);
 
 pub const ACCENT: Color32 = Color32::from_rgb(255, 85, 0);
-pub const TEXT_PRIMARY: Color32 = rgba(246, 246, 250, 248);
-pub const TEXT_SECONDARY: Color32 = rgba(206, 208, 220, 178);
-pub const TEXT_MUTED: Color32 = rgba(182, 185, 200, 116);
+pub const TEXT_PRIMARY: Color32 = rgba(247, 248, 252, 248);
+pub const TEXT_SECONDARY: Color32 = rgba(210, 214, 226, 186);
+pub const TEXT_MUTED: Color32 = rgba(184, 190, 208, 128);
 
 pub const GREEN_GO: Color32 = Color32::from_rgb(52, 211, 153);
 pub const ERROR_RED: Color32 = Color32::from_rgb(248, 113, 113);
 
-pub const RADIUS_PANEL: CornerRadius = CornerRadius::same(14);
-pub const RADIUS_CARD: CornerRadius = CornerRadius::same(10);
-pub const RADIUS_ROW: CornerRadius = CornerRadius::same(8);
+pub const RADIUS_PANEL: CornerRadius = CornerRadius::same(20);
+pub const RADIUS_CARD: CornerRadius = CornerRadius::same(14);
+pub const RADIUS_ROW: CornerRadius = CornerRadius::same(11);
 
 pub fn glass(alpha: f32) -> Color32 {
     Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
@@ -83,8 +81,20 @@ pub fn ease_in_out(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
 pub fn anim_bool(ctx: &egui::Context, id: egui::Id, on: bool, secs: f32) -> f32 {
     ctx.animate_bool_with_time(id, on, secs)
+}
+
+/// Interactive spring scale factor (gentle lift on hover, tactile squeeze on press).
+pub fn spring_scale(ctx: &egui::Context, id: egui::Id, hovered: bool, pressed: bool) -> f32 {
+    let h = ease_out_cubic(anim_bool(ctx, id.with("sp_h"), hovered, 0.14));
+    let p = ease_out_cubic(anim_bool(ctx, id.with("sp_p"), pressed, 0.08));
+    1.0 + 0.06 * h - 0.11 * p
 }
 
 pub fn regular(size: f32) -> FontId {
@@ -200,58 +210,52 @@ fn load_system_fonts(ctx: &egui::Context) {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         ],
     );
-    let has_bold = try_insert_font(
-        &mut defs,
-        "ui_bold",
-        &[
-            r"C:\Windows\Fonts\segoeuib.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        ],
-    );
-    let has_fallback = try_insert_font(
-        &mut defs,
-        "ui_fallback",
-        &[
-            r"C:\Windows\Fonts\seguisym.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        ],
-    );
 
-    let default_prop = defs
-        .families
-        .get(&FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
-
-    let mut reg_chain = Vec::new();
     if has_reg {
-        reg_chain.push("ui_regular".to_string());
-    }
-    reg_chain.extend(default_prop.iter().cloned());
-    if has_fallback {
-        reg_chain.push("ui_fallback".to_string());
-    }
+        // Drop unused built-in egui TTF buffers (~4-15 MB saved across font_data & glyph atlases!)
+        // while keeping system Regular + Semibold loaded (plus Bold if available).
+        defs.font_data.retain(|k, _| k == "ui_regular" || k == "ui_semibold");
+        let has_bold = try_insert_font(
+            &mut defs,
+            "ui_bold",
+            &[
+                r"C:\Windows\Fonts\segoeuib.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            ],
+        );
 
-    let mut semi_chain = Vec::new();
-    if has_semi {
-        semi_chain.push("ui_semibold".to_string());
-    }
-    semi_chain.extend(reg_chain.iter().cloned());
+        let reg_chain = vec!["ui_regular".to_string()];
+        let mut semi_chain = Vec::new();
+        if has_semi {
+            semi_chain.push("ui_semibold".to_string());
+        }
+        semi_chain.push("ui_regular".to_string());
 
-    let mut bold_chain = Vec::new();
-    if has_bold {
-        bold_chain.push("ui_bold".to_string());
-    } else if has_semi {
-        bold_chain.push("ui_semibold".to_string());
-    }
-    bold_chain.extend(reg_chain.iter().cloned());
+        let mut bold_chain = Vec::new();
+        if has_bold {
+            bold_chain.push("ui_bold".to_string());
+        } else if has_semi {
+            bold_chain.push("ui_semibold".to_string());
+        }
+        bold_chain.push("ui_regular".to_string());
 
-    defs.families.insert(FontFamily::Proportional, reg_chain);
-    defs.families
-        .insert(FontFamily::Name(Arc::from("semibold")), semi_chain);
-    defs.families
-        .insert(FontFamily::Name(Arc::from("bold")), bold_chain);
+        defs.families.insert(FontFamily::Proportional, reg_chain.clone());
+        defs.families.insert(FontFamily::Monospace, reg_chain);
+        defs.families
+            .insert(FontFamily::Name(Arc::from("semibold")), semi_chain);
+        defs.families
+            .insert(FontFamily::Name(Arc::from("bold")), bold_chain);
+    } else {
+        let default_prop = defs
+            .families
+            .get(&FontFamily::Proportional)
+            .cloned()
+            .unwrap_or_default();
+        defs.families
+            .insert(FontFamily::Name(Arc::from("semibold")), default_prop.clone());
+        defs.families
+            .insert(FontFamily::Name(Arc::from("bold")), default_prop);
+    }
 
     ctx.set_fonts(defs);
 }

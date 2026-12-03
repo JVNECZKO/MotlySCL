@@ -18,12 +18,12 @@
 
 ## Overview
 
-MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `eframe`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, and no WebView2 process — delivering low memory overhead, low CPU usage while visible or minimized to the system tray, and direct high-bitrate streaming from SoundCloud.
+MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud.
 
-- **100% Open Source and Direct:** Connects directly to `api-v2.soundcloud.com` over TLS (`rustls`). No relay servers, no telemetry, no account credentials sent anywhere else.
-- **SoundCloud Go+ HQ (256kbps AAC):** Preserves full Go+ stream negotiation (HLS fMP4 AAC 256kbps/160kbps, MP3, and pure-Rust Ogg Opus fallback) with disk-backed streaming cache so tracks never buffer whole files in RAM.
-- **Frameless Native UI:** Edge-to-edge translucent layout inspired by `ytm-rs`, featuring a single-pass GPU Kawarp blurred cover-art shader, Lucide vector icons, full-width top-edge seek bar, immersive Now Playing stage, and Unicode NFC normalization for crisp Vietnamese and international typography.
-- **Near-Zero Tray CPU:** Dedicated headless background playback controller handles track auto-advance, global Windows media keys (SMTC), and system tray playback controls while the window stays parked in the OS wait loop with zero redraw spin.
+- **100% Open Source and Direct:** Connects directly to `api-v2.soundcloud.com` over TLS (`rustls`) via a shared HTTP client pool. No relay servers, no telemetry, no account credentials sent anywhere else.
+- **SoundCloud Go+ HQ & Instant Async Seek:** Preserves full Go+ stream negotiation (HLS fMP4 AAC 256kbps/160kbps, MP3, and pure-Rust Ogg Opus) with disk-backed streaming cache (`64 KB` I/O buffers) and non-blocking uncached seeking (`#EXTINF` HLS segment jumps, HTTP `206` Range offsets, and Ogg Opus page re-sync) so seeking uncached tracks never freezes the UI.
+- **Liquid Glass UI & Dynamic Cover Backdrop:** Frameless floating rounded islands (`20px`/`22px` radii, inspired by `ytm-rs` and `LazerProOk1/soundcloud_mod`) over a pure-CPU animated 3-color k-means drifting cover backdrop, paired with specular rim highlights, animated navigation pill transitions, slide-up Now Playing sheet, Lucide vector icons, and Unicode NFC normalization for crisp Vietnamese and international typography.
+- **Zero-Spin System Tray & Working-Set Trim:** Driven strictly by `ControlFlow::Wait`/`WaitUntil` with a dedicated headless background playback controller for auto-advance, global Windows Media Keys (SMTC), and tray controls. Minimizing to the tray parks the UI event loop completely, releases transient GPU artwork/backdrop/icon textures, and trims the Windows working set (`K32EmptyWorkingSet`).
 
 ---
 
@@ -31,7 +31,7 @@ MotlySCL is a standalone desktop SoundCloud player written entirely in native Ru
 
 ### Immersive Now Playing
 
-Full-stage view over the GPU Kawarp blurred cover backdrop with shadowed artwork, stream quality badge, and an integrated Up Next queue panel.
+Animated slide-up Liquid Glass stage over a moving 3-color cover-extracted backdrop with shadowed artwork, stream quality badge, and an integrated Up Next queue panel.
 
 <p align="center">
   <img src="docs/preview-nowplaying.png" alt="MotlySCL Now Playing" width="100%" />
@@ -51,11 +51,11 @@ Real-time RBJ biquad filter bank with live frequency-response graph, click-free 
 
 | Category | Capabilities |
 | :--- | :--- |
-| **Audio Engine** | Streaming disk cache (`64 KB` I/O buffers), SoundCloud Go+ 256kbps AAC / 160kbps AAC / MP3 / pure-Rust Ogg Opus, panic-safe demuxer isolation, automatic audio device recovery |
+| **Audio Engine** | Streaming disk cache (`64 KB` I/O buffers), SoundCloud Go+ 256kbps AAC / 160kbps AAC / MP3 / pure-Rust Ogg Opus, non-blocking async uncached seek (`#EXTINF` HLS segment / HTTP Range / Ogg page re-sync), bounded 28-entry LRU artwork cache, panic-safe demuxer isolation, automatic audio device recovery |
 | **DSP & Controls** | 10-band graphic equalizer (`31 Hz`–`16 kHz`) with Auto-Headroom anti-clip and 8 presets, live `cpal` output device switcher, playback speed (`0.50x`–`2.00x`), Shuffle, Repeat Off/All/One |
 | **Library & Search** | Direct SoundCloud Track Search with pagination, Liked Tracks with instant filter and Like/Unlike sync, Playlists grid and detail view with batch track hydration, editable playback Queue |
-| **Appearance** | GPU Kawarp blurred cover shader, Static Cover Blur, Ambient Glow, Solid Dark, brightness slider, Dynamic cover-extracted or fixed accent colors, Compact/Cozy row density, frameless titlebar |
-| **Windows Integration** | Native System Tray with minimize-on-close, global hardware Media Keys & Windows SMTC overlay, custom embedded `.exe` icon, portable `config.json` mode, automatic `crash.log` diagnostics |
+| **Appearance** | Liquid Glass floating islands (`20px`/`22px` radii, specular rims, smooth transitions), animated 3-color drifting cover backdrop (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, brightness slider, Dynamic cover-extracted or fixed accent colors, Compact/Cozy row density, frameless titlebar |
+| **Windows Integration** | Zero-spin System Tray (`ControlFlow::Wait`, GPU texture release & working-set trim on hide) with minimize-on-close, global hardware Media Keys & Windows SMTC overlay, custom embedded `.exe` icon, portable `config.json` mode, automatic `crash.log` diagnostics |
 
 ---
 

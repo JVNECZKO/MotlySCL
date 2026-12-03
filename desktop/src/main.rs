@@ -10,20 +10,20 @@ mod ui;
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-
-use eframe::egui;
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
-fn load_window_icon() -> Option<Arc<egui::IconData>> {
-    let img = image::load_from_memory(APP_ICON_PNG).ok()?.into_rgba8();
-    let (width, height) = img.dimensions();
-    Some(Arc::new(egui::IconData {
-        rgba: img.into_raw(),
-        width,
-        height,
-    }))
+fn load_window_icon() -> Option<(Vec<u8>, u32, u32)> {
+    let decoded = image::load_from_memory(APP_ICON_PNG).ok()?;
+    let small = image::imageops::resize(
+        &decoded.to_rgba8(),
+        64,
+        64,
+        image::imageops::FilterType::Triangle,
+    );
+    Some((small.into_raw(), 64, 64))
 }
 
 fn install_panic_logger(log_path: PathBuf) {
@@ -60,7 +60,7 @@ fn install_panic_logger(log_path: PathBuf) {
     }));
 }
 
-fn main() -> eframe::Result<()> {
+fn main() -> Result<(), String> {
     let (cfg_path, cache_dir) = config::resolve_app_paths();
     let log_path = cfg_path
         .parent()
@@ -70,44 +70,45 @@ fn main() -> eframe::Result<()> {
 
     let cfg = config::AppConfig::load_from(&cfg_path);
 
+    // Compact Tokio pools (512 KB thread stack saves ~8 MB virtual/RSS overhead).
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .max_blocking_threads(4)
+        .max_blocking_threads(2)
+        .thread_stack_size(512 * 1024)
         .enable_all()
         .build()
         .expect("failed to build Tokio runtime");
 
     let frameless_win = cfg.frameless_titlebar
         || (cfg!(feature = "demo-capture") && std::env::var_os("MOTLY_DEMO_VIEW").is_some());
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title("MotlySCL")
-        .with_decorations(!frameless_win)
-        .with_inner_size([1180.0, 760.0])
-        .with_min_inner_size([860.0, 540.0]);
-    if let Some(icon) = load_window_icon() {
-        viewport = viewport.with_icon(icon);
-    }
 
-    let options = eframe::NativeOptions {
-        viewport,
-        renderer: eframe::Renderer::Glow,
-        vsync: true,
-        ..Default::default()
+    let win_cfg = platform::NativeWindowConfig {
+        title: "MotlySCL".to_string(),
+        inner_size: [1180.0, 760.0],
+        min_inner_size: [860.0, 540.0],
+        decorations: !frameless_win,
+        icon_rgba: load_window_icon(),
     };
 
     let rt_handle = rt.handle().clone();
-    eframe::run_native(
-        "MotlySCL",
-        options,
-        Box::new(move |cc| {
-            Ok(Box::new(ui::MotlyApp::new(
-                cc,
+    let window_hidden = Arc::new(AtomicBool::new(false));
+    let hidden_flag = window_hidden.clone();
+
+    platform::run_native_app(
+        win_cfg,
+        window_hidden,
+        Box::new(move |egui_ctx, window, wake_tray| {
+            Box::new(ui::MotlyApp::new(
+                egui_ctx,
+                window,
+                hidden_flag,
+                wake_tray,
                 rt_handle,
                 cfg_path,
                 cache_dir,
                 log_path,
                 cfg,
-            )))
+            ))
         }),
     )
 }

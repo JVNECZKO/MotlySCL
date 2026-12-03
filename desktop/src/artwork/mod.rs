@@ -10,43 +10,29 @@ use tokio::sync::Semaphore;
 
 use crate::api::catalog::compact_artwork_url;
 
-pub const ARTWORK_LRU_CAPACITY: usize = 48;
-pub const BG_ART_SIZE: usize = 64;
-const THUMB_SIZE_PX: u32 = 128;
-const HERO_SIZE_PX: u32 = 384;
-const MAX_CONCURRENT_DOWNLOADS: usize = 4;
-const MAX_FAILED_CACHE: usize = 128;
+pub const ARTWORK_LRU_CAPACITY: usize = 28;
+const THUMB_SIZE_PX: u32 = 96;
+const HERO_SIZE_PX: u32 = 320;
+const MAX_CONCURRENT_DOWNLOADS: usize = 3;
+const MAX_FAILED_CACHE: usize = 96;
+const MAX_PALETTE_CACHE: usize = 160;
 
-/// Tiny `64×64` Gaussian-blurred RGBA cover texture (16 KB) fed to the GPU Kawarp backdrop shader.
-#[derive(Clone)]
-pub struct BgArt {
-    pub rgba: Vec<u8>,
+/// Three perceptually distinct cover-art colors extracted via k-means (ported from `soundcloud_mod`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArtworkPalette {
+    pub dominant: Color32,
+    pub secondary: Color32,
+    pub tertiary: Color32,
 }
 
-impl BgArt {
-    /// Moody deep obsidian-amber fallback backdrop used before any track cover loads.
-    pub fn idle() -> Self {
-        let n = BG_ART_SIZE;
-        let mut rgba = vec![0u8; n * n * 4];
-        for y in 0..n {
-            for x in 0..n {
-                let u = x as f32 / (n - 1) as f32;
-                let v = y as f32 / (n - 1) as f32;
-                let d1 = ((u - 0.25).powi(2) + (v - 0.22).powi(2)).sqrt();
-                let d2 = ((u - 0.80).powi(2) + (v - 0.78).powi(2)).sqrt();
-                let g1 = (1.0 - (d1 / 0.85).min(1.0)).powi(2);
-                let g2 = (1.0 - (d2 / 0.90).min(1.0)).powi(2);
-                let r = (18.0 + g1 * 125.0 + g2 * 42.0).clamp(0.0, 255.0) as u8;
-                let g = (16.0 + g1 * 52.0 + g2 * 24.0).clamp(0.0, 255.0) as u8;
-                let b = (24.0 + g1 * 26.0 + g2 * 64.0).clamp(0.0, 255.0) as u8;
-                let i = (y * n + x) * 4;
-                rgba[i] = r;
-                rgba[i + 1] = g;
-                rgba[i + 2] = b;
-                rgba[i + 3] = 255;
-            }
+impl ArtworkPalette {
+    /// Rich SoundCloud ember + indigo + rose idle mesh palette shown when no track cover is loaded.
+    pub const fn idle() -> Self {
+        Self {
+            dominant: Color32::from_rgb(255, 95, 22),
+            secondary: Color32::from_rgb(99, 102, 241),
+            tertiary: Color32::from_rgb(236, 72, 153),
         }
-        Self { rgba }
     }
 }
 
@@ -55,16 +41,16 @@ struct LoadedArtwork {
     is_hero: bool,
     image: Option<ColorImage>,
     accent: Option<Color32>,
-    bg_art: Option<BgArt>,
+    palette: Option<ArtworkPalette>,
 }
 
-/// Asynchronous cover-art loader backed by a strict 48-entry LRU GPU/RAM texture cache
-/// (`128×128` RGBA ≈ 3.0 MB total) plus at most 1 active `384×384` hero texture (≈ 0.56 MB)
-/// and tiny `64×64` blurred covers (16 KB each) for the GPU Kawarp backdrop shader.
+/// Asynchronous cover-art loader backed by a strict 28-entry LRU texture cache
+/// (`96×96` RGBA ≈ 1.03 MB total) plus at most 1 active `320×320` hero texture (≈ 0.40 MB)
+/// and tiny `ArtworkPalette` structs (12 bytes/track) for the moving Liquid Glass backdrop.
 pub struct ArtworkCache {
     textures: lru::LruCache<String, TextureHandle>,
     accents: HashMap<String, Color32>,
-    bg_arts: HashMap<String, BgArt>,
+    palettes: HashMap<String, ArtworkPalette>,
     hero: Option<(String, TextureHandle)>,
     hero_inflight: Option<String>,
     inflight: HashSet<String>,
@@ -78,30 +64,36 @@ pub struct ArtworkCache {
 }
 
 impl ArtworkCache {
-    pub fn new(rt: tokio::runtime::Handle, window_hidden: Arc<AtomicBool>) -> Self {
+    pub fn new(
+        rt: tokio::runtime::Handle,
+        shared_http: reqwest::Client,
+        window_hidden: Arc<AtomicBool>,
+    ) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let http = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .read_timeout(std::time::Duration::from_secs(12))
-            .pool_max_idle_per_host(4)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-
         Self {
             textures: lru::LruCache::new(NonZeroUsize::new(ARTWORK_LRU_CAPACITY).unwrap()),
             accents: HashMap::new(),
-            bg_arts: HashMap::new(),
+            palettes: HashMap::new(),
             hero: None,
             hero_inflight: None,
             inflight: HashSet::new(),
             failed: HashSet::new(),
             tx,
             rx,
-            http,
+            http: shared_http,
             sem: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)),
             rt,
             window_hidden,
         }
+    }
+
+    /// Drops all decoded thumbnail & hero GPU textures when hiding to System Tray.
+    /// Lightweight 12-byte palettes are preserved so colors resume immediately on show.
+    pub fn release_gpu_textures(&mut self) {
+        self.textures.clear();
+        self.hero = None;
+        self.hero_inflight = None;
+        self.inflight.clear();
     }
 
     /// Uploads newly decoded images onto GPU textures; evicted LRU entries drop immediately.
@@ -119,12 +111,7 @@ impl ArtworkCache {
                     );
                     self.hero = Some((item.url.clone(), handle));
                 }
-                if let Some(accent) = item.accent {
-                    self.accents.insert(item.url.clone(), accent);
-                }
-                if let Some(bg) = item.bg_art {
-                    self.bg_arts.insert(item.url, bg);
-                }
+                self.record_color_meta(&item.url, item.accent, item.palette);
                 continue;
             }
 
@@ -134,15 +121,9 @@ impl ArtworkCache {
                 if let Some((evicted_url, _)) = self.textures.push(item.url.clone(), handle) {
                     if evicted_url != item.url {
                         self.accents.remove(&evicted_url);
-                        self.bg_arts.remove(&evicted_url);
                     }
                 }
-                if let Some(accent) = item.accent {
-                    self.accents.insert(item.url.clone(), accent);
-                }
-                if let Some(bg) = item.bg_art {
-                    self.bg_arts.insert(item.url, bg);
-                }
+                self.record_color_meta(&item.url, item.accent, item.palette);
             } else {
                 if self.failed.len() >= MAX_FAILED_CACHE {
                     self.failed.clear();
@@ -152,7 +133,24 @@ impl ArtworkCache {
         }
     }
 
-    /// Returns a cached `128×128` texture handle (promoting it in the LRU) or schedules async download.
+    fn record_color_meta(
+        &mut self,
+        url: &str,
+        accent: Option<Color32>,
+        palette: Option<ArtworkPalette>,
+    ) {
+        if let Some(acc) = accent {
+            self.accents.insert(url.to_string(), acc);
+        }
+        if let Some(pal) = palette {
+            if self.palettes.len() >= MAX_PALETTE_CACHE {
+                self.palettes.clear();
+            }
+            self.palettes.insert(url.to_string(), pal);
+        }
+    }
+
+    /// Returns a cached `96×96` texture handle (promoting it in the LRU) or schedules async download.
     pub fn get_or_request(&mut self, ctx: &Context, raw_url: &str) -> Option<&TextureHandle> {
         let url = compact_artwork_url(Some(raw_url))?;
         if self.textures.contains(&url) {
@@ -167,7 +165,7 @@ impl ArtworkCache {
         None
     }
 
-    /// Returns a crisp `384×384` texture for the active Now Playing track (replacing any previous hero).
+    /// Returns a crisp `320×320` texture for the active Now Playing track (replacing any previous hero).
     pub fn get_or_request_hero(&mut self, ctx: &Context, raw_url: &str) -> Option<&TextureHandle> {
         let hero_url = hero_artwork_url(raw_url);
         if self.hero.as_ref().is_some_and(|(u, _)| u == &hero_url) {
@@ -194,16 +192,16 @@ impl ArtworkCache {
         self.accents.get(&hero).copied()
     }
 
-    /// Returns the `64×64` blurred cover art for the Kawarp backdrop shader if decoded.
-    pub fn bg_art_for(&self, raw_url: Option<&str>) -> Option<&BgArt> {
+    /// Returns the 3-color k-means palette for the moving cover-color backdrop if decoded.
+    pub fn palette_for(&self, raw_url: Option<&str>) -> Option<ArtworkPalette> {
         let raw = raw_url?;
         if let Some(compact) = compact_artwork_url(Some(raw)) {
-            if let Some(bg) = self.bg_arts.get(&compact) {
-                return Some(bg);
+            if let Some(&p) = self.palettes.get(&compact) {
+                return Some(p);
             }
         }
         let hero = hero_artwork_url(raw);
-        self.bg_arts.get(&hero)
+        self.palettes.get(&hero).copied()
     }
 
     fn spawn_fetch(&self, ctx: Context, url: String, size_px: u32, is_hero: bool) {
@@ -219,7 +217,7 @@ impl ArtworkCache {
                     is_hero,
                     image: None,
                     accent: None,
-                    bg_art: None,
+                    palette: None,
                 });
                 return;
             };
@@ -237,8 +235,8 @@ impl ArtworkCache {
                         let size = [resized.width() as usize, resized.height() as usize];
                         let color = ColorImage::from_rgba_unmultiplied(size, resized.as_raw());
                         let accent = extract_accent_color(&color);
-                        let bg_art = build_blurred_bg_art(&dyn_img);
-                        Some((color, accent, bg_art))
+                        let palette = extract_artwork_palette(&color);
+                        Some((color, accent, palette))
                     })
                     .await
                     .ok()
@@ -247,8 +245,8 @@ impl ArtworkCache {
                 },
                 _ => None,
             };
-            let (image, accent, bg_art) = match decoded {
-                Some((img, acc, bg)) => (Some(img), acc, Some(bg)),
+            let (image, accent, palette) = match decoded {
+                Some((img, acc, pal)) => (Some(img), acc, Some(pal)),
                 None => (None, None, None),
             };
             let _ = tx.send(LoadedArtwork {
@@ -256,7 +254,7 @@ impl ArtworkCache {
                 is_hero,
                 image,
                 accent,
-                bg_art,
+                palette,
             });
             if !hidden.load(Ordering::Acquire) {
                 ctx.request_repaint();
@@ -278,21 +276,21 @@ impl ArtworkCache {
         raw_url: &str,
         color_img: ColorImage,
         hero_img: Option<ColorImage>,
-        bg_art: BgArt,
+        palette: ArtworkPalette,
         accent: Color32,
     ) {
         if let Some(compact) = compact_artwork_url(Some(raw_url)) {
             let handle = ctx.load_texture(&compact, color_img, TextureOptions::LINEAR);
             self.textures.put(compact.clone(), handle);
             self.accents.insert(compact.clone(), accent);
-            self.bg_arts.insert(compact, bg_art.clone());
+            self.palettes.insert(compact, palette);
         }
         if let Some(hero) = hero_img {
             let hero_url = hero_artwork_url(raw_url);
             let handle = ctx.load_texture(format!("hero:{hero_url}"), hero, TextureOptions::LINEAR);
             self.hero = Some((hero_url.clone(), handle));
             self.accents.insert(hero_url.clone(), accent);
-            self.bg_arts.insert(hero_url, bg_art);
+            self.palettes.insert(hero_url, palette);
         }
     }
 }
@@ -307,67 +305,6 @@ fn hero_artwork_url(raw: &str) -> String {
     trimmed.to_string()
 }
 
-/// Downsamples a cover to `64×64` and applies a 3-pass separable box blur (≈ Gaussian σ=7)
-/// for ultra-smooth, banding-free Kawarp shader sampling at negligible memory cost (16 KB).
-fn build_blurred_bg_art(img: &image::DynamicImage) -> BgArt {
-    let n = BG_ART_SIZE;
-    let small = img
-        .resize_to_fill(n as u32, n as u32, FilterType::Triangle)
-        .to_rgba8();
-    let mut buf = small.into_raw();
-    let mut tmp = vec![0u8; buf.len()];
-
-    for _ in 0..3 {
-        box_blur_h(&buf, &mut tmp, n, 4);
-        box_blur_v(&tmp, &mut buf, n, 4);
-    }
-
-    BgArt { rgba: buf }
-}
-
-fn box_blur_h(src: &[u8], dst: &mut [u8], n: usize, r: usize) {
-    let diam = (2 * r + 1) as u32;
-    for y in 0..n {
-        let row = y * n;
-        for x in 0..n {
-            let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
-            for dx in -(r as isize)..=(r as isize) {
-                let sx = (x as isize + dx).clamp(0, (n - 1) as isize) as usize;
-                let i = (row + sx) * 4;
-                sr += src[i] as u32;
-                sg += src[i + 1] as u32;
-                sb += src[i + 2] as u32;
-            }
-            let o = (row + x) * 4;
-            dst[o] = (sr / diam) as u8;
-            dst[o + 1] = (sg / diam) as u8;
-            dst[o + 2] = (sb / diam) as u8;
-            dst[o + 3] = 255;
-        }
-    }
-}
-
-fn box_blur_v(src: &[u8], dst: &mut [u8], n: usize, r: usize) {
-    let diam = (2 * r + 1) as u32;
-    for x in 0..n {
-        for y in 0..n {
-            let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
-            for dy in -(r as isize)..=(r as isize) {
-                let sy = (y as isize + dy).clamp(0, (n - 1) as isize) as usize;
-                let i = (sy * n + x) * 4;
-                sr += src[i] as u32;
-                sg += src[i + 1] as u32;
-                sb += src[i + 2] as u32;
-            }
-            let o = (y * n + x) * 4;
-            dst[o] = (sr / diam) as u8;
-            dst[o + 1] = (sg / diam) as u8;
-            dst[o + 2] = (sb / diam) as u8;
-            dst[o + 3] = 255;
-        }
-    }
-}
-
 #[cfg(test)]
 pub fn decode_and_resize_rgba(bytes: &[u8]) -> Option<ColorImage> {
     let img = image::load_from_memory(bytes).ok()?;
@@ -376,6 +313,145 @@ pub fn decode_and_resize_rgba(bytes: &[u8]) -> Option<ColorImage> {
         .to_rgba8();
     let size = [resized.width() as usize, resized.height() as usize];
     Some(ColorImage::from_rgba_unmultiplied(size, resized.as_raw()))
+}
+
+fn perceived_luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+fn ensure_visible_color(mut c: [f32; 3]) -> Color32 {
+    // Keep colors vivid & visible behind dark smoked glass panels.
+    let luma = perceived_luma(c);
+    if luma < 32.0 {
+        let scale = (62.0 / luma.max(4.0)).min(4.0);
+        c[0] = (c[0] * scale).min(255.0);
+        c[1] = (c[1] * scale).min(255.0);
+        c[2] = (c[2] * scale).min(255.0);
+    }
+    let avg = (c[0] + c[1] + c[2]) / 3.0;
+    c[0] = (avg + (c[0] - avg) * 1.18).clamp(0.0, 255.0);
+    c[1] = (avg + (c[1] - avg) * 1.18).clamp(0.0, 255.0);
+    c[2] = (avg + (c[2] - avg) * 1.18).clamp(0.0, 255.0);
+    Color32::from_rgb(c[0].round() as u8, c[1].round() as u8, c[2].round() as u8)
+}
+
+fn rgb_dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dr = a[0] - b[0];
+    let dg = a[1] - b[1];
+    let db = a[2] - b[2];
+    dr * dr + dg * dg + db * db
+}
+
+/// Extracts 3 perceptually distinct vivid colors from a cover via lightweight 6-iteration
+/// k-means clustering (`soundcloud_mod` parity), taking <0.1 ms on `96×96` thumbnails.
+pub fn extract_artwork_palette(img: &ColorImage) -> ArtworkPalette {
+    if img.pixels.is_empty() {
+        return ArtworkPalette::idle();
+    }
+    let step = (img.pixels.len() / 900).max(1);
+    let mut colorful: Vec<[f32; 3]> = Vec::with_capacity(900);
+    let mut fallback: Vec<[f32; 3]> = Vec::with_capacity(900);
+
+    for px in img.pixels.iter().step_by(step) {
+        if px.a() < 128 {
+            continue;
+        }
+        let rgb = [px.r() as f32, px.g() as f32, px.b() as f32];
+        let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
+        let min_c = rgb[0].min(rgb[1]).min(rgb[2]);
+        let luma = perceived_luma(rgb);
+        if luma > 18.0 && luma < 240.0 {
+            fallback.push(rgb);
+            if max_c - min_c >= 22.0 {
+                colorful.push(rgb);
+            }
+        }
+    }
+
+    let samples = if colorful.len() >= 18 {
+        &colorful
+    } else if fallback.len() >= 9 {
+        &fallback
+    } else {
+        return ArtworkPalette::idle();
+    };
+
+    const K: usize = 3;
+    let n = samples.len();
+    let mut centroids = [
+        samples[0],
+        samples[n / 3],
+        samples[(2 * n) / 3],
+    ];
+    let mut assignments = vec![0usize; n];
+
+    for _ in 0..6 {
+        let mut changed = false;
+        let mut sums = [[0.0f32; 3]; K];
+        let mut counts = [0usize; K];
+
+        for (i, &p) in samples.iter().enumerate() {
+            let mut best = 0usize;
+            let mut best_d = f32::INFINITY;
+            for (c, cent) in centroids.iter().enumerate() {
+                let d = rgb_dist_sq(p, *cent);
+                if d < best_d {
+                    best_d = d;
+                    best = c;
+                }
+            }
+            if assignments[i] != best {
+                assignments[i] = best;
+                changed = true;
+            }
+            sums[best][0] += p[0];
+            sums[best][1] += p[1];
+            sums[best][2] += p[2];
+            counts[best] += 1;
+        }
+        for c in 0..K {
+            if counts[c] > 0 {
+                let inv = 1.0 / counts[c] as f32;
+                centroids[c] = [sums[c][0] * inv, sums[c][1] * inv, sums[c][2] * inv];
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut counts = [0usize; K];
+    for &a in &assignments {
+        counts[a] += 1;
+    }
+    let mut order = [0usize, 1, 2];
+    order.sort_by(|&a, &b| counts[b].cmp(&counts[a]));
+
+    let c0 = centroids[order[0]];
+    let mut c1 = centroids[order[1]];
+    let mut c2 = centroids[order[2]];
+
+    // Guarantee perceptual contrast across the 3 blobs even on monochrome artwork.
+    if rgb_dist_sq(c0, c1) < 900.0 {
+        c1 = [
+            (c0[1] * 0.65 + 48.0).min(255.0),
+            (c0[2] * 0.72 + 54.0).min(255.0),
+            (c0[0] * 0.55 + 95.0).min(255.0),
+        ];
+    }
+    if rgb_dist_sq(c0, c2) < 900.0 || rgb_dist_sq(c1, c2) < 700.0 {
+        c2 = [
+            (c0[2] * 0.68 + 64.0).min(255.0),
+            (c0[0] * 0.52 + 40.0).min(255.0),
+            (c0[1] * 0.78 + 86.0).min(255.0),
+        ];
+    }
+
+    ArtworkPalette {
+        dominant: ensure_visible_color(c0),
+        secondary: ensure_visible_color(c1),
+        tertiary: ensure_visible_color(c2),
+    }
 }
 
 /// Extracts a vibrant, dark-mode-readable ambient accent color from a decoded cover image.
@@ -442,15 +518,15 @@ mod tests {
     use image::{ImageBuffer, Rgba};
 
     #[test]
-    fn decode_and_resize_produces_128x128_rgba_image() {
+    fn decode_and_resize_produces_96x96_rgba_image() {
         let src: ImageBuffer<Rgba<u8>, Vec<u8>> =
             ImageBuffer::from_pixel(300, 300, Rgba([255, 85, 0, 255]));
         let mut encoded = std::io::Cursor::new(Vec::new());
         src.write_to(&mut encoded, image::ImageFormat::Png).unwrap();
 
         let color = decode_and_resize_rgba(encoded.get_ref()).expect("must decode PNG");
-        assert_eq!(color.size, [128, 128]);
-        assert_eq!(color.pixels.len(), 128 * 128);
+        assert_eq!(color.size, [96, 96]);
+        assert_eq!(color.pixels.len(), 96 * 96);
     }
 
     #[test]
@@ -464,9 +540,28 @@ mod tests {
     }
 
     #[test]
-    fn bg_art_idle_has_exact_rgba_dimensions() {
-        let idle = BgArt::idle();
-        assert_eq!(idle.rgba.len(), BG_ART_SIZE * BG_ART_SIZE * 4);
+    fn extract_palette_finds_three_distinct_colors_and_lifts_dark_covers() {
+        let mut pixels = Vec::with_capacity(48 * 48);
+        for y in 0..48 {
+            for _x in 0..48 {
+                if y < 20 {
+                    pixels.push(Color32::from_rgb(255, 85, 16));
+                } else if y < 36 {
+                    pixels.push(Color32::from_rgb(56, 189, 248));
+                } else {
+                    pixels.push(Color32::from_rgb(168, 85, 247));
+                }
+            }
+        }
+        let img = ColorImage::new([48, 48], pixels);
+        let pal = extract_artwork_palette(&img);
+        assert_ne!(pal.dominant, pal.secondary);
+        assert_ne!(pal.dominant, pal.tertiary);
+        assert_ne!(pal.secondary, pal.tertiary);
+
+        let near_black = ColorImage::new([24, 24], vec![Color32::from_rgb(4, 4, 6); 24 * 24]);
+        let idle = extract_artwork_palette(&near_black);
+        assert_eq!(idle, ArtworkPalette::idle());
     }
 
     #[test]

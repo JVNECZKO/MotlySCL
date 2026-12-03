@@ -1,12 +1,13 @@
-//! Signature `ytm-rs` edge-to-edge translucent Player Bar (`84px`):
-//! - Full-width razor-thin progress line along the VERY TOP EDGE (thickens on hover
-//!   with glowing accent knob & floating timestamp preview pill above cursor).
-//! - Left: 52×52 rounded cover art + bold title / secondary artist + Heart tucked right beside text + subtle quality pill.
-//! - Center: Shuffle, Prev, prominent Play/Pause disc with buffering arc, Next, Repeat/Repeat-1.
-//! - Right: elapsed/total time, EQ/Speed quick button, Queue button, sleek subtle Volume bar, Expand Now Playing.
+//! Floating Pill Liquid Glass Player Dock (`CornerRadius::same(22)`):
+//! - Inset rounded pill progress seekbar near the top edge with buffering shimmer,
+//!   hover knob growth, and frosted glass floating timestamp preview.
+//! - Left: 48×48 rounded cover art + bold title / artist + tucked Heart & quality badge.
+//! - Center: Shuffle, Prev, spring-scaled Play/Pause sphere, Next, Repeat.
+//! - Right: elapsed/total time, EQ/Speed, Queue, sleek Volume bar, Expand Now Playing.
 
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Margin, Rect, Sense, Stroke, Vec2,
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Margin, Rect, Sense, Stroke,
+    StrokeKind, Vec2,
 };
 
 use crate::artwork::ArtworkCache;
@@ -18,12 +19,14 @@ use crate::ui::icons::{
     LUCIDE_SKIP_FORWARD, LUCIDE_SLIDERS, LUCIDE_VOLUME_HIGH, LUCIDE_VOLUME_LOW, LUCIDE_VOLUME_MUTE,
 };
 use crate::ui::theme::{
-    anim_bool, format_duration_secs, glass, lerp_color, regular, semibold, shade, with_alpha,
-    SURFACE_PLAYER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    anim_bool, ease_out_cubic, format_duration_secs, glass, lerp_color, regular, semibold, shade,
+    spring_scale, with_alpha, GLASS_MODAL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::widgets::{paint_artwork, paint_spinner, quality_pill, text_elided};
+use crate::ui::widgets::{
+    paint_artwork, paint_liquid_glass_panel, paint_spinner, quality_pill, soft_shadow, text_elided,
+};
 
-pub const PLAYER_BAR_HEIGHT: f32 = 84.0;
+pub const PLAYER_BAR_HEIGHT: f32 = 90.0;
 
 pub struct PlayerBarProps<'a> {
     pub artwork: &'a mut ArtworkCache,
@@ -40,6 +43,7 @@ pub struct PlayerBarProps<'a> {
     pub volume: &'a mut f32,
     pub muted_restore: &'a mut Option<f32>,
     pub accent: Color32,
+    pub dominant_tint: Color32,
     pub time: f64,
 }
 
@@ -63,8 +67,13 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
     let mut action = PlayerBarAction::default();
 
     let frame = egui::Frame::NONE
-        .fill(SURFACE_PLAYER)
-        .inner_margin(Margin::ZERO);
+        .fill(Color32::TRANSPARENT)
+        .inner_margin(Margin {
+            left: 10,
+            right: 10,
+            top: 2,
+            bottom: 10,
+        });
 
     egui::TopBottomPanel::bottom("motly_player_bar")
         .exact_height(PLAYER_BAR_HEIGHT)
@@ -72,7 +81,9 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
         .frame(frame)
         .show_separator_line(false)
         .show(ctx, |ui| {
-            let full = ui.max_rect();
+            let dock = ui.max_rect();
+            paint_liquid_glass_panel(ui.painter(), dock, 22, 152, props.dominant_tint, true);
+
             let duration = props.snap.duration_secs.max(0.0);
             let display_pos = props
                 .drag_seek
@@ -84,8 +95,11 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 0.0
             };
 
-            // ── 1. Full-Width Top-Edge Seek Progress Line (ytm-rs signature) ─
-            let hit_rect = Rect::from_min_size(full.min, vec2(full.width(), 14.0));
+            // ── 1. Inset Rounded Pill Seek Progress Bar ─────────────────────
+            let seek_left = dock.left() + 24.0;
+            let seek_right = dock.right() - 24.0;
+            let seek_w = (seek_right - seek_left).max(60.0);
+            let hit_rect = Rect::from_min_size(pos2(seek_left, dock.top() + 3.0), vec2(seek_w, 16.0));
             let seek_resp = ui
                 .interact(hit_rect, Id::new("motly_seek_line"), Sense::click_and_drag())
                 .on_hover_cursor(if duration > 0.0 {
@@ -93,26 +107,47 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 } else {
                     CursorIcon::Default
                 });
-            let sh = anim_bool(
+            let sh = ease_out_cubic(anim_bool(
                 ctx,
                 Id::new("motly_seek_h"),
                 seek_resp.hovered() || seek_resp.dragged(),
                 0.14,
+            ));
+            let line_h = 3.4 + 2.4 * sh;
+            let track_line = Rect::from_center_size(
+                pos2(hit_rect.center().x, dock.top() + 10.5),
+                vec2(seek_w, line_h),
             );
-            let line_h = 2.5 + 2.5 * sh;
-            let track_line = Rect::from_min_size(full.min, vec2(full.width(), line_h));
-            ui.painter().rect_filled(track_line, 0.0, glass(0.10));
+            let pill_cr = CornerRadius::same(3);
+            ui.painter().rect_filled(track_line, pill_cr, glass(0.11));
 
-            let filled_w = full.width() * frac;
-            if filled_w > 0.5 {
-                let filled_rect = Rect::from_min_size(full.min, vec2(filled_w, line_h));
-                ui.painter().rect_filled(filled_rect, 0.0, props.accent);
+            // Animated shimmer wave while buffering uncached/HLS seek segments
+            if props.buffering {
+                let sweep = ((props.time * 0.9) % 1.0) as f32;
+                let shim_w = seek_w * 0.28;
+                let s0 = (track_line.left() + (seek_w + shim_w) * sweep - shim_w)
+                    .clamp(track_line.left(), track_line.right());
+                let s1 = (s0 + shim_w).clamp(track_line.left(), track_line.right());
+                if s1 > s0 + 2.0 {
+                    let shim_r = Rect::from_min_max(
+                        pos2(s0, track_line.top()),
+                        pos2(s1, track_line.bottom()),
+                    );
+                    ui.painter()
+                        .rect_filled(shim_r, pill_cr, with_alpha(props.accent, 0.45));
+                }
+            }
+
+            let filled_w = seek_w * frac;
+            if filled_w > 1.0 {
+                let filled_rect =
+                    Rect::from_min_size(track_line.min, vec2(filled_w, track_line.height()));
+                ui.painter().rect_filled(filled_rect, pill_cr, props.accent);
             }
 
             if duration > 0.0 {
                 if let Some(p) = seek_resp.interact_pointer_pos() {
-                    let t = ((p.x - full.left()) / full.width().max(1.0)).clamp(0.0, 1.0) as f64
-                        * duration;
+                    let t = ((p.x - seek_left) / seek_w).clamp(0.0, 1.0) as f64 * duration;
                     if seek_resp.dragged() {
                         *props.drag_seek = Some(t);
                     }
@@ -126,50 +161,49 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                         egui::Order::Foreground,
                         Id::new("motly_seek_over"),
                     ));
-                    let knob = pos2(full.left() + filled_w, track_line.center().y);
-                    over.circle_filled(knob, 6.5 * sh, props.accent);
-                    over.circle_filled(knob, 2.8 * sh, Color32::WHITE);
+                    let knob = pos2(seek_left + filled_w, track_line.center().y);
+                    over.circle_filled(knob, 8.5 * sh, with_alpha(props.accent, 0.30 * sh));
+                    over.circle_filled(knob, 6.0 * sh, props.accent);
+                    over.circle_filled(knob, 2.5 * sh, Color32::WHITE);
 
                     if let Some(hp) = seek_resp.hover_pos() {
-                        let hover_t = ((hp.x - full.left()) / full.width().max(1.0))
-                            .clamp(0.0, 1.0) as f64
-                            * duration;
+                        let hover_t = ((hp.x - seek_left) / seek_w).clamp(0.0, 1.0) as f64 * duration;
                         let tip_str = format_duration_secs(hover_t);
                         let g = ui
                             .painter()
                             .layout_no_wrap(tip_str, semibold(11.5), Color32::WHITE);
-                        let tip_w = g.size().x + 14.0;
-                        let tip_h = g.size().y + 7.0;
+                        let tip_w = g.size().x + 16.0;
+                        let tip_h = g.size().y + 8.0;
                         let tip_x = hp
                             .x
-                            .clamp(full.left() + tip_w * 0.5 + 6.0, full.right() - tip_w * 0.5 - 6.0);
+                            .clamp(seek_left + tip_w * 0.5, seek_right - tip_w * 0.5);
                         let bg = Rect::from_center_size(
-                            pos2(tip_x, full.top() - 16.0),
+                            pos2(tip_x, dock.top() - 12.0),
                             vec2(tip_w, tip_h),
                         );
-                        over.rect_filled(bg, CornerRadius::same(6), shade(0.84));
+                        soft_shadow(&over, bg, 8.0, 12.0, 0.40 * sh);
+                        over.rect_filled(bg, CornerRadius::same(8), with_alpha(GLASS_MODAL, 0.94 * sh));
                         over.rect_stroke(
                             bg,
-                            CornerRadius::same(6),
-                            Stroke::new(1.0_f32, glass(0.14)),
-                            egui::StrokeKind::Inside,
+                            CornerRadius::same(8),
+                            Stroke::new(1.0_f32, glass(0.18 * sh)),
+                            StrokeKind::Inside,
                         );
                         over.galley(bg.center() - g.size() * 0.5, g, Color32::WHITE);
                     }
                 }
             }
 
-            // Inner layout band below the top seek line
+            // Inner layout row inside the floating dock
             let row = Rect::from_min_max(
-                pos2(full.left() + 18.0, full.top() + 8.0),
-                pos2(full.right() - 18.0, full.bottom() - 4.0),
+                pos2(dock.left() + 18.0, dock.top() + 14.0),
+                pos2(dock.right() - 18.0, dock.bottom() - 6.0),
             );
             let cy = row.center().y;
             let cx = row.center().x;
 
-            // ── 2. Center: Transport Controls ────────────────────────────────
+            // ── 2. Center: Transport Controls with Spring Feedback ───────────
             let transport_half = 128.0;
-
             let play_center = pos2(cx, cy);
             let play_rect = Rect::from_center_size(play_center, Vec2::splat(44.0));
             let play_resp = ui
@@ -180,24 +214,39 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 } else {
                     "Play (Space)"
                 });
-            let ph = anim_bool(ctx, Id::new("motly_play_h"), play_resp.hovered(), 0.12);
-            let play_scale = if play_resp.is_pointer_button_down_on() {
-                0.93
-            } else {
-                1.0 + 0.06 * ph
-            };
-            let disc_r = 21.0 * play_scale;
+            let play_sc = spring_scale(
+                ctx,
+                Id::new("motly_play_spring"),
+                play_resp.hovered(),
+                play_resp.is_pointer_button_down_on(),
+            );
+            let disc_r = 20.0 * play_sc;
+            if props.snap.is_playing {
+                ui.painter()
+                    .circle_filled(play_center, disc_r + 4.0, with_alpha(props.accent, 0.22));
+            }
             ui.painter()
                 .circle_filled(play_center, disc_r, Color32::WHITE);
+            ui.painter().circle_stroke(
+                play_center,
+                disc_r,
+                Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 0.45)),
+            );
             if props.buffering {
-                paint_spinner(ui.painter(), play_center, 9.5, props.time, Color32::from_rgb(16, 16, 20));
+                paint_spinner(
+                    ui.painter(),
+                    play_center,
+                    9.0,
+                    props.time,
+                    Color32::from_rgb(16, 16, 20),
+                );
             } else if props.snap.is_playing {
-                paint_pause(ui.painter(), play_center, 8.2, Color32::from_rgb(14, 14, 18));
+                paint_pause(ui.painter(), play_center, 8.0, Color32::from_rgb(14, 14, 18));
             } else {
                 paint_play(
                     ui.painter(),
                     play_center + vec2(1.2, 0.0),
-                    8.5,
+                    8.4,
                     Color32::from_rgb(14, 14, 18),
                 );
             }
@@ -269,7 +318,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             // ── 3. Left: Active Track Cover + Metadata + Heart + Quality ─────
             let left_limit = cx - transport_half - 16.0;
             if let Some(track) = props.current_track {
-                let art_rect = Rect::from_center_size(pos2(row.left() + 26.0, cy), Vec2::splat(52.0));
+                let art_rect = Rect::from_center_size(pos2(row.left() + 24.0, cy), Vec2::splat(48.0));
                 let art_resp = ui
                     .interact(art_rect, Id::new("motly_bar_art"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand)
@@ -278,11 +327,16 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     } else {
                         "Open Now Playing"
                     });
-                let ah = anim_bool(ctx, Id::new("motly_bar_art_h"), art_resp.hovered(), 0.14);
-                paint_artwork(ui, props.artwork, track.artwork_url.as_deref(), art_rect, 8.0);
+                let ah = ease_out_cubic(anim_bool(
+                    ctx,
+                    Id::new("motly_bar_art_h"),
+                    art_resp.hovered(),
+                    0.14,
+                ));
+                paint_artwork(ui, props.artwork, track.artwork_url.as_deref(), art_rect, 11.0);
                 if ah > 0.02 {
                     ui.painter()
-                        .rect_filled(art_rect, CornerRadius::same(8), shade(0.45 * ah));
+                        .rect_filled(art_rect, CornerRadius::same(11), shade(0.45 * ah));
                     paint_lucide(
                         ctx,
                         ui.painter(),
@@ -292,7 +346,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                             LUCIDE_CHEVRON_UP
                         },
                         art_rect.center(),
-                        19.0,
+                        18.0,
                         with_alpha(Color32::WHITE, ah),
                     );
                 }
@@ -300,12 +354,11 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     action.toggle_now_playing = true;
                 }
 
-                let text_x = art_rect.right() + 14.0;
-                // Reserve space for the tucked heart button right after the text
+                let text_x = art_rect.right() + 13.0;
                 let max_text_w = (left_limit - text_x - 42.0).max(64.0);
                 let title_rect = text_elided(
                     ui,
-                    pos2(text_x, cy - 18.0),
+                    pos2(text_x, cy - 17.5),
                     &track.title,
                     semibold(14.0),
                     TEXT_PRIMARY,
@@ -324,12 +377,16 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 if let Some(q) = props.quality {
                     let q_x = artist_rect.right() + 8.0;
                     if q_x + 56.0 < left_limit - 36.0 {
-                        let w = quality_pill(ui.painter(), pos2(q_x, artist_rect.center().y), q, props.accent);
+                        let w = quality_pill(
+                            ui.painter(),
+                            pos2(q_x, artist_rect.center().y),
+                            q,
+                            props.accent,
+                        );
                         text_right = text_right.max(q_x + w);
                     }
                 }
 
-                // Heart button tucked naturally right beside the track metadata (just like ytm-rs!)
                 let heart_x = (text_right + 22.0).min(left_limit - 16.0);
                 if heart_x > text_x + 24.0 {
                     let heart_c = pos2(heart_x, cy);
@@ -338,23 +395,35 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                         .interact(heart_r, Id::new("motly_bar_like"), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text(if track.liked { "Unlike" } else { "Like" });
-                    let hh = anim_bool(ctx, Id::new("motly_bar_like_h"), hresp.hovered(), 0.14);
+                    let hh = ease_out_cubic(anim_bool(
+                        ctx,
+                        Id::new("motly_bar_like_h"),
+                        hresp.hovered(),
+                        0.14,
+                    ));
+                    let pop = spring_scale(
+                        ctx,
+                        Id::new("motly_bar_like_sp"),
+                        hresp.hovered(),
+                        hresp.is_pointer_button_down_on(),
+                    );
                     if hh > 0.01 {
-                        ui.painter().circle_filled(heart_c, 15.0, glass(0.10 * hh));
+                        ui.painter()
+                            .circle_filled(heart_c, 15.0, glass(0.11 * hh));
                     }
                     let hcol = if track.liked {
                         props.accent
                     } else {
                         lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hh)
                     };
-                    paint_heart(ctx, ui.painter(), heart_c, 15.5, track.liked, hcol);
+                    paint_heart(ctx, ui.painter(), heart_c, 15.5 * pop, track.liked, hcol);
                     if hresp.clicked() {
                         action.toggle_like = Some((track.id, !track.liked));
                     }
                 }
             } else {
                 ui.painter().text(
-                    pos2(row.left() + 4.0, cy),
+                    pos2(row.left() + 6.0, cy),
                     Align2::LEFT_CENTER,
                     "Ready to play SoundCloud",
                     regular(13.0),
@@ -362,10 +431,9 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 );
             }
 
-            // ── 4. Right: Time + EQ/Speed + Queue + Sleek Volume + Expand ────
+            // ── 4. Right: Time + EQ/Speed + Queue + Volume + Expand ──────────
             let mut cursor_x = row.right() - 16.0;
 
-            // Expand / Collapse Now Playing chevron
             if transport_icon(
                 ui,
                 pos2(cursor_x, cy),
@@ -398,24 +466,23 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             }
             cursor_x -= 36.0;
 
-            // Subtle white/translucent Volume Slider (turns accent on hover!)
             let vol_w = 82.0;
             let vol_rect = Rect::from_center_size(pos2(cursor_x - vol_w * 0.5, cy), vec2(vol_w, 22.0));
             let vol_resp = ui
                 .interact(vol_rect, Id::new("motly_vol_slider"), Sense::click_and_drag())
                 .on_hover_cursor(CursorIcon::PointingHand);
-            let vh = anim_bool(
+            let vh = ease_out_cubic(anim_bool(
                 ctx,
                 Id::new("motly_vol_h"),
                 vol_resp.hovered() || vol_resp.dragged(),
                 0.14,
-            );
+            ));
             let track_h = 3.5 + 1.5 * vh;
             let bar_r = Rect::from_center_size(vol_rect.center(), vec2(vol_w, track_h));
             ui.painter()
                 .rect_filled(bar_r, CornerRadius::same(3), glass(0.14));
             let v_frac = props.volume.clamp(0.0, 1.0);
-            let fill_col = lerp_color(glass(0.84), props.accent, vh);
+            let fill_col = lerp_color(glass(0.86), props.accent, vh);
             if v_frac > 0.005 {
                 let filled = Rect::from_min_size(bar_r.min, vec2(vol_w * v_frac, track_h));
                 ui.painter()
@@ -442,7 +509,6 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 action.volume_committed = Some(*props.volume);
             }
 
-            // Mute / Speaker button
             let mute_x = vol_rect.left() - 18.0;
             let vol_path = if *props.volume <= 0.001 {
                 LUCIDE_VOLUME_MUTE
@@ -457,11 +523,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 30.0,
                 16.5,
                 "motly_mute",
-                if *props.volume <= 0.001 {
-                    "Unmute"
-                } else {
-                    "Mute"
-                },
+                if *props.volume <= 0.001 { "Unmute" } else { "Mute" },
                 false,
                 props.accent,
                 |c, p, pt, sz, col| paint_lucide(c, p, vol_path, pt, sz, col),
@@ -506,7 +568,6 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 action.open_audio_settings = true;
             }
 
-            // Elapsed / Total timestamp when space permits
             let time_right = eq_x - 24.0;
             let right_min = cx + transport_half + 14.0;
             if duration > 0.0 && time_right - right_min > 86.0 {
@@ -545,17 +606,23 @@ fn transport_icon(
         .interact(rect, Id::new(id_salt), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(tooltip);
-    let h = anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    let h = ease_out_cubic(anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12));
+    let sc = spring_scale(
+        ui.ctx(),
+        resp.id,
+        resp.hovered(),
+        resp.is_pointer_button_down_on(),
+    );
     if h > 0.01 {
         ui.painter()
-            .circle_filled(center, hit_size * 0.48, glass(0.10 * h));
+            .circle_filled(center, hit_size * 0.46, glass(0.11 * h));
     }
     let col = if active {
         accent
     } else {
         lerp_color(TEXT_SECONDARY, Color32::WHITE, h)
     };
-    draw(ui.ctx(), ui.painter(), center, icon_size, col);
+    draw(ui.ctx(), ui.painter(), center, icon_size * sc, col);
     if active {
         ui.painter()
             .circle_filled(pos2(center.x, rect.bottom() - 1.5), 2.0, accent);

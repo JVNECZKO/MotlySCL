@@ -187,17 +187,15 @@ fn handle_bg_action(
             }
         }
         BgAction::SeekTo(secs) => {
-            if audio.seek(secs).is_ok() {
-                let snap = audio.snapshot();
-                media.set_playback(snap.is_playing, secs);
-            }
+            async_seek_bg(state, rt, client, audio, event_tx, window_hidden, wake_ui, secs);
+            let snap = audio.snapshot();
+            media.set_playback(snap.is_playing, secs);
         }
         BgAction::SeekRelative(delta) => {
             let snap = audio.snapshot();
             let target = (snap.position_secs + delta).max(0.0);
-            if audio.seek(target).is_ok() {
-                media.set_playback(snap.is_playing, target);
-            }
+            async_seek_bg(state, rt, client, audio, event_tx, window_hidden, wake_ui, target);
+            media.set_playback(snap.is_playing, target);
         }
         BgAction::Next => {
             let next_idx = {
@@ -257,7 +255,7 @@ fn handle_bg_action(
         BgAction::Previous => {
             let snap = audio.snapshot();
             if snap.position_secs > 3.0 {
-                let _ = audio.seek(0.0);
+                async_seek_bg(state, rt, client, audio, event_tx, window_hidden, wake_ui, 0.0);
                 media.set_playback(snap.is_playing, 0.0);
                 return;
             }
@@ -287,6 +285,39 @@ fn handle_bg_action(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn async_seek_bg(
+    state: &Arc<Mutex<SharedInner>>,
+    rt: &tokio::runtime::Handle,
+    client: &SoundCloudClient,
+    audio: &AudioEngine,
+    event_tx: &Sender<AppEvent>,
+    window_hidden: &Arc<AtomicBool>,
+    wake_ui: &Arc<dyn Fn() + Send + Sync>,
+    target_secs: f64,
+) {
+    let (prefer_hq, cache_limit_mb) = {
+        let g = state.lock().unwrap_or_else(|e| e.into_inner());
+        (g.prefer_hq, g.cache_limit_mb)
+    };
+    let hidden_clone = window_hidden.clone();
+    let wake_clone = wake_ui.clone();
+    let gated: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if !hidden_clone.load(Ordering::Acquire) {
+            wake_clone();
+        }
+    });
+    audio.seek_async(
+        rt,
+        client.clone(),
+        prefer_hq,
+        cache_limit_mb,
+        target_secs,
+        event_tx.clone(),
+        gated,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

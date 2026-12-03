@@ -3,7 +3,7 @@
 //! backdrop with large shadowed album art + metadata on the left and a sleek
 //! scrollable Up Next queue panel on the right.
 
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, ScrollArea, Sense, Ui, Vec2};
 
 use crate::artwork::ArtworkCache;
 use crate::models::{StreamQuality, Track};
@@ -11,11 +11,13 @@ use crate::ui::icons::{
     paint_heart, paint_lucide, LUCIDE_CHEVRON_DOWN, LUCIDE_COPY, LUCIDE_SHUFFLE, LUCIDE_TRASH,
 };
 use crate::ui::theme::{
-    anim_bool, bold, glass, lerp_color, regular, semibold, with_alpha, GREEN_GO, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    anim_bool, bold, ease_out_cubic, glass, lerp_color, regular, semibold, with_alpha, GREEN_GO,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::titlebar::{drag_area, right_controls_width, TITLEBAR_HEIGHT};
-use crate::ui::widgets::{paint_artwork_hero, quality_pill, soft_shadow, track_row};
+use crate::ui::widgets::{
+    paint_artwork_hero, paint_liquid_glass_card, quality_pill, soft_shadow, track_row,
+};
 
 pub struct NowPlayingProps<'a> {
     pub artwork: &'a mut ArtworkCache,
@@ -27,6 +29,7 @@ pub struct NowPlayingProps<'a> {
     pub compact_rows: bool,
     pub accent: Color32,
     pub time: f64,
+    pub slide_t: f32,
     pub frameless: bool,
 }
 
@@ -43,12 +46,13 @@ pub struct NowPlayingAction {
 
 pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlayingAction {
     let mut action = NowPlayingAction::default();
-    let area = ui.max_rect();
+    let slide_offset = (1.0 - props.slide_t.clamp(0.0, 1.0)) * 30.0;
+    let area = ui.max_rect().translate(vec2(0.0, slide_offset));
 
     // Top drag strip for frameless window
     drag_area(
         ui,
-        Rect::from_min_size(area.min, vec2(area.width(), TITLEBAR_HEIGHT)),
+        Rect::from_min_size(ui.max_rect().min, vec2(area.width(), TITLEBAR_HEIGHT)),
         "now_playing",
         props.frameless,
     );
@@ -114,15 +118,23 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
     let left_rect = Rect::from_min_size(content.min, vec2(left_w, content.height()));
     let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect));
     left_ui.vertical_centered(|ui| {
-        let art_side = (left_rect.width() - 40.0)
+        let base_art = (left_rect.width() - 40.0)
             .min(left_rect.height() - 165.0)
-            .clamp(190.0, 360.0);
+            .clamp(190.0, 356.0);
+        // Subtle pause/play artwork scale breathing (soundcloud_mod .np-cover.is-paused)
+        let play_scale_t = ease_out_cubic(anim_bool(
+            ui.ctx(),
+            Id::new("motly_np_art_breathe"),
+            props.is_playing,
+            0.30,
+        ));
+        let art_side = base_art * (0.95 + 0.05 * play_scale_t);
         let top_gap = ((left_rect.height() - art_side - 140.0) * 0.35).max(8.0);
         ui.add_space(top_gap);
 
         let (art_rect, _) = ui.allocate_exact_size(Vec2::splat(art_side), Sense::hover());
-        soft_shadow(ui.painter(), art_rect, 16.0, 32.0, 0.55);
-        paint_artwork_hero(ui, props.artwork, track.artwork_url.as_deref(), art_rect, 16.0);
+        soft_shadow(ui.painter(), art_rect, 20.0, 34.0, 0.56);
+        paint_artwork_hero(ui, props.artwork, track.artwork_url.as_deref(), art_rect, 20.0);
 
         ui.add_space(22.0);
         ui.add(
@@ -211,20 +223,13 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
         });
     });
 
-    // ── Right Column: Up Next Queue Panel ────────────────────────────────────
+    // ── Right Column: Up Next Liquid Glass Panel ─────────────────────────────
     if wide {
         let right_rect = Rect::from_min_max(
             pos2(left_rect.right() + 28.0, content.top()),
             content.max,
         );
-        ui.painter()
-            .rect_filled(right_rect, CornerRadius::same(14), glass(0.045));
-        ui.painter().rect_stroke(
-            right_rect,
-            CornerRadius::same(14),
-            Stroke::new(1.0_f32, glass(0.08)),
-            StrokeKind::Inside,
-        );
+        paint_liquid_glass_card(ui.painter(), right_rect, 18, 0.25, None);
 
         let inner = right_rect.shrink2(vec2(16.0, 14.0));
         let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(inner));

@@ -1,9 +1,9 @@
-//! Seamless `ytm-rs`-style translucent sidebar with smooth icon-rail collapse,
-//! crisp Lucide navigation icons, pinned playlists list, and bottom Settings entry.
+//! Floating rounded Liquid Glass sidebar (`CornerRadius::same(20)`) with animated
+//! icon-rail collapse, smooth sliding active-tab glass pill, Lucide icons, and playlists.
 
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Margin, Rect, ScrollArea, Sense, Stroke,
-    Ui, Vec2,
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Margin, Rect, ScrollArea, Sense,
+    Stroke, StrokeKind, Ui, Vec2,
 };
 
 use crate::artwork::ArtworkCache;
@@ -13,13 +13,13 @@ use crate::ui::icons::{
     LUCIDE_SEARCH, LUCIDE_SETTINGS,
 };
 use crate::ui::theme::{
-    anim_bool, bold, ease_in_out, glass, lerp_color, regular, semibold, with_alpha,
-    SURFACE_SIDEBAR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    anim_bool, bold, ease_in_out, ease_out_cubic, glass, lerp_color, regular, semibold, with_alpha,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::widgets::{paint_artwork, text_elided};
+use crate::ui::widgets::{paint_artwork, paint_liquid_glass_panel, text_elided};
 
-pub const SIDEBAR_FULL_W: f32 = 234.0;
-pub const SIDEBAR_RAIL_W: f32 = 68.0;
+pub const SIDEBAR_FULL_W: f32 = 248.0;
+pub const SIDEBAR_RAIL_W: f32 = 82.0;
 
 pub struct SidebarProps<'a> {
     pub active_tab: &'a mut NavTab,
@@ -31,6 +31,8 @@ pub struct SidebarProps<'a> {
     pub likes_count: usize,
     pub queue_count: usize,
     pub accent: Color32,
+    pub dominant_tint: Color32,
+    pub opacity_mul: f32,
     pub frameless: bool,
 }
 
@@ -45,21 +47,23 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
     let mut action = SidebarAction::default();
     let t = ease_in_out(anim_bool(
         ctx,
-        egui::Id::new("motly_sidebar_collapse"),
+        Id::new("motly_sidebar_collapse"),
         *props.collapsed,
-        0.22,
+        0.24,
     ));
     let width = egui::lerp(SIDEBAR_FULL_W..=SIDEBAR_RAIL_W, t);
-    let label_alpha = ((1.0 - t) * 1.6 - 0.6).clamp(0.0, 1.0);
     let is_rail = *props.collapsed;
+    let panel_alpha = props.opacity_mul.clamp(0.0, 1.0);
+    let label_alpha = (((1.0 - t) * 1.6 - 0.6).clamp(0.0, 1.0)) * panel_alpha;
 
+    // Outer transparent margin creates a true floating island over the moving cover backdrop.
     let frame = egui::Frame::NONE
-        .fill(SURFACE_SIDEBAR)
+        .fill(Color32::TRANSPARENT)
         .inner_margin(Margin {
             left: 10,
-            right: 10,
-            top: 12,
-            bottom: 10,
+            right: 5,
+            top: 10,
+            bottom: 6,
         });
 
     egui::SidePanel::left("motly_sidebar")
@@ -68,20 +72,27 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
         .frame(frame)
         .show_separator_line(false)
         .show(ctx, |ui| {
-            let panel_rect = ui.max_rect().expand2(vec2(10.0, 12.0));
-            // Single clean hairline separator on the right edge (no double divider!).
-            ui.painter().vline(
-                panel_rect.right() - 0.5,
-                panel_rect.top()..=panel_rect.bottom(),
-                Stroke::new(1.0_f32, glass(0.07)),
+            let glass_rect = ui.max_rect();
+            let base_a = (124.0 * panel_alpha).round() as u8;
+            paint_liquid_glass_panel(
+                ui.painter(),
+                glass_rect,
+                20,
+                base_a,
+                props.dominant_tint,
+                panel_alpha > 0.25,
             );
+
+            let inner = glass_rect.shrink2(vec2(10.0, 12.0));
+            let mut body = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            body.set_clip_rect(glass_rect.shrink(1.5));
 
             // Top drag zone inside sidebar for frameless window dragging
             crate::ui::titlebar::drag_area(
-                ui,
+                &body,
                 Rect::from_min_size(
-                    pos2(panel_rect.left(), panel_rect.top()),
-                    vec2(panel_rect.width(), crate::ui::titlebar::TITLEBAR_HEIGHT),
+                    glass_rect.min,
+                    vec2(glass_rect.width(), crate::ui::titlebar::TITLEBAR_HEIGHT),
                 ),
                 "sidebar",
                 props.frameless,
@@ -90,29 +101,29 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
             // ── Header: Collapse Button + MotlySCL Brand ─────────────────────
             let head_h = 34.0;
             let (head_rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), head_h), Sense::hover());
+                body.allocate_exact_size(vec2(body.available_width(), head_h), Sense::hover());
             let menu_center = pos2(head_rect.left() + 24.0, head_rect.center().y);
             let menu_rect = Rect::from_center_size(menu_center, vec2(36.0, 32.0));
-            let menu_resp = ui
-                .interact(menu_rect, ui.id().with("menu_toggle"), Sense::click())
+            let menu_resp = body
+                .interact(menu_rect, body.id().with("menu_toggle"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text(if is_rail {
                     "Expand sidebar"
                 } else {
                     "Collapse sidebar"
                 });
-            let mh = anim_bool(ctx, menu_resp.id.with("h"), menu_resp.hovered(), 0.14);
+            let mh = ease_out_cubic(anim_bool(ctx, menu_resp.id.with("h"), menu_resp.hovered(), 0.14));
             if mh > 0.01 {
-                ui.painter()
-                    .circle_filled(menu_center, 16.0, glass(0.09 * mh));
+                body.painter()
+                    .circle_filled(menu_center, 16.0, glass(0.10 * mh * panel_alpha));
             }
             paint_lucide(
                 ctx,
-                ui.painter(),
+                body.painter(),
                 LUCIDE_MENU,
                 menu_center,
                 18.0,
-                lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, mh),
+                with_alpha(lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, mh), panel_alpha),
             );
             if menu_resp.clicked() {
                 *props.collapsed = !*props.collapsed;
@@ -120,14 +131,14 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
             }
 
             if label_alpha > 0.02 {
-                let logo_c = pos2(head_rect.left() + 60.0, head_rect.center().y);
+                let logo_c = pos2(head_rect.left() + 58.0, head_rect.center().y);
                 paint_brand_mark(
-                    ui.painter(),
+                    body.painter(),
                     logo_c,
                     11.0,
                     with_alpha(props.accent, label_alpha),
                 );
-                ui.painter().text(
+                body.painter().text(
                     pos2(logo_c.x + 19.0, head_rect.center().y),
                     Align2::LEFT_CENTER,
                     "MotlySCL",
@@ -136,9 +147,9 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                 );
             }
 
-            ui.add_space(16.0);
+            body.add_space(14.0);
 
-            // ── Primary Navigation Items ─────────────────────────────────────
+            // ── Animated Sliding Active Indicator & Primary Navigation ───────
             let nav_items = [
                 (NavTab::Search, "Search", None),
                 (
@@ -158,16 +169,66 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                 ),
             ];
 
+            // Pre-paint the sliding active glass pill before text so text stays crisp on top.
+            let nav_start_y = body.cursor().top();
+            let row_h = 40.0;
+            let row_stride = row_h + body.spacing().item_spacing.y;
+            let active_top_idx = match *props.active_tab {
+                NavTab::Search => Some(0usize),
+                NavTab::Likes => Some(1),
+                NavTab::Playlists if props.selected_playlist_id.is_none() => Some(2),
+                NavTab::Queue => Some(3),
+                _ => None,
+            };
+            if !props.now_playing_open {
+                if let Some(idx) = active_top_idx {
+                    let target_y = nav_start_y + idx as f32 * row_stride;
+                    let pill_y = ctx.animate_value_with_time(
+                        Id::new("motly_sidebar_nav_slide_y"),
+                        target_y,
+                        0.22,
+                    );
+                    let pill_rect = Rect::from_min_size(
+                        pos2(body.min_rect().left(), pill_y),
+                        vec2(body.available_width(), row_h),
+                    );
+                    body.painter().rect_filled(
+                        pill_rect,
+                        CornerRadius::same(12),
+                        with_alpha(Color32::WHITE, 0.11 * panel_alpha),
+                    );
+                    body.painter().rect_stroke(
+                        pill_rect,
+                        CornerRadius::same(12),
+                        Stroke::new(1.0_f32, glass(0.16 * panel_alpha)),
+                        StrokeKind::Inside,
+                    );
+                    let bar = Rect::from_center_size(
+                        pos2(pill_rect.left() + 3.0, pill_rect.center().y),
+                        vec2(3.0, 18.0),
+                    );
+                    body.painter().rect_filled(
+                        bar,
+                        CornerRadius::same(2),
+                        with_alpha(props.accent, panel_alpha),
+                    );
+                }
+            }
+
             for (tab, label, badge) in nav_items {
-                let selected = !props.now_playing_open && *props.active_tab == tab;
+                let selected = !props.now_playing_open
+                    && *props.active_tab == tab
+                    && !(tab == NavTab::Playlists && props.selected_playlist_id.is_some());
                 if render_nav_row(
-                    ui,
+                    &mut body,
                     tab,
                     label,
                     badge,
                     selected,
+                    false,
                     is_rail,
                     label_alpha,
+                    panel_alpha,
                     props.accent,
                 ) {
                     *props.active_tab = tab;
@@ -175,17 +236,16 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                 }
             }
 
-            ui.add_space(12.0);
-            let (div, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter()
-                .rect_filled(div.shrink2(vec2(4.0, 0.0)), 0.0, glass(0.07));
-            ui.add_space(10.0);
+            body.add_space(10.0);
+            let (div, _) = body.allocate_exact_size(vec2(body.available_width(), 1.0), Sense::hover());
+            body.painter()
+                .rect_filled(div.shrink2(vec2(6.0, 0.0)), 0.0, glass(0.08 * panel_alpha));
+            body.add_space(8.0);
 
-            // Reserve space for the bottom Settings row with generous breathing room
-            let bottom_reserve = 62.0;
-            let list_h = (ui.available_height() - bottom_reserve).max(0.0);
+            let bottom_reserve = 56.0;
+            let list_h = (body.available_height() - bottom_reserve).max(0.0);
 
-            ui.allocate_ui(vec2(ui.available_width(), list_h), |ui| {
+            body.allocate_ui(vec2(body.available_width(), list_h), |ui| {
                 if label_alpha > 0.02 && !props.playlists.is_empty() {
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
@@ -223,23 +283,37 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                             if is_rail {
                                 resp = resp.on_hover_text(&pl.title);
                             }
-                            let h = anim_bool(ctx, resp.id.with("h"), resp.hovered(), 0.14);
+                            let h = ease_out_cubic(anim_bool(
+                                ctx,
+                                resp.id.with("h"),
+                                resp.hovered(),
+                                0.14,
+                            ));
                             if selected {
                                 ui.painter().rect_filled(
                                     rect,
-                                    CornerRadius::same(8),
-                                    with_alpha(props.accent, 0.16),
+                                    CornerRadius::same(11),
+                                    with_alpha(props.accent, 0.18 * panel_alpha),
+                                );
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    CornerRadius::same(11),
+                                    Stroke::new(1.0_f32, with_alpha(props.accent, 0.34 * panel_alpha)),
+                                    StrokeKind::Inside,
                                 );
                             } else if h > 0.01 {
-                                ui.painter()
-                                    .rect_filled(rect, CornerRadius::same(8), glass(0.06 * h));
+                                ui.painter().rect_filled(
+                                    rect,
+                                    CornerRadius::same(11),
+                                    glass(0.07 * h * panel_alpha),
+                                );
                             }
 
                             let thumb = Rect::from_center_size(
                                 pos2(rect.left() + 24.0, rect.center().y),
                                 Vec2::splat(32.0),
                             );
-                            paint_artwork(ui, props.artwork, pl.artwork_url.as_deref(), thumb, 6.0);
+                            paint_artwork(ui, props.artwork, pl.artwork_url.as_deref(), thumb, 8.0);
 
                             if label_alpha > 0.02 {
                                 let tx = thumb.right() + 10.0;
@@ -272,22 +346,24 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                     });
             });
 
-            // ── Bottom Pinned Settings Row (ytm-rs pattern, zero duplicate user pill!) ─
-            ui.add_space(4.0);
-            let (div2, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter()
-                .rect_filled(div2.shrink2(vec2(4.0, 0.0)), 0.0, glass(0.07));
-            ui.add_space(6.0);
+            // ── Bottom Pinned Settings Row ───────────────────────────────────
+            body.add_space(4.0);
+            let (div2, _) = body.allocate_exact_size(vec2(body.available_width(), 1.0), Sense::hover());
+            body.painter()
+                .rect_filled(div2.shrink2(vec2(6.0, 0.0)), 0.0, glass(0.08 * panel_alpha));
+            body.add_space(6.0);
 
             let settings_selected = !props.now_playing_open && *props.active_tab == NavTab::Settings;
             if render_nav_row(
-                ui,
+                &mut body,
                 NavTab::Settings,
                 "Settings",
                 None,
                 settings_selected,
+                true,
                 is_rail,
                 label_alpha,
+                panel_alpha,
                 props.accent,
             ) {
                 *props.active_tab = NavTab::Settings;
@@ -305,8 +381,10 @@ fn render_nav_row(
     label: &str,
     badge: Option<usize>,
     selected: bool,
+    draw_self_pill: bool,
     is_rail: bool,
     label_alpha: f32,
+    panel_alpha: f32,
     accent: Color32,
 ) -> bool {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
@@ -315,26 +393,39 @@ fn render_nav_row(
         resp = resp.on_hover_text(label);
     }
 
-    let h = anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.14);
-    let s = anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.18);
+    let h = ease_out_cubic(anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.14));
+    let s = ease_out_cubic(anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.18));
 
-    if h > 0.01 || s > 0.01 {
-        let fill = lerp_color(glass(0.08 * h), glass(0.11 + 0.04 * h), s);
-        ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-    }
-    if s > 0.02 {
+    if draw_self_pill && s > 0.01 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(12),
+            glass((0.08 * h + 0.11 * s) * panel_alpha),
+        );
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(12),
+            Stroke::new(1.0_f32, glass(0.16 * s * panel_alpha)),
+            StrokeKind::Inside,
+        );
         let bar = Rect::from_center_size(
-            pos2(rect.left() + 2.5, rect.center().y),
+            pos2(rect.left() + 3.0, rect.center().y),
             vec2(3.0, 18.0 * s),
         );
-        ui.painter().rect_filled(bar, CornerRadius::same(2), accent);
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(2), with_alpha(accent, s * panel_alpha));
+    } else if !selected && h > 0.01 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(12),
+            glass(0.065 * h * panel_alpha),
+        );
     }
 
     let icon_center = pos2(rect.left() + 24.0, rect.center().y);
-    let icon_col = lerp_color(
-        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, h),
-        accent,
-        s,
+    let icon_col = with_alpha(
+        lerp_color(lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, h), accent, s),
+        panel_alpha,
     );
 
     match tab {

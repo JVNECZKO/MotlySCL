@@ -1,12 +1,12 @@
 //! Offline demo state injector compiled ONLY with `--features demo-capture` so we can
-//! capture real OpenGL framebuffer screenshots of MotlySCL v1.2.0 and visually verify every pixel.
+//! capture real OpenGL framebuffer screenshots of MotlySCL v1.4.0 and inspect every pixel.
 
 use egui::{Color32, ColorImage};
 
-use crate::artwork::{ArtworkCache, BgArt, BG_ART_SIZE};
+use crate::artwork::{ArtworkCache, ArtworkPalette};
 use crate::models::{NavTab, Playlist, SettingsTab, StreamQuality, Track, User};
 
-fn synth_cover(size: usize, c1: [f32; 3], c2: [f32; 3], c3: [f32; 3], seed: f32) -> (ColorImage, BgArt) {
+fn synth_cover(size: usize, c1: [f32; 3], c2: [f32; 3], c3: [f32; 3], seed: f32) -> ColorImage {
     let mut pixels = Vec::with_capacity(size * size);
     for y in 0..size {
         for x in 0..size {
@@ -15,7 +15,6 @@ fn synth_cover(size: usize, c1: [f32; 3], c2: [f32; 3], c3: [f32; 3], seed: f32)
             let g1 = (1.0 - (((u - 0.25).powi(2) + (v - 0.25).powi(2)).sqrt() / 0.95).min(1.0)).powi(2);
             let g2 = (1.0 - (((u - 0.78).powi(2) + (v - 0.76).powi(2)).sqrt() / 0.92).min(1.0)).powi(2);
             let wave = (((u * 4.2 + v * 3.1 + seed).sin() * 0.5 + 0.5) * 0.28).clamp(0.0, 1.0);
-            // Subtle vinyl/geometric ring motif
             let dist = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
             let ring = (1.0 - ((dist - 0.28).abs() / 0.045).min(1.0)).powi(2) * 0.30;
             let r = (c1[0] * (1.0 - u * 0.45) + c2[0] * g1 + c3[0] * (g2 + wave) + 255.0 * ring).clamp(0.0, 255.0) as u8;
@@ -24,24 +23,7 @@ fn synth_cover(size: usize, c1: [f32; 3], c2: [f32; 3], c3: [f32; 3], seed: f32)
             pixels.push(Color32::from_rgb(r, g, b));
         }
     }
-    let img = ColorImage::new([size, size], pixels);
-
-    let n = BG_ART_SIZE;
-    let mut bg = vec![0u8; n * n * 4];
-    for y in 0..n {
-        for x in 0..n {
-            let u = x as f32 / (n - 1) as f32;
-            let v = y as f32 / (n - 1) as f32;
-            let g1 = (1.0 - (((u - 0.28).powi(2) + (v - 0.24).powi(2)).sqrt() / 0.90).min(1.0)).powi(2);
-            let g2 = (1.0 - (((u - 0.78).powi(2) + (v - 0.75).powi(2)).sqrt() / 0.95).min(1.0)).powi(2);
-            let i = (y * n + x) * 4;
-            bg[i] = (c1[0] * 0.45 + c2[0] * g1 + c3[0] * g2).clamp(0.0, 255.0) as u8;
-            bg[i + 1] = (c1[1] * 0.45 + c2[1] * g1 + c3[1] * g2).clamp(0.0, 255.0) as u8;
-            bg[i + 2] = (c1[2] * 0.45 + c2[2] * g1 + c3[2] * g2).clamp(0.0, 255.0) as u8;
-            bg[i + 3] = 255;
-        }
-    }
-    (img, BgArt { rgba: bg })
+    ColorImage::new([size, size], pixels)
 }
 
 pub struct DemoBundle {
@@ -63,7 +45,7 @@ pub fn build_demo(ctx: &egui::Context, artwork: &mut ArtworkCache) -> Option<Dem
     let view = std::env::var("MOTLY_DEMO_VIEW").ok()?;
 
     let palettes = [
-        ("https://demo.local/art-1-t500x500.jpg", [24.0, 14.0, 32.0], [255.0, 92.0, 24.0], [116.0, 56.0, 224.0], Color32::from_rgb(255, 96, 36)),
+        ("https://demo.local/art-1-t500x500.jpg", [28.0, 16.0, 42.0], [255.0, 92.0, 24.0], [116.0, 56.0, 224.0], Color32::from_rgb(255, 96, 36)),
         ("https://demo.local/art-2-t500x500.jpg", [14.0, 28.0, 46.0], [42.0, 194.0, 244.0], [92.0, 82.0, 232.0], Color32::from_rgb(56, 189, 248)),
         ("https://demo.local/art-3-t500x500.jpg", [38.0, 14.0, 24.0], [244.0, 63.0, 94.0], [251.0, 146.0, 60.0], Color32::from_rgb(244, 63, 94)),
         ("https://demo.local/art-4-t500x500.jpg", [12.0, 34.0, 28.0], [16.0, 185.0, 129.0], [56.0, 189.0, 248.0], Color32::from_rgb(52, 211, 153)),
@@ -73,13 +55,22 @@ pub fn build_demo(ctx: &egui::Context, artwork: &mut ArtworkCache) -> Option<Dem
     ];
 
     for (idx, (url, c1, c2, c3, accent)) in palettes.iter().enumerate() {
-        let (thumb, bg) = synth_cover(128, *c1, *c2, *c3, idx as f32 * 1.1);
+        let thumb = synth_cover(96, *c1, *c2, *c3, idx as f32 * 1.1);
         let hero = if idx == 0 {
-            Some(synth_cover(384, *c1, *c2, *c3, 0.0).0)
+            Some(synth_cover(320, *c1, *c2, *c3, 0.0))
         } else {
             None
         };
-        artwork.insert_demo_cover(ctx, url, thumb, hero, bg, *accent);
+        let palette = ArtworkPalette {
+            dominant: Color32::from_rgb(c2[0] as u8, c2[1] as u8, c2[2] as u8),
+            secondary: Color32::from_rgb(c3[0] as u8, c3[1] as u8, c3[2] as u8),
+            tertiary: Color32::from_rgb(
+                (c1[0] * 1.8 + 40.0).min(255.0) as u8,
+                (c2[1] * 0.7 + 40.0).min(255.0) as u8,
+                (c3[2] * 0.9 + 30.0).min(255.0) as u8,
+            ),
+        };
+        artwork.insert_demo_cover(ctx, url, thumb, hero, palette, *accent);
     }
 
     let make = |id: u64, title: &str, artist: &str, dur_s: u64, art_idx: usize, go: bool, liked: bool| Track {

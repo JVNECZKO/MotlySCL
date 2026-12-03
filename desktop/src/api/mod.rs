@@ -65,6 +65,10 @@ impl SoundCloudClient {
         })
     }
 
+    pub fn http_client(&self) -> Client {
+        self.http.clone()
+    }
+
     pub async fn set_oauth_token(&self, token: Option<String>) {
         let clean = token.as_deref().and_then(normalize_oauth_token);
         *self.oauth_token.write().await = clean;

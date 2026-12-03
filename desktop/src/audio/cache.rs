@@ -17,6 +17,7 @@ const READ_STALL_LIMIT: Duration = Duration::from_secs(25);
 const STATE_RUNNING: u8 = 0;
 const STATE_DONE: u8 = 1;
 const STATE_FAILED: u8 = 2;
+const STATE_ABORTED: u8 = 3;
 
 /// True while a streaming reader is waiting on the network, so stall detection pauses.
 pub static STREAM_WAITING: AtomicBool = AtomicBool::new(false);
@@ -82,6 +83,8 @@ pub struct LiveDownload {
     written: AtomicU64,
     total: AtomicU64,
     state: AtomicU8,
+    start_offset_ms: AtomicU64,
+    complete_from_zero: AtomicBool,
     lock: Mutex<()>,
     cv: Condvar,
 }
@@ -95,8 +98,33 @@ impl LiveDownload {
         self.total.load(Ordering::Acquire)
     }
 
+    pub fn start_offset_secs(&self) -> f64 {
+        self.start_offset_ms.load(Ordering::Acquire) as f64 / 1000.0
+    }
+
+    pub fn set_stream_origin(&self, start_secs: f64, complete_from_zero: bool) {
+        let ms = if start_secs.is_finite() && start_secs > 0.0 {
+            (start_secs * 1000.0).round() as u64
+        } else {
+            0
+        };
+        self.start_offset_ms.store(ms, Ordering::Release);
+        self.complete_from_zero
+            .store(complete_from_zero, Ordering::Release);
+    }
+
     pub fn is_running(&self) -> bool {
         self.state.load(Ordering::Acquire) == STATE_RUNNING
+    }
+
+    pub fn is_aborted(&self) -> bool {
+        self.state.load(Ordering::Acquire) == STATE_ABORTED
+    }
+
+    /// Aborts the download immediately so any waiting `GrowingReader` wakes up in 0 ms.
+    pub fn abort(&self) {
+        self.state.store(STATE_ABORTED, Ordering::Release);
+        self.wake();
     }
 
     pub fn set_total(&self, total: u64) {
@@ -114,6 +142,11 @@ impl LiveDownload {
     }
 
     fn finish(&self, ok: bool) {
+        let cur = self.state.load(Ordering::Acquire);
+        if cur == STATE_ABORTED {
+            self.wake();
+            return;
+        }
         self.state.store(
             if ok { STATE_DONE } else { STATE_FAILED },
             Ordering::Release,
@@ -171,6 +204,8 @@ pub fn register_live(track_id: u64, part_path: PathBuf) -> LiveGuard {
         written: AtomicU64::new(0),
         total: AtomicU64::new(0),
         state: AtomicU8::new(STATE_RUNNING),
+        start_offset_ms: AtomicU64::new(0),
+        complete_from_zero: AtomicBool::new(true),
         lock: Mutex::new(()),
         cv: Condvar::new(),
     });
@@ -202,10 +237,17 @@ impl GrowingReader {
         let started = Instant::now();
         loop {
             let have = self.live.written();
+            let state = self.live.state.load(Ordering::Acquire);
+            if state == STATE_ABORTED {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "stream aborted",
+                ));
+            }
             if have >= want {
                 return Ok(have);
             }
-            match self.live.state.load(Ordering::Acquire) {
+            match state {
                 STATE_DONE => return Ok(have),
                 STATE_FAILED => {
                     return Err(io::Error::other("stream download failed"));
@@ -247,17 +289,26 @@ impl Read for GrowingReader {
 
 impl Seek for GrowingReader {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        if self.live.is_aborted() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "stream aborted"));
+        }
         let target = match to {
             SeekFrom::Start(p) => p as i64,
             SeekFrom::Current(delta) => self.pos as i64 + delta,
             SeekFrom::End(delta) => {
-                let mut end = self.live.total();
-                if end == 0 {
-                    end = self.wait_for(u64::MAX).inspect(|_| {
-                        STREAM_WAITING.store(false, Ordering::Relaxed);
-                    })?;
-                }
-                end as i64 + delta
+                // Never block up to 25s waiting for u64::MAX on an unknown-length HLS stream.
+                let total = self.live.total();
+                let known = if total > 0 {
+                    total
+                } else if !self.live.is_running() {
+                    self.live.written()
+                } else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "live stream length unknown",
+                    ));
+                };
+                known as i64 + delta
             }
         };
         if target < 0 {
@@ -266,7 +317,14 @@ impl Seek for GrowingReader {
                 "seek before start of stream",
             ));
         }
-        self.pos = target as u64;
+        let target_u64 = target as u64;
+        if self.live.is_running() && target_u64 > self.live.written().saturating_add(64 * 1024) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "seek target beyond buffered prefix",
+            ));
+        }
+        self.pos = target_u64;
         Ok(self.pos)
     }
 }
@@ -306,6 +364,10 @@ impl DiskStreamSink {
                     .map_err(|e| format!("Flush before finalize failed: {e}"))?;
             }
         }
+        if self.live.is_aborted() {
+            let _ = fs::remove_file(&self.part_path);
+            return Err("Stream aborted before finalize".to_string());
+        }
         let size = self.written_bytes.load(Ordering::Acquire);
         let sniff = self.sniff.lock().unwrap_or_else(|e| e.into_inner());
         if !is_valid_audio(&sniff, size) {
@@ -334,6 +396,10 @@ impl StreamSink for DiskStreamSink {
         self.live.set_total(total_bytes);
     }
 
+    fn on_stream_origin(&self, start_secs: f64, complete_from_zero: bool) {
+        self.live.set_stream_origin(start_secs, complete_from_zero);
+    }
+
     fn on_reset(&self) {
         let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(file) = File::create(&self.part_path) {
@@ -345,6 +411,9 @@ impl StreamSink for DiskStreamSink {
     }
 
     fn on_chunk(&self, bytes: &[u8]) -> Result<(), String> {
+        if self.live.is_aborted() {
+            return Err("Stream aborted".to_string());
+        }
         if bytes.is_empty() {
             return Ok(());
         }
@@ -393,6 +462,11 @@ impl AudioCache {
 
     pub fn part_path(&self, track_id: u64, generation: u64) -> PathBuf {
         self.dir.join(format!("track_{track_id}.{generation}.part"))
+    }
+
+    pub fn seek_part_path(&self, track_id: u64, generation: u64) -> PathBuf {
+        self.dir
+            .join(format!("track_{track_id}.seek.{generation}.part"))
     }
 
     pub fn quality_path(&self, track_id: u64) -> PathBuf {
@@ -635,6 +709,53 @@ mod tests {
             "evicted track quality sidecar must be removed"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn growing_reader_seek_beyond_buffered_fails_fast_without_blocking() {
+        let dir = temp_dir("fastfail");
+        let part = dir.join("live.part");
+        let guard = register_live(99, part.clone());
+        let sink = DiskStreamSink::create(part, guard.live.clone()).unwrap();
+        sink.on_chunk(b"ftypiso5").unwrap();
+
+        let mut reader = GrowingReader::open(guard.live.clone()).unwrap();
+        let t0 = Instant::now();
+        // Both SeekFrom::End with unknown total and seeking far ahead must fail immediately (<50ms).
+        let end_err = reader.seek(SeekFrom::End(-8)).unwrap_err();
+        assert_eq!(end_err.kind(), io::ErrorKind::Unsupported);
+        let far_err = reader.seek(SeekFrom::Start(5 * 1024 * 1024)).unwrap_err();
+        assert_eq!(far_err.kind(), io::ErrorKind::WouldBlock);
+        assert!(t0.elapsed() < Duration::from_millis(100));
+
+        drop(guard);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_download_abort_wakes_reader_immediately() {
+        let dir = temp_dir("abort");
+        let part = dir.join("abort.part");
+        let guard = register_live(100, part.clone());
+        let _sink = DiskStreamSink::create(part, guard.live.clone()).unwrap();
+
+        let live_bg = guard.live.clone();
+        let handle = std::thread::spawn(move || {
+            let mut reader = GrowingReader::open(live_bg).unwrap();
+            let mut buf = [0u8; 16];
+            reader.read(&mut buf)
+        });
+
+        std::thread::sleep(Duration::from_millis(25));
+        let t0 = Instant::now();
+        guard.live.abort();
+        let res = handle.join().unwrap();
+        assert!(res.is_err());
+        assert_eq!(res.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(t0.elapsed() < Duration::from_millis(150));
+
+        drop(guard);
         let _ = fs::remove_dir_all(&dir);
     }
 }

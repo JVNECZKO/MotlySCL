@@ -18,12 +18,12 @@
 
 ## Tổng quan
 
-MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập cho Windows được viết hoàn toàn bằng Native Rust (`eframe`/`egui` OpenGL + `rodio`/`symphonia` + `rustls`). Ứng dụng loại bỏ hoàn toàn Electron, Chromium và WebView2 — giữ mức tiêu thụ RAM thấp, CPU tối ưu cả khi đang hiển thị lẫn khi thu nhỏ xuống khay hệ thống, và phát trực tiếp luồng nhạc chất lượng cao từ SoundCloud.
+MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập cho Windows được viết hoàn toàn bằng Native Rust (`winit` + `glutin` + `egui_glow`/`egui` OpenGL, `rodio`/`symphonia` và `rustls`). Ứng dụng loại bỏ hoàn toàn Electron, Chromium, WebView2 cũng như vòng lặp poll của `eframe` — giữ mức tiêu thụ RAM thấp, triệt tiêu quay vòng CPU khi ẩn xuống khay hệ thống và phát trực tiếp luồng nhạc chất lượng cao từ SoundCloud.
 
-- **100% Mã nguồn mở, kết nối trực tiếp:** Gọi thẳng tới `api-v2.soundcloud.com` qua TLS (`rustls`), không qua máy chủ trung gian, không theo dõi người dùng.
-- **Hỗ trợ SoundCloud Go+ HQ (256kbps AAC):** Tự động thương lượng chất lượng cao nhất (HLS fMP4 AAC 256kbps/160kbps, MP3 và bộ giải mã Ogg Opus thuần Rust), streaming trực tiếp qua bộ đệm đĩa để không nạp cả bài hát vào RAM.
-- **Giao diện không viền lấy cảm hứng từ `ytm-rs`:** Thiết kế liền mạch toàn khung với shader nền mờ Kawarp chạy trên GPU, bộ biểu tượng vector Lucide sắc nét, thanh tua toàn chiều rộng sát mép trên Player Bar, màn hình Now Playing nhập vai và chuẩn hoá Unicode NFC giúp hiển thị dấu tiếng Việt sắc nét.
-- **Tối ưu CPU khi ẩn xuống khay hệ thống:** Bộ điều khiển nền độc lập tự động chuyển bài, nhận phím Media hệ thống và nút điều khiển từ System Tray trong khi cửa sổ chính ngủ hoàn toàn trong hàng đợi sự kiện Windows, không quay vòng vẽ khung hình nền.
+- **100% Mã nguồn mở, kết nối trực tiếp:** Gọi thẳng tới `api-v2.soundcloud.com` qua TLS (`rustls`) dùng chung một HTTP client pool, không qua máy chủ trung gian, không theo dõi người dùng.
+- **Hỗ trợ SoundCloud Go+ HQ & Tua không khựng bài chưa cache:** Tự động thương lượng chất lượng cao nhất (HLS fMP4 AAC 256kbps/160kbps, MP3 và Ogg Opus thuần Rust), streaming trực tiếp qua bộ đệm đĩa (`64 KB`) và tua bất đồng bộ tức thì (nhảy thẳng segment `#EXTINF` HLS, HTTP `206` Range hoặc đồng bộ header Ogg Opus) nên không bị treo UI (`Not Responding`).
+- **Giao diện Liquid Glass & Nền động theo ảnh bìa:** Các khối nổi bo góc mềm (`20px`/`22px`) với viền ánh sáng phản chiếu trên nền chuyển động 3 sắc độ trích xuất bằng k-means từ ảnh bìa bài hát (lấy cảm hứng từ `ytm-rs` và `LazerProOk1/soundcloud_mod`), kèm hiệu ứng trượt tab, màn hình Now Playing trượt mượt, biểu tượng vector Lucide và chuẩn hoá Unicode NFC hiển thị tiếng Việt sắc nét.
+- **Zero-Spin System Tray & Thu hồi RAM khi ẩn:** Chạy thuần `ControlFlow::Wait`/`WaitUntil` với bộ điều khiển phát nhạc nền lo chuyển bài, phím Media (SMTC) và nút điều khiển System Tray; khi ẩn cửa sổ sẽ giải phóng texture GPU tạm và gọi cắt working set Windows (`K32EmptyWorkingSet`) để CPU và RAM ở mức tối thiểu.
 
 ---
 
@@ -31,7 +31,7 @@ MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập cho Windows đư�
 
 ### Màn hình Now Playing
 
-Hiển thị toàn sân khấu trên lớp nền mờ Kawarp lấy màu trực tiếp từ ảnh bìa bài hát, kết hợp danh sách phát tiếp theo (Up Next) ngay bên cạnh.
+Sân khấu Now Playing Liquid Glass trượt mượt trên lớp nền chuyển động 3 màu lấy từ ảnh bìa bài hát, kết hợp danh sách phát tiếp theo (Up Next) ngay bên cạnh.
 
 <p align="center">
   <img src="docs/preview-nowplaying.png" alt="Màn hình Now Playing MotlySCL" width="100%" />
@@ -51,11 +51,11 @@ Bộ lọc RBJ biquad 10 dải thuần Rust áp dụng trực tiếp theo thời
 
 | Nhóm tính năng | Chi tiết |
 | :--- | :--- |
-| **Bộ phát âm thanh** | Streaming qua bộ đệm đĩa (`64 KB` buffer), hỗ trợ SoundCloud Go+ 256kbps AAC / 160kbps AAC / MP3 / Ogg Opus thuần Rust, cô lập lỗi giải mã chống văng ứng dụng, tự kết nối lại khi đổi thiết bị |
+| **Bộ phát âm thanh** | Streaming qua bộ đệm đĩa (`64 KB` buffer), SoundCloud Go+ 256kbps AAC / 160kbps AAC / MP3 / Ogg Opus thuần Rust, tua bất đồng bộ tức thì cho bài chưa cache (nhảy segment HLS `#EXTINF` / HTTP Range / Ogg Opus), LRU cache ảnh bìa giới hạn 28 mục, cô lập lỗi giải mã, tự khôi phục thiết bị |
 | **DSP & Điều khiển** | Equalizer 10 dải (`31 Hz`–`16 kHz`) kèm Auto-Headroom và 8 preset, chọn thiết bị đầu ra `cpal` trực tiếp, tốc độ phát (`0.50x`–`2.00x`), Phát ngẫu nhiên (Shuffle), Lặp lại (Off / All / One) |
 | **Thư viện & Tìm kiếm** | Tìm kiếm bài hát SoundCloud có phân trang, danh sách Liked Tracks hỗ trợ lọc nhanh và đồng bộ Thích/Bỏ thích, duyệt Playlists dạng lưới & chi tiết đầy đủ bài hát, quản lý hàng đợi Queue |
-| **Giao diện** | Shader nền mờ Kawarp GPU, Static Cover Blur, Ambient Glow, Solid Dark, thanh chỉnh độ sáng nền, màu nhấn tự động theo ảnh bìa hoặc cố định, mật độ hàng Compact/Cozy, thanh tiêu đề không viền |
-| **Tích hợp Windows** | Ẩn xuống System Tray khi bấm đóng, hỗ trợ phím Media phần cứng & Windows SMTC, biểu tượng nhúng trực tiếp vào `.exe`, chế độ Portable qua `config.json`, tự ghi nhật ký lỗi `crash.log` |
+| **Giao diện** | Các khối nổi Liquid Glass (`20px`/`22px`, viền phản chiếu, chuyển động mượt), nền chuyển động 3 màu theo ảnh bìa (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, thanh chỉnh độ sáng, màu nhấn tự động hoặc cố định, mật độ Compact/Cozy, thanh tiêu đề không viền |
+| **Tích hợp Windows** | System Tray không quay vòng (`ControlFlow::Wait`, giải phóng texture GPU & cắt working set khi ẩn), ẩn khi bấm đóng, hỗ trợ phím Media phần cứng & Windows SMTC, biểu tượng nhúng trực tiếp vào `.exe`, chế độ Portable qua `config.json`, nhật ký lỗi `crash.log` |
 
 ---
 

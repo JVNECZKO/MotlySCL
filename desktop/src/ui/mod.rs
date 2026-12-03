@@ -1,3 +1,4 @@
+pub mod backdrop;
 #[cfg(feature = "demo-capture")]
 pub mod demo;
 pub mod icons;
@@ -5,7 +6,6 @@ pub mod main_view;
 pub mod now_playing;
 pub mod player_bar;
 pub mod settings_view;
-pub mod shader;
 pub mod sidebar;
 pub mod theme;
 pub mod titlebar;
@@ -17,11 +17,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, Sender};
-use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::Window;
 
 use crate::api::SoundCloudClient;
-use crate::artwork::{ArtworkCache, BgArt};
+use crate::artwork::{ArtworkCache, ArtworkPalette};
 use crate::audio::{
     list_output_devices, AudioEngine, EqParams, HeadlessController, MediaAction, MediaController,
     PlayTrackRequest,
@@ -31,31 +31,20 @@ use crate::models::{
     AppEvent, NavTab, Playlist, RepeatMode, SettingsTab, StreamQuality, Toast, ToastKind, Track,
     User,
 };
-use crate::platform::{TrayAction, TrayController};
+use crate::platform::{NativeApp, TrayAction, TrayController};
+use crate::ui::backdrop::DynamicBackdrop;
 use crate::ui::main_view::{render_main_view, MainViewProps};
 use crate::ui::player_bar::{render_player_bar, PlayerBarProps};
-use crate::ui::shader::{BackdropParams, CoverBackdrop};
 use crate::ui::sidebar::{render_sidebar, SidebarProps};
 use crate::ui::theme::{
-    apply_theme, ease_in_out, lerp_color, resolve_accent, semibold, shade, with_alpha, BG_BASE,
-    ERROR_RED, GLASS_MODAL, GREEN_GO, TEXT_PRIMARY,
+    anim_bool, apply_theme, ease_out_cubic, lerp_color, resolve_accent, semibold, with_alpha,
+    BG_BASE, ERROR_RED, GLASS_MODAL, GREEN_GO, TEXT_PRIMARY,
 };
 use crate::ui::titlebar::{handle_resize_edges, render_window_controls};
-use crate::ui::widgets::{ambient_backdrop, soft_shadow, vgradient};
+use crate::ui::widgets::{ambient_backdrop, soft_shadow};
 
 const SEARCH_PAGE_SIZE: usize = 25;
 const TOAST_LIFETIME_SECS: f64 = 4.0;
-const BG_CROSSFADE_SECS: f64 = 0.85;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HideStage {
-    Visible,
-    /// Drains any already-queued eframe `windows_next_repaint_times` on the next frame
-    /// BEFORE calling `ShowWindow(SW_HIDE)`, so `winit` parks cleanly in `ControlFlow::Wait`
-    /// at 0.0% CPU instead of trapping in `ControlFlow::Poll`.
-    Draining,
-    Hidden,
-}
 
 pub struct MotlyApp {
     rt: tokio::runtime::Handle,
@@ -70,9 +59,9 @@ pub struct MotlyApp {
     artwork: ArtworkCache,
     media: MediaController,
     tray: Option<TrayController>,
-    backdrop: Option<CoverBackdrop>,
+    backdrop: DynamicBackdrop,
     window_hidden: Arc<AtomicBool>,
-    hide_stage: HideStage,
+    hide_requested: bool,
     frameless: bool,
 
     event_tx: Sender<AppEvent>,
@@ -123,8 +112,7 @@ pub struct MotlyApp {
 
     // Backdrop & accent animation state
     accent_color: egui::Color32,
-    bg_art_url: Option<String>,
-    bg_art_changed: f64,
+    dominant_tint: egui::Color32,
     bg_time: f64,
     last_frame_time: f64,
 
@@ -133,22 +121,25 @@ pub struct MotlyApp {
 }
 
 impl MotlyApp {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        cc: &eframe::CreationContext<'_>,
+        egui_ctx: &egui::Context,
+        window: &Window,
+        window_hidden: Arc<AtomicBool>,
+        wake_tray: Arc<dyn Fn() + Send + Sync>,
         rt: tokio::runtime::Handle,
         cfg_path: PathBuf,
         cache_dir: PathBuf,
         crash_log_path: PathBuf,
         config: AppConfig,
     ) -> Self {
-        apply_theme(&cc.egui_ctx);
+        apply_theme(egui_ctx);
 
         let (event_tx, event_rx) = crossbeam_channel::unbounded();
         let (media_tx, media_rx) = crossbeam_channel::unbounded();
         let (tray_tx, tray_rx) = crossbeam_channel::unbounded();
 
-        let window_hidden = Arc::new(AtomicBool::new(false));
-        let ctx_repaint = cc.egui_ctx.clone();
+        let ctx_repaint = egui_ctx.clone();
         let hidden_for_wake = window_hidden.clone();
         let wake_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             if !hidden_for_wake.load(Ordering::Acquire) {
@@ -156,7 +147,7 @@ impl MotlyApp {
             }
         });
 
-        let hwnd_ptr: Option<*mut std::ffi::c_void> = cc
+        let hwnd_ptr: Option<*mut std::ffi::c_void> = window
             .window_handle()
             .ok()
             .and_then(|h| match h.as_raw() {
@@ -180,15 +171,10 @@ impl MotlyApp {
             window_hidden.clone(),
             wake_ui.clone(),
         );
-        let artwork = ArtworkCache::new(rt.clone(), window_hidden.clone());
+        // Share SoundCloudClient's single reqwest::Client (avoids duplicate TLS cert stores in RAM).
+        let artwork = ArtworkCache::new(rt.clone(), client.http_client(), window_hidden.clone());
         let media = MediaController::start(hwnd_ptr, media_tx, window_hidden.clone(), wake_ui.clone());
-
-        // Tray uses raw request_repaint on Show/Quit AFTER unhiding the HWND.
-        let ctx_tray_wake = cc.egui_ctx.clone();
-        let tray_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            ctx_tray_wake.request_repaint();
-        });
-        let tray = TrayController::init(hwnd_isize, tray_tx, window_hidden.clone(), tray_wake);
+        let tray = TrayController::init(hwnd_isize, tray_tx, window_hidden.clone(), wake_tray);
 
         let headless = HeadlessController::spawn(
             rt.clone(),
@@ -197,7 +183,7 @@ impl MotlyApp {
             media.clone(),
             event_tx.clone(),
             window_hidden.clone(),
-            wake_ui.clone(),
+            wake_ui,
         );
         audio.attach_headless_tx(headless.tx.clone());
         media.attach_headless_tx(headless.tx.clone());
@@ -205,7 +191,6 @@ impl MotlyApp {
             t.attach_headless_tx(headless.tx.clone());
         }
 
-        let backdrop = cc.gl.as_ref().and_then(|gl| CoverBackdrop::new(gl));
         let output_devices = list_output_devices();
         let (cache_bytes, cache_tracks) = audio.cache_stats();
         let has_saved_token = config.oauth_token.is_some();
@@ -214,7 +199,7 @@ impl MotlyApp {
 
         let mut app = Self {
             rt,
-            egui_ctx: cc.egui_ctx.clone(),
+            egui_ctx: egui_ctx.clone(),
             cfg_path,
             cache_dir,
             crash_log_path,
@@ -225,9 +210,9 @@ impl MotlyApp {
             artwork,
             media,
             tray,
-            backdrop,
+            backdrop: DynamicBackdrop::new(),
             window_hidden,
-            hide_stage: HideStage::Visible,
+            hide_requested: false,
             frameless,
             event_tx,
             event_rx,
@@ -273,8 +258,7 @@ impl MotlyApp {
             muted_restore: None,
             last_media_playing: None,
             accent_color: initial_accent,
-            bg_art_url: None,
-            bg_art_changed: -10.0,
+            dominant_tint: initial_accent,
             bg_time: 0.0,
             last_frame_time: 0.0,
             toast: None,
@@ -286,7 +270,7 @@ impl MotlyApp {
         }
 
         #[cfg(feature = "demo-capture")]
-        if let Some(d) = demo::build_demo(&cc.egui_ctx, &mut app.artwork) {
+        if let Some(d) = demo::build_demo(egui_ctx, &mut app.artwork) {
             app.frameless = true;
             app.user = Some(d.user);
             app.likes_tracks = d.tracks.clone();
@@ -303,17 +287,10 @@ impl MotlyApp {
             app.cache_bytes = d.cache_bytes;
             app.cache_tracks = d.cache_tracks;
             app.drag_seek_secs = Some(108.0);
-            app.bg_art_changed = -10.0;
             app.accent_color = egui::Color32::from_rgb(255, 96, 36);
-            if let Some(bg) = app
-                .artwork
-                .bg_art_for(app.queue[0].artwork_url.as_deref())
-                .cloned()
-            {
-                if let Some(ref shader) = app.backdrop {
-                    shader.set_art(bg);
-                }
-                app.bg_art_url = app.queue[0].artwork_url.clone();
+            if let Some(pal) = app.artwork.palette_for(app.queue[0].artwork_url.as_deref()) {
+                app.backdrop.snap_to(pal);
+                app.dominant_tint = pal.dominant;
             }
         }
 
@@ -358,15 +335,18 @@ impl MotlyApp {
         self.queue_index.and_then(|idx| self.queue.get(idx))
     }
 
-    fn begin_hide_to_tray(&mut self, ctx: &egui::Context) {
-        if self.tray.is_none() || self.hide_stage != HideStage::Visible {
-            return;
-        }
-        self.sync_headless();
-        self.hide_stage = HideStage::Draining;
-        // Overwrite any future `request_repaint_after` with immediate drain so frame N+1
-        // empties `eframe`'s `windows_next_repaint_times` before `SW_HIDE`.
-        ctx.request_repaint();
+    fn seek_to(&mut self, secs: f64, is_playing: bool) {
+        let wake = self.wake_ui_closure();
+        self.audio.seek_async(
+            &self.rt,
+            self.client.clone(),
+            self.config.prefer_hq,
+            self.config.audio_cache_limit_mb,
+            secs,
+            self.event_tx.clone(),
+            wake,
+        );
+        self.media.set_playback(is_playing, secs.max(0.0));
     }
 
     fn trigger_verify_auth(&mut self) {
@@ -635,7 +615,7 @@ impl MotlyApp {
         }
         let snap = self.audio.snapshot();
         if snap.position_secs > 3.0 {
-            let _ = self.audio.seek(0.0);
+            self.seek_to(0.0, snap.is_playing);
             return;
         }
         let prev_idx = match self.queue_index {
@@ -807,6 +787,15 @@ impl MotlyApp {
                     self.apply_like_state(track_id, revert_to);
                     self.show_toast(ctx, ToastKind::Error, error);
                 }
+                AppEvent::TrackBuffering {
+                    generation,
+                    buffering,
+                } => {
+                    if generation >= self.active_load_gen {
+                        self.active_load_gen = generation;
+                        self.is_buffering = buffering;
+                    }
+                }
                 AppEvent::TrackLoadReady {
                     generation,
                     quality,
@@ -839,20 +828,24 @@ impl MotlyApp {
                 MediaAction::Next => self.play_next(false),
                 MediaAction::Previous => self.play_prev(),
                 MediaAction::SeekTo(secs) => {
-                    let _ = self.audio.seek(secs);
+                    let playing = self.audio.snapshot().is_playing;
+                    self.seek_to(secs, playing);
                 }
                 MediaAction::SeekRelative(delta) => {
-                    let cur = self.audio.snapshot().position_secs;
-                    let _ = self.audio.seek((cur + delta).max(0.0));
+                    let snap = self.audio.snapshot();
+                    self.seek_to((snap.position_secs + delta).max(0.0), snap.is_playing);
                 }
             }
         }
 
         while let Ok(action) = self.tray_rx.try_recv() {
             match action {
-                TrayAction::HideRequested => self.begin_hide_to_tray(ctx),
+                TrayAction::HideRequested => {
+                    if self.tray.is_some() {
+                        self.hide_requested = true;
+                    }
+                }
                 TrayAction::ShowRequested => {
-                    self.hide_stage = HideStage::Visible;
                     if let Some(ref tray) = self.tray {
                         tray.mark_shown();
                     }
@@ -863,7 +856,6 @@ impl MotlyApp {
                 TrayAction::Quit => {
                     self.explicit_quit = true;
                     self.audio.stop();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         }
@@ -875,79 +867,50 @@ impl MotlyApp {
         now: f64,
         is_playing: bool,
         current_art_url: Option<&str>,
+        now_playing_t: f32,
     ) -> bool {
         let dt = (now - self.last_frame_time).clamp(0.0, 0.1);
         self.last_frame_time = now;
-
-        // Upload new 64×64 blurred cover into GPU shader when track artwork becomes ready
-        let desired_url = current_art_url.map(str::to_string);
-        if desired_url != self.bg_art_url {
-            if let Some(bg_art) = self.artwork.bg_art_for(current_art_url).cloned() {
-                if let Some(ref shader) = self.backdrop {
-                    shader.set_art(bg_art);
-                }
-                self.bg_art_url = desired_url;
-                self.bg_art_changed = now;
-            } else if current_art_url.is_none() && self.bg_art_url.is_some() {
-                if let Some(ref shader) = self.backdrop {
-                    shader.set_art(BgArt::idle());
-                }
-                self.bg_art_url = None;
-                self.bg_art_changed = now;
-            }
-        }
 
         let animated = self.config.backdrop_style == BackdropStyle::Kawarp && is_playing;
         if animated {
             self.bg_time += dt;
         }
 
+        let palette = self
+            .artwork
+            .palette_for(current_art_url)
+            .unwrap_or_else(ArtworkPalette::idle);
+
         let screen = ctx.content_rect();
         let bg_painter = ctx.layer_painter(egui::LayerId::background());
         let brightness = self.config.bg_brightness;
-        let blend = ease_in_out(((now - self.bg_art_changed) / BG_CROSSFADE_SECS) as f32);
-        let crossfading = blend < 1.0;
 
         match self.config.backdrop_style {
             BackdropStyle::Kawarp | BackdropStyle::StaticCover => {
-                if let Some(ref shader) = self.backdrop {
-                    let is_static = self.config.backdrop_style == BackdropStyle::StaticCover;
-                    let dim = if self.now_playing_open {
-                        (0.46 * brightness).clamp(0.14, 0.72)
-                    } else {
-                        (0.28 * brightness).clamp(0.10, 0.52)
-                    };
-                    shader.paint(
-                        &bg_painter,
-                        screen,
-                        BackdropParams {
-                            time: self.bg_time as f32,
-                            blend,
-                            intensity: if is_static { 0.0 } else { 0.19 },
-                            scale: 1.24,
-                            saturation: if self.now_playing_open { 1.38 } else { 1.22 },
-                            dim,
-                            contrast: 1.05,
-                            dither: 0.012,
-                        },
-                    );
-                    // Readability vignette scrim (identical to ytm-rs shell.rs)
-                    let top_s = if self.now_playing_open { 0.12 } else { 0.16 };
-                    let bot_s = if self.now_playing_open { 0.36 } else { 0.52 };
-                    vgradient(&bg_painter, screen, shade(top_s), shade(bot_s));
-                } else {
-                    ambient_backdrop(&bg_painter, screen, self.accent_color, brightness);
-                }
+                let is_anim = self.config.backdrop_style == BackdropStyle::Kawarp && is_playing;
+                self.backdrop.paint(
+                    ctx,
+                    &bg_painter,
+                    screen,
+                    palette,
+                    self.bg_time,
+                    dt,
+                    now,
+                    is_anim,
+                    brightness,
+                    now_playing_t,
+                )
             }
             BackdropStyle::AmbientGlow => {
                 ambient_backdrop(&bg_painter, screen, self.accent_color, brightness);
+                false
             }
             BackdropStyle::SolidDark => {
                 bg_painter.rect_filled(screen, 0.0, BG_BASE);
+                false
             }
         }
-
-        crossfading
     }
 
     fn render_toast(&mut self, ctx: &egui::Context, now: f64) -> bool {
@@ -985,21 +948,21 @@ impl MotlyApp {
         let rect = egui::Rect::from_min_size(
             egui::pos2(
                 screen.right() - box_size.x - 18.0,
-                screen.bottom() - 98.0 - box_size.y,
+                screen.bottom() - 104.0 - box_size.y,
             ),
             box_size,
         );
 
-        soft_shadow(&over, rect, 10.0, 16.0, 0.45 * alpha);
+        soft_shadow(&over, rect, 12.0, 18.0, 0.45 * alpha);
         over.rect_filled(
             rect,
-            egui::CornerRadius::same(10),
-            with_alpha(GLASS_MODAL, 0.96 * alpha),
+            egui::CornerRadius::same(12),
+            with_alpha(GLASS_MODAL, 0.94 * alpha),
         );
         over.rect_stroke(
             rect,
-            egui::CornerRadius::same(10),
-            egui::Stroke::new(1.0_f32, with_alpha(dot_col, 0.42 * alpha)),
+            egui::CornerRadius::same(12),
+            egui::Stroke::new(1.0_f32, with_alpha(dot_col, 0.44 * alpha)),
             egui::StrokeKind::Inside,
         );
         over.circle_filled(
@@ -1017,60 +980,49 @@ impl MotlyApp {
     }
 }
 
-impl eframe::App for MotlyApp {
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
-        if let (Some(bg), Some(gl)) = (&self.backdrop, gl) {
-            bg.destroy(gl);
+impl NativeApp for MotlyApp {
+    fn take_hide_request(&mut self) -> bool {
+        std::mem::take(&mut self.hide_requested)
+    }
+
+    fn should_close_to_tray(&self) -> bool {
+        self.config.close_to_tray && self.tray.is_some()
+    }
+
+    fn explicit_quit_requested(&self) -> bool {
+        self.explicit_quit || self.tray.as_ref().is_some_and(|t| t.quit_requested())
+    }
+
+    fn on_hide_to_tray(&mut self, ctx: &egui::Context, _window: &Window) {
+        self.sync_headless();
+        self.artwork.release_gpu_textures();
+        self.backdrop.release_texture();
+        icons::clear_icon_cache(ctx);
+        if let Some(ref tray) = self.tray {
+            tray.hide_now();
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // ── 1. Quit & Zero-CPU Drained Hide-to-Tray State Machine ────────────
-        let tray_quit = self.tray.as_ref().is_some_and(|t| t.quit_requested());
-        if tray_quit && !self.explicit_quit {
-            self.explicit_quit = true;
-            self.window_hidden.store(false, Ordering::Release);
-            self.hide_stage = HideStage::Visible;
-            self.audio.stop();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
+    fn on_restore_from_tray(&mut self) {
+        if let Some(ref tray) = self.tray {
+            tray.mark_shown();
         }
+    }
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.explicit_quit {
-            if self.config.close_to_tray && self.tray.is_some() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.begin_hide_to_tray(ctx);
-                return;
-            }
-            self.audio.stop();
-        }
+    fn on_exit(&mut self) {
+        self.audio.stop();
+    }
 
-        // Frame N+1 of hide: `windows_next_repaint_times` is now guaranteed empty;
-        // draw ZERO widgets, schedule ZERO repaints, and hide HWND so `winit` enters
-        // kernel `ControlFlow::Wait` (`WaitMessage()`) at 0.0% CPU!
-        if self.hide_stage == HideStage::Draining {
-            self.hide_stage = HideStage::Hidden;
-            if let Some(ref tray) = self.tray {
-                tray.hide_now();
-            }
-            return;
-        }
-
+    fn update(&mut self, ctx: &egui::Context, _window: &Window) {
         if self.window_hidden.load(Ordering::Acquire) {
-            self.hide_stage = HideStage::Hidden;
-            return;
-        }
-        self.hide_stage = HideStage::Visible;
-
-        // Minimized to taskbar: skip all UI/shader rendering and sleep cleanly!
-        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
-        if minimized {
-            self.drain_events(ctx);
             return;
         }
 
         let now = ctx.input(|i| i.time);
         self.drain_events(ctx);
+        if self.hide_requested || self.explicit_quit_requested() {
+            return;
+        }
         self.artwork.drain_ready(ctx);
 
         #[cfg_attr(not(feature = "demo-capture"), allow(unused_mut))]
@@ -1095,16 +1047,23 @@ impl eframe::App for MotlyApp {
             tray.update_now_playing(meta, snap.is_playing);
         }
 
-        // Smooth converging accent color interpolation (fixed-point bug eliminated!)
-        let extracted = self.artwork.accent_for(
-            current_track_cloned
-                .as_ref()
-                .and_then(|t| t.artwork_url.as_deref()),
-        );
+        // Smooth converging cover-art accent & glass tint
+        let art_url = current_track_cloned
+            .as_ref()
+            .and_then(|t| t.artwork_url.as_deref());
+        let extracted = self.artwork.accent_for(art_url);
         let target_accent = resolve_accent(self.config.accent_mode, extracted);
         let accent_shifting = self.accent_color != target_accent;
         if accent_shifting {
             self.accent_color = lerp_color(self.accent_color, target_accent, 0.14);
+        }
+        let target_dom = self
+            .artwork
+            .palette_for(art_url)
+            .map(|p| p.dominant)
+            .unwrap_or(self.accent_color);
+        if self.dominant_tint != target_dom {
+            self.dominant_tint = lerp_color(self.dominant_tint, target_dom, 0.14);
         }
 
         // Global keyboard shortcuts when no text input holds focus
@@ -1123,17 +1082,19 @@ impl eframe::App for MotlyApp {
         // Frameless 8-way resize edges
         handle_resize_edges(ctx, self.frameless);
 
-        // ── 2. Full-Bleed GPU Kawarp / Ambient Backdrop ──────────────────────
-        let crossfading = self.paint_backdrop(
+        // Animated slide-up Now Playing sheet progress (0.0 -> 1.0 over 260ms)
+        let now_playing_t = ease_out_cubic(anim_bool(
             ctx,
-            now,
-            snap.is_playing,
-            current_track_cloned
-                .as_ref()
-                .and_then(|t| t.artwork_url.as_deref()),
-        );
+            egui::Id::new("motly_np_sheet"),
+            self.now_playing_open,
+            0.26,
+        ));
+        let sheet_animating = now_playing_t > 0.01 && now_playing_t < 0.99;
 
-        // ── 3. Edge-to-Edge Translucent Player Bar (Bottom) ──────────────────
+        // ── 1. Moving Cover-Color Backdrop (64×48 CPU plasma, zero GLSL bloat) ─
+        let crossfading = self.paint_backdrop(ctx, now, snap.is_playing, art_url, now_playing_t);
+
+        // ── 2. Floating Pill Liquid Glass Player Dock (Bottom) ───────────────
         let eq_or_speed =
             self.audio.eq_active() || (self.config.playback_speed - 1.0).abs() > 0.01;
         let bar_action = render_player_bar(
@@ -1153,6 +1114,7 @@ impl eframe::App for MotlyApp {
                 volume: &mut self.config.volume,
                 muted_restore: &mut self.muted_restore,
                 accent: self.accent_color,
+                dominant_tint: self.dominant_tint,
                 time: now,
             },
         );
@@ -1179,11 +1141,7 @@ impl eframe::App for MotlyApp {
             self.show_toast(ctx, ToastKind::Info, self.repeat.label());
         }
         if let Some(secs) = bar_action.seek_secs {
-            if let Err(e) = self.audio.seek(secs) {
-                self.show_toast(ctx, ToastKind::Info, e);
-            } else {
-                self.media.set_playback(snap.is_playing, secs);
-            }
+            self.seek_to(secs, snap.is_playing);
         }
         if let Some(vol) = bar_action.volume_changed {
             self.audio.set_volume(vol);
@@ -1208,8 +1166,9 @@ impl eframe::App for MotlyApp {
             self.output_devices = list_output_devices();
         }
 
-        // ── 4. Seamless Translucent Sidebar (Hidden while Now Playing covers stage) ─
-        if !self.now_playing_open {
+        // ── 3. Floating Rounded Liquid Glass Sidebar ─────────────────────────
+        let sidebar_hidden = now_playing_t >= 0.98;
+        if !sidebar_hidden {
             let side_action = render_sidebar(
                 ctx,
                 SidebarProps {
@@ -1222,6 +1181,8 @@ impl eframe::App for MotlyApp {
                     likes_count: self.likes_tracks.len(),
                     queue_count: self.queue.len(),
                     accent: self.accent_color,
+                    dominant_tint: self.dominant_tint,
+                    opacity_mul: 1.0 - now_playing_t,
                     frameless: self.frameless,
                 },
             );
@@ -1244,7 +1205,7 @@ impl eframe::App for MotlyApp {
             }
         }
 
-        // ── 5. Main Stage / Now Playing / Settings ───────────────────────────
+        // ── 4. Floating Rounded Liquid Glass Main Stage / Now Playing ────────
         let selected_pl = self
             .selected_playlist_id
             .and_then(|id| self.playlists.iter().find(|p| p.id == id))
@@ -1291,6 +1252,9 @@ impl eframe::App for MotlyApp {
                 queue: &self.queue,
                 queue_index: self.queue_index,
                 accent: self.accent_color,
+                dominant_tint: self.dominant_tint,
+                now_playing_t,
+                sidebar_hidden,
                 time: now,
                 frameless: self.frameless,
             },
@@ -1317,7 +1281,8 @@ impl eframe::App for MotlyApp {
                 self.play_queue_at(0);
             }
         }
-        if let Some(idx) = main_action.play_queue_index.or(main_action.now_playing.play_queue_index) {
+        if let Some(idx) = main_action.play_queue_index.or(main_action.now_playing.play_queue_index)
+        {
             self.play_queue_at(idx);
         }
         if let Some(idx) = main_action
@@ -1356,7 +1321,8 @@ impl eframe::App for MotlyApp {
             self.sync_headless();
             self.show_toast(ctx, ToastKind::Info, format!("Added '{title}' to queue"));
         }
-        if let Some((tid, liked)) = main_action.toggle_like.or(main_action.now_playing.toggle_like) {
+        if let Some((tid, liked)) = main_action.toggle_like.or(main_action.now_playing.toggle_like)
+        {
             self.toggle_like(ctx, tid, liked);
         }
         if main_action.load_more_likes {
@@ -1458,27 +1424,22 @@ impl eframe::App for MotlyApp {
             self.sync_headless();
         }
 
-        // ── 6. Frameless Window Buttons + Toast Overlay ──────────────────────
+        // ── 5. Frameless Window Controls + Toast Overlay ─────────────────────
         render_window_controls(ctx, self.frameless);
         let toast_active = self.render_toast(ctx, now);
 
-        // ── 7. Ultra-Low-CPU Frame Pacing (ytm-rs model) ─────────────────────
-        // Never schedule repaints while draining/hidden!
-        if self.hide_stage == HideStage::Visible {
-            if self.is_buffering || crossfading || accent_shifting {
-                ctx.request_repaint_after(Duration::from_millis(33));
-            } else if snap.is_playing {
-                if self.config.backdrop_style == BackdropStyle::Kawarp {
-                    // 24 fps on immersive Now Playing, 15 fps on browse pages (ultra smooth & <1% CPU)
-                    let ms = if self.now_playing_open { 40 } else { 66 };
-                    ctx.request_repaint_after(Duration::from_millis(ms));
-                } else {
-                    // Static backdrop: 4 fps for smooth seek line & timestamp ticks (~0.2% CPU)
-                    ctx.request_repaint_after(Duration::from_millis(250));
-                }
-            } else if toast_active {
+        // ── 6. Ultra-Low-CPU Frame Pacing ────────────────────────────────────
+        // Never uses ControlFlow::Poll; idles at 0.0% CPU when paused or in System Tray.
+        if self.is_buffering || crossfading || accent_shifting || sheet_animating {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else if snap.is_playing {
+            if self.config.backdrop_style == BackdropStyle::Kawarp {
                 ctx.request_repaint_after(Duration::from_millis(66));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(250));
             }
+        } else if toast_active {
+            ctx.request_repaint_after(Duration::from_millis(66));
         }
     }
 }

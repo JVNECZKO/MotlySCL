@@ -6,7 +6,7 @@ use egui::{
     StrokeKind, Ui, ViewportCommand,
 };
 
-use crate::ui::theme::{anim_bool, glass, lerp_color, shade, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::ui::theme::{anim_bool, glass, lerp_color, TEXT_PRIMARY, TEXT_SECONDARY};
 
 pub const TITLEBAR_HEIGHT: f32 = 54.0;
 const BTN_W: f32 = 36.0;
@@ -69,9 +69,10 @@ pub fn render_window_controls(ctx: &egui::Context, frameless: bool) {
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     let total_w = 3.0 * BTN_W + 2.0 * BTN_GAP + 12.0;
     let notch_h = BTN_H + 8.0;
+    let inset = 10.0;
     let notch_rect = Rect::from_min_max(
-        pos2(screen.right() - total_w, screen.top()),
-        pos2(screen.right(), screen.top() + notch_h),
+        pos2(screen.right() - total_w - inset, screen.top() + inset),
+        pos2(screen.right() - inset, screen.top() + inset + notch_h),
     );
 
     egui::Area::new(Id::new("motly_window_controls"))
@@ -84,15 +85,15 @@ pub fn render_window_controls(ctx: &egui::Context, frameless: bool) {
                 notch_rect,
                 CornerRadius {
                     nw: 0,
-                    ne: 0,
-                    sw: 12,
+                    ne: 20,
+                    sw: 14,
                     se: 0,
                 },
-                shade(0.36),
+                glass(0.05),
             );
 
-            let start_x = screen.right() - 6.0 - (3.0 * BTN_W + 2.0 * BTN_GAP);
-            let top_y = screen.top() + 4.0;
+            let start_x = notch_rect.right() - 6.0 - (3.0 * BTN_W + 2.0 * BTN_GAP);
+            let top_y = notch_rect.top() + 4.0;
             let specs = [
                 (BtnKind::Minimize, "Minimize"),
                 if maximized {
@@ -108,18 +109,7 @@ pub fn render_window_controls(ctx: &egui::Context, frameless: bool) {
                     pos2(start_x + idx as f32 * (BTN_W + BTN_GAP), top_y),
                     vec2(BTN_W, BTN_H),
                 );
-                // Extend hit box to the top (and right for Close) edge for Fitts's law when maximized.
-                let hit = Rect::from_min_max(
-                    pos2(r.left(), screen.top()),
-                    pos2(
-                        if kind == BtnKind::Close {
-                            screen.right()
-                        } else {
-                            r.right()
-                        },
-                        notch_rect.bottom(),
-                    ),
-                );
+                let hit = r;
                 let resp = ui
                     .interact(hit, Id::new(("motly_win_btn", idx)), Sense::click())
                     .on_hover_text(tip);

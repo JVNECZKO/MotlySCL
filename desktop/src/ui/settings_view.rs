@@ -18,7 +18,9 @@ use crate::ui::theme::{
     bold, glass, lerp_color, regular, semibold, with_alpha, ACCENT, ERROR_RED, GREEN_GO,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::widgets::{chip_toggle, pill_button, toggle_switch};
+use crate::ui::widgets::{
+    chip_toggle, paint_liquid_glass_card, pill_button, toggle_switch,
+};
 
 pub struct SettingsViewProps<'a> {
     pub active_tab: &'a mut SettingsTab,
@@ -137,29 +139,32 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
 }
 
 fn section_card(ui: &mut Ui, title: &str, subtitle: &str, add_contents: impl FnOnce(&mut Ui)) {
-    egui::Frame::NONE
-        .fill(glass(0.045))
-        .stroke(Stroke::new(1.0_f32, glass(0.08)))
-        .corner_radius(CornerRadius::same(12))
+    let resp = egui::Frame::NONE
+        .fill(Color32::TRANSPARENT)
         .inner_margin(egui::Margin::same(18))
         .show(ui, |ui| {
+            let panel_rect = ui.max_rect().expand(18.0);
+            paint_liquid_glass_card(ui.painter(), panel_rect, 16, 0.20, None);
             ui.set_width(ui.available_width());
-            ui.label(
-                egui::RichText::new(title)
-                    .font(semibold(15.0))
-                    .color(TEXT_PRIMARY),
-            );
-            if !subtitle.is_empty() {
-                ui.add_space(2.0);
+            if !title.is_empty() {
                 ui.label(
-                    egui::RichText::new(subtitle)
-                        .font(regular(12.5))
-                        .color(TEXT_SECONDARY),
+                    egui::RichText::new(title)
+                        .font(semibold(15.0))
+                        .color(TEXT_PRIMARY),
                 );
+                if !subtitle.is_empty() {
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new(subtitle)
+                            .font(regular(12.5))
+                            .color(TEXT_SECONDARY),
+                    );
+                }
+                ui.add_space(12.0);
             }
-            ui.add_space(12.0);
             add_contents(ui);
         });
+    let _ = resp;
     ui.add_space(14.0);
 }
 
@@ -851,7 +856,7 @@ fn render_about_tab(
             ui.add_space(10.0);
             ui.vertical(|ui| {
                 ui.label(
-                    egui::RichText::new("MotlySCL v1.2.0")
+                    egui::RichText::new(format!("MotlySCL v{}", env!("CARGO_PKG_VERSION")))
                         .font(bold(18.0))
                         .color(TEXT_PRIMARY),
                 );
@@ -867,7 +872,7 @@ fn render_about_tab(
         ui.add_space(12.0);
         ui.label(
             egui::RichText::new(
-                "Engine: eframe/egui (OpenGL) + rodio/symphonia + rustls (zero Electron, zero WebView2).",
+                "Engine: winit + glutin + egui_glow (OpenGL) + rodio/symphonia + rustls (zero Electron, zero WebView2).",
             )
             .font(regular(12.5))
             .color(TEXT_SECONDARY),

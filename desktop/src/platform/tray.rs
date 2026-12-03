@@ -47,12 +47,17 @@ mod win {
             hwnd: Option<isize>,
             action_tx: Sender<TrayAction>,
             hidden: Arc<AtomicBool>,
-            repaint: Arc<dyn Fn() + Send + Sync>,
+            wake_tray: Arc<dyn Fn() + Send + Sync>,
         ) -> Option<Self> {
             let hwnd = hwnd?;
-            let img = image::load_from_memory(ICON_PNG).ok()?.into_rgba8();
-            let (w, h) = img.dimensions();
-            let icon = Icon::from_rgba(img.into_raw(), w, h).ok()?;
+            let decoded = image::load_from_memory(ICON_PNG).ok()?;
+            let resized = image::imageops::resize(
+                &decoded.to_rgba8(),
+                32,
+                32,
+                image::imageops::FilterType::Triangle,
+            );
+            let icon = Icon::from_rgba(resized.into_raw(), 32, 32).ok()?;
 
             let menu = Menu::new();
             let item_toggle = MenuItem::new("Hide MotlySCL", true, None);
@@ -86,11 +91,11 @@ mod win {
             let quit_flag = Arc::new(AtomicBool::new(false));
             let bg_tx: Arc<Mutex<Option<Sender<BgAction>>>> = Arc::new(Mutex::new(None));
 
-            // Left click on tray icon: always restores window cleanly if hidden, or requests
-            // clean 2-frame drained hide if visible (never triggers eframe ControlFlow::Poll!).
+            // Left click on tray icon: restores window cleanly if hidden via `wake_tray()`,
+            // or requests hide-to-tray when visible.
             let hid_click = hidden.clone();
             let tx_click = action_tx.clone();
-            let repaint_click = repaint.clone();
+            let wake_click = wake_tray.clone();
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
                 if let TrayIconEvent::Click {
                     button: MouseButton::Left,
@@ -101,10 +106,10 @@ mod win {
                     if hid_click.load(Ordering::Acquire) {
                         show_hwnd(hwnd, &hid_click);
                         let _ = tx_click.send(TrayAction::ShowRequested);
-                        repaint_click();
+                        wake_click();
                     } else {
                         let _ = tx_click.send(TrayAction::HideRequested);
-                        repaint_click();
+                        wake_click();
                     }
                 }
             }));
@@ -112,15 +117,16 @@ mod win {
             let hid_menu = hidden.clone();
             let quit_menu = quit_flag.clone();
             let bg_menu = bg_tx.clone();
+            let wake_menu = wake_tray;
             MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
                 if event.id == id_toggle {
                     if hid_menu.load(Ordering::Acquire) {
                         show_hwnd(hwnd, &hid_menu);
                         let _ = action_tx.send(TrayAction::ShowRequested);
-                        repaint();
+                        wake_menu();
                     } else {
                         let _ = action_tx.send(TrayAction::HideRequested);
-                        repaint();
+                        wake_menu();
                     }
                 } else if event.id == id_play {
                     if hid_menu.load(Ordering::Acquire) {
@@ -129,7 +135,7 @@ mod win {
                         }
                     } else {
                         let _ = action_tx.send(TrayAction::PlayPause);
-                        repaint();
+                        wake_menu();
                     }
                 } else if event.id == id_next {
                     if hid_menu.load(Ordering::Acquire) {
@@ -138,7 +144,7 @@ mod win {
                         }
                     } else {
                         let _ = action_tx.send(TrayAction::Next);
-                        repaint();
+                        wake_menu();
                     }
                 } else if event.id == id_prev {
                     if hid_menu.load(Ordering::Acquire) {
@@ -147,18 +153,17 @@ mod win {
                         }
                     } else {
                         let _ = action_tx.send(TrayAction::Previous);
-                        repaint();
+                        wake_menu();
                     }
                 } else if event.id == id_quit {
                     quit_menu.store(true, Ordering::Release);
                     let _ = action_tx.send(TrayAction::Quit);
-                    // Un-hide before WM_CLOSE so winit always delivers Redraw/Close cleanly.
                     hid_menu.store(false, Ordering::Release);
                     unsafe {
                         ShowWindow(hwnd as HWND, SW_SHOW);
                         PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
                     }
-                    repaint();
+                    wake_menu();
                 }
             }));
 

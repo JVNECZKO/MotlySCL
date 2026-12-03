@@ -18,12 +18,13 @@ use crate::ui::icons::{
 use crate::ui::now_playing::{render_now_playing, NowPlayingAction, NowPlayingProps};
 use crate::ui::settings_view::{render_settings_view, SettingsAction, SettingsViewProps};
 use crate::ui::theme::{
-    anim_bool, bold, glass, lerp_color, regular, semibold, with_alpha, ERROR_RED, GREEN_GO,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    anim_bool, bold, ease_out_cubic, glass, lerp_color, regular, semibold, with_alpha, ERROR_RED,
+    GREEN_GO, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::titlebar::{drag_area, right_controls_width, TITLEBAR_HEIGHT};
 use crate::ui::widgets::{
-    empty_state, paint_artwork, paint_spinner, pill_button, playlist_card, soft_shadow, track_row,
+    empty_state, paint_artwork, paint_liquid_glass_panel, paint_spinner, pill_button,
+    playlist_card, soft_shadow, track_row,
 };
 
 pub struct MainViewProps<'a> {
@@ -62,6 +63,9 @@ pub struct MainViewProps<'a> {
     pub queue: &'a [Track],
     pub queue_index: Option<usize>,
     pub accent: Color32,
+    pub dominant_tint: Color32,
+    pub now_playing_t: f32,
+    pub sidebar_hidden: bool,
     pub time: f64,
     pub frameless: bool,
 }
@@ -94,15 +98,34 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
 
     let frame = egui::Frame::NONE
         .fill(Color32::TRANSPARENT)
-        .inner_margin(Margin::ZERO);
+        .inner_margin(Margin {
+            left: if props.sidebar_hidden { 10 } else { 5 },
+            right: 10,
+            top: 10,
+            bottom: 6,
+        });
 
     egui::CentralPanel::default()
         .frame(frame)
         .show(ctx, |ui| {
-            // Full-stage immersive Now Playing hides top search bar completely (ytm-rs style)
-            if props.now_playing_open {
+            let stage = ui.max_rect();
+            let base_alpha = if props.now_playing_open { 126 } else { 108 };
+            paint_liquid_glass_panel(
+                ui.painter(),
+                stage,
+                20,
+                base_alpha,
+                props.dominant_tint,
+                true,
+            );
+            ui.set_clip_rect(stage.shrink(1.5));
+
+            // Smooth animated slide-up Now Playing sheet (260ms cubic ease-out)
+            if props.now_playing_open || props.now_playing_t > 0.35 {
+                let np_rect = stage.shrink2(vec2(4.0, 2.0));
+                let mut np_ui = ui.new_child(egui::UiBuilder::new().max_rect(np_rect));
                 action.now_playing = render_now_playing(
-                    ui,
+                    &mut np_ui,
                     NowPlayingProps {
                         artwork: props.artwork,
                         current_track: props.current_track,
@@ -113,14 +136,14 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                         compact_rows: props.config.compact_rows,
                         accent: props.accent,
                         time: props.time,
+                        slide_t: props.now_playing_t,
                         frameless: props.frameless,
                     },
                 );
                 return;
             }
 
-            let stage = ui.max_rect();
-            // Frameless top drag strip across the top of the stage
+            // Frameless top drag strip across the top of the rounded stage
             drag_area(
                 ui,
                 Rect::from_min_size(stage.min, vec2(stage.width(), TITLEBAR_HEIGHT)),
@@ -128,11 +151,11 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                 props.frameless,
             );
 
-            // ── Top Bar: Sleek Search Pill + Single Account Avatar ───────────
+            // ── Top Bar: Floating Glass Search Pill + Account Avatar ─────────
             let right_win_w = right_controls_width(props.frameless);
             let top_rect = Rect::from_min_size(
-                pos2(stage.left() + 24.0, stage.top() + 10.0),
-                vec2((stage.width() - 48.0 - right_win_w).max(200.0), 38.0),
+                pos2(stage.left() + 20.0, stage.top() + 12.0),
+                vec2((stage.width() - 40.0 - right_win_w).max(200.0), 38.0),
             );
             render_top_bar(
                 ui,
@@ -145,10 +168,35 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                 &mut action,
             );
 
+            // ── Smooth Page-Enter Slide Transition on Tab / Playlist Change ──
+            let page_key = (
+                props.active_tab as u8,
+                props.selected_playlist.map(|p| p.id),
+                *props.settings_tab as u8,
+            );
+            let slide_y = {
+                let key_id = Id::new("motly_page_key");
+                let time_id = Id::new("motly_page_t0");
+                let changed = ctx.data_mut(|d| {
+                    let prev = d.get_temp::<(u8, Option<u64>, u8)>(key_id);
+                    if prev != Some(page_key) {
+                        d.insert_temp(key_id, page_key);
+                        d.insert_temp(time_id, props.time);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                let t0 = ctx.data(|d| d.get_temp::<f64>(time_id).unwrap_or(props.time - 1.0));
+                let elapsed = ((props.time - t0) / 0.18).clamp(0.0, 1.0) as f32;
+                let eased = ease_out_cubic(if changed { 0.0 } else { elapsed });
+                (1.0 - eased) * 11.0
+            };
+
             // ── Main Scrollable Page Body ────────────────────────────────────
             let body_rect = Rect::from_min_max(
-                pos2(stage.left() + 26.0, top_rect.bottom() + 10.0),
-                pos2(stage.right() - 20.0, stage.bottom() - 4.0),
+                pos2(stage.left() + 22.0, top_rect.bottom() + 10.0 + slide_y),
+                pos2(stage.right() - 18.0, stage.bottom() - 8.0),
             );
             let mut body = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
             let current_id = props.current_track.map(|t| t.id);

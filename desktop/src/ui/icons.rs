@@ -370,6 +370,34 @@ fn rasterize_lucide(d: &str, px: usize, stroke_units: f32) -> ColorImage {
     }
 }
 
+fn record_icon_key(ctx: &egui::Context, key: Id) {
+    let reg = Id::new("motly_icon_registry");
+    ctx.data_mut(|data| {
+        let mut keys = data.get_temp::<Vec<Id>>(reg).unwrap_or_default();
+        if !keys.contains(&key) {
+            keys.push(key);
+            data.insert_temp(reg, keys);
+        }
+    });
+}
+
+/// Drops cached rasterized Lucide & heart `TextureHandle`s when hiding to System Tray.
+pub fn clear_icon_cache(ctx: &egui::Context) {
+    let reg = Id::new("motly_icon_registry");
+    let keys: Vec<Id> = ctx.data_mut(|data| {
+        let out = data.get_temp::<Vec<Id>>(reg).unwrap_or_default();
+        data.remove::<Vec<Id>>(reg);
+        out
+    });
+    if !keys.is_empty() {
+        ctx.data_mut(|data| {
+            for k in keys {
+                data.remove::<TextureHandle>(k);
+            }
+        });
+    }
+}
+
 /// Paints a razor-sharp cached Lucide 24×24 SVG icon centered at `center`.
 pub fn paint_lucide(
     ctx: &egui::Context,
@@ -388,6 +416,7 @@ pub fn paint_lucide(
             let img = rasterize_lucide(d, px, 1.9);
             let t = ctx.load_texture(format!("lucide-{px}"), img, TextureOptions::LINEAR);
             ctx.data_mut(|data| data.insert_temp(key, t.clone()));
+            record_icon_key(ctx, key);
             t
         });
     let min = ((center.to_vec2() * ppp - Vec2::splat(px as f32 / 2.0)).round() / ppp).to_pos2();
@@ -456,6 +485,7 @@ pub fn paint_heart(
             let img = rasterize_heart(px, filled, 1.8 * ppp);
             let t = ctx.load_texture(format!("heart-{filled}-{px}"), img, TextureOptions::LINEAR);
             ctx.data_mut(|data| data.insert_temp(key, t.clone()));
+            record_icon_key(ctx, key);
             t
         });
     let min = ((center.to_vec2() * ppp - Vec2::splat(px as f32 / 2.0)).round() / ppp).to_pos2();
