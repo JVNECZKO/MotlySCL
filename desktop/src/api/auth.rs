@@ -3,7 +3,7 @@ use reqwest::{Client, Method};
 use serde::Deserialize;
 
 use crate::api::catalog::normalize_nfc;
-use crate::api::{SoundCloudClient, SC_API_V2, SC_BASE_URL};
+use crate::api::{SoundCloudClient, SCNATIVE_API_HOSTS, SC_API_V2, SC_BASE_URL};
 use crate::models::User;
 
 #[derive(Debug, Deserialize)]
@@ -85,49 +85,150 @@ pub async fn scrape_client_id(client: &Client) -> Result<String, String> {
     Err("Could not extract SoundCloud client_id from homepage".to_string())
 }
 
-impl SoundCloudClient {
-    /// Verifies the stored `oauth_token` against `/me` and returns the authenticated profile.
-    pub async fn verify_token_and_fetch_me(&self) -> Result<User, String> {
-        if !self.has_token().await {
-            return Err("Missing oauth_token".to_string());
-        }
-        let url = format!("{SC_API_V2}/me");
-        let me: MeDto = self.api_request_json(Method::GET, &url).await?;
-
-        self.set_user_id(Some(me.id)).await;
-
-        let mut plan_name: Option<String> = None;
-        let mut is_go_plus = false;
-        for sub in &me.subscriptions {
-            if let Some(prod) = &sub.product {
-                let id_lower = prod.id.as_deref().unwrap_or("").to_lowercase();
-                let name_str = prod
-                    .name
-                    .as_deref()
-                    .or(prod.id.as_deref())
+/// Maps an OAuth `/me` JSON payload (from `scnative`) into our `User` model.
+pub(crate) fn map_scnative_me(val: &serde_json::Value) -> Result<User, String> {
+    let id = val
+        .get("id")
+        .and_then(|v| v.as_u64())
+        .or_else(|| {
+            val.get("urn")
+                .and_then(|v| v.as_str())
+                .and_then(|u| u.rsplit(':').next())
+                .and_then(|s| s.parse::<u64>().ok())
+        })
+        .ok_or_else(|| "OAuth /me response missing user ID".to_string())?;
+    let username = val
+        .get("username")
+        .and_then(|v| v.as_str())
+        .map(normalize_nfc)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("User {id}"));
+    let plan_raw = val
+        .get("plan")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("Free"))
+        .map(str::to_string);
+    let mut is_go_plus = plan_raw
+        .as_deref()
+        .is_some_and(|p| {
+            let l = p.to_lowercase();
+            l.contains("go+") || l.contains("pro") || l.contains("high") || l.contains("next")
+        });
+    let mut subscription_plan = plan_raw;
+    if let Some(subs) = val.get("subscriptions").and_then(|v| v.as_array()) {
+        for sub in subs {
+            if let Some(prod) = sub.get("product") {
+                let id_l = prod
+                    .get("id")
+                    .and_then(|v| v.as_str())
                     .unwrap_or("")
-                    .to_string();
-                if id_lower.contains("high")
-                    || id_lower.contains("go")
-                    || id_lower.contains("pro")
-                    || name_str.to_lowercase().contains("go+")
+                    .to_lowercase();
+                let name = prod
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| prod.get("id").and_then(|v| v.as_str()))
+                    .unwrap_or("");
+                if id_l.contains("high")
+                    || id_l.contains("go")
+                    || id_l.contains("pro")
+                    || name.to_lowercase().contains("go+")
                 {
                     is_go_plus = true;
                 }
-                if plan_name.is_none() && !name_str.is_empty() {
-                    plan_name = Some(name_str);
+                if subscription_plan.is_none() && !name.is_empty() {
+                    subscription_plan = Some(name.to_string());
                 }
             }
         }
+    }
 
-        Ok(User {
-            id: me.id,
-            username: normalize_nfc(&me.username),
-            avatar_url: me.avatar_url,
-            permalink_url: me.permalink_url,
-            subscription_plan: plan_name,
-            is_go_plus,
-        })
+    Ok(User {
+        id,
+        urn: val
+            .get("urn")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| Some(format!("soundcloud:users:{id}"))),
+        username,
+        avatar_url: val
+            .get("avatar_url")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        permalink_url: val
+            .get("permalink_url")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        subscription_plan,
+        is_go_plus,
+    })
+}
+
+impl SoundCloudClient {
+    /// Verifies either the direct `oauth_token` (`api-v2`) or the OAuth `session_id`
+    /// and returns the authenticated user profile.
+    pub async fn verify_token_and_fetch_me(&self) -> Result<User, String> {
+        if self.has_direct_token().await {
+            let url = format!("{SC_API_V2}/me");
+            let me: MeDto = self.api_request_json(Method::GET, &url).await?;
+
+            self.set_user_id(Some(me.id)).await;
+
+            let mut plan_name: Option<String> = None;
+            let mut is_go_plus = false;
+            for sub in &me.subscriptions {
+                if let Some(prod) = &sub.product {
+                    let id_lower = prod.id.as_deref().unwrap_or("").to_lowercase();
+                    let name_str = prod
+                        .name
+                        .as_deref()
+                        .or(prod.id.as_deref())
+                        .unwrap_or("")
+                        .to_string();
+                    if id_lower.contains("high")
+                        || id_lower.contains("go")
+                        || id_lower.contains("pro")
+                        || name_str.to_lowercase().contains("go+")
+                    {
+                        is_go_plus = true;
+                    }
+                    if plan_name.is_none() && !name_str.is_empty() {
+                        plan_name = Some(name_str);
+                    }
+                }
+            }
+
+            return Ok(User {
+                id: me.id,
+                urn: Some(format!("soundcloud:users:{}", me.id)),
+                username: normalize_nfc(&me.username),
+                avatar_url: me.avatar_url,
+                permalink_url: me.permalink_url,
+                subscription_plan: plan_name,
+                is_go_plus,
+            });
+        }
+
+        if let Some(sid) = self.current_session_id().await {
+            let mut last_err = "OAuth session expired".to_string();
+            for &host in SCNATIVE_API_HOSTS {
+                match crate::api::oauth_login::fetch_scnative_me(&self.http, host, &sid).await {
+                    Ok(user) => {
+                        self.set_user_id(Some(user.id)).await;
+                        return Ok(user);
+                    }
+                    Err(e) => {
+                        last_err = e;
+                        if last_err.contains("401") {
+                            break;
+                        }
+                    }
+                }
+            }
+            return Err(last_err);
+        }
+
+        Err("Missing oauth_token or OAuth session".to_string())
     }
 }
 

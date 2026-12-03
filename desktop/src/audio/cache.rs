@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, FileTimes, Metadata, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,8 +19,27 @@ const STATE_DONE: u8 = 1;
 const STATE_FAILED: u8 = 2;
 const STATE_ABORTED: u8 = 3;
 
-/// True while a streaming reader is waiting on the network, so stall detection pauses.
-pub static STREAM_WAITING: AtomicBool = AtomicBool::new(false);
+static WAITING_READERS: AtomicUsize = AtomicUsize::new(0);
+
+/// True while one or more streaming readers are awaiting network bytes.
+pub fn is_stream_waiting() -> bool {
+    WAITING_READERS.load(Ordering::Acquire) > 0
+}
+
+struct WaitingGuard;
+
+impl WaitingGuard {
+    fn enter() -> Self {
+        WAITING_READERS.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for WaitingGuard {
+    fn drop(&mut self) {
+        WAITING_READERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 pub fn is_valid_audio(prefix: &[u8], total_size: u64) -> bool {
     total_size >= MIN_AUDIO_SIZE
@@ -29,7 +48,8 @@ pub fn is_valid_audio(prefix: &[u8], total_size: u64) -> bool {
             || prefix.get(4..8) == Some(b"ftyp")
             || prefix.starts_with(b"OggS")
             || prefix.starts_with(b"RIFF")
-            || prefix.starts_with(b"fLaC"))
+            || prefix.starts_with(b"fLaC")
+            || prefix.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]))
 }
 
 pub fn track_filename(track_id: u64) -> String {
@@ -257,7 +277,7 @@ impl GrowingReader {
             if started.elapsed() > READ_STALL_LIMIT {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "stream stalled"));
             }
-            STREAM_WAITING.store(true, Ordering::Relaxed);
+            let _waiting = WaitingGuard::enter();
             let guard = self.live.lock.lock().unwrap_or_else(|e| e.into_inner());
             let _ = self
                 .live
@@ -273,9 +293,7 @@ impl Read for GrowingReader {
         if buf.is_empty() {
             return Ok(0);
         }
-        let have_res = self.wait_for(self.pos + 1);
-        STREAM_WAITING.store(false, Ordering::Relaxed);
-        let have = have_res?;
+        let have = self.wait_for(self.pos + 1)?;
         if have <= self.pos {
             return Ok(0);
         }
@@ -730,6 +748,7 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(100));
 
         drop(guard);
+        assert!(!is_stream_waiting(), "RAII waiting guard must clear on exit");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -756,6 +775,7 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(150));
 
         drop(guard);
+        assert!(!is_stream_waiting(), "RAII waiting guard must clear on exit");
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -442,11 +442,13 @@ pub fn quality_pill(
     size.x
 }
 
+#[derive(Default)]
 pub struct TrackRowAction {
     pub play: bool,
     pub toggle_like: bool,
     pub enqueue: bool,
     pub remove: bool,
+    pub open_artist: Option<u64>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -463,12 +465,7 @@ pub fn track_row(
     accent: Color32,
     time: f64,
 ) -> TrackRowAction {
-    let mut act = TrackRowAction {
-        play: false,
-        toggle_like: false,
-        enqueue: false,
-        remove: false,
-    };
+    let mut act = TrackRowAction::default();
 
     let row_h = if compact { 48.0 } else { 58.0 };
     let art_side = if compact { 36.0 } else { 44.0 };
@@ -649,7 +646,7 @@ pub fn track_row(
         }
     }
 
-    text_elided(
+    let artist_rect = text_elided(
         ui,
         pos2(text_x, artist_y),
         &track.artist,
@@ -657,6 +654,26 @@ pub fn track_row(
         TEXT_SECONDARY,
         text_max_w,
     );
+    if let Some(aid) = track.artist_id.filter(|&id| id > 0) {
+        let art_click_r = artist_rect.expand2(vec2(2.0, 2.0));
+        let art_link = ui
+            .interact(art_click_r, id.with("artist_link"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(format!("View {} profile", track.artist));
+        if art_link.hovered() {
+            ui.painter().line_segment(
+                [
+                    pos2(artist_rect.left(), artist_rect.bottom() - 1.0),
+                    pos2(artist_rect.right(), artist_rect.bottom() - 1.0),
+                ],
+                Stroke::new(1.0_f32, with_alpha(accent, 0.78)),
+            );
+        }
+        if art_link.clicked() {
+            consumed_click = true;
+            act.open_artist = Some(aid);
+        }
+    }
 
     if row_resp.clicked() && !consumed_click {
         act.play = true;
@@ -754,6 +771,181 @@ pub fn playlist_card(
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+
+    act
+}
+
+#[derive(Default)]
+pub struct PlaylistDetailAction {
+    pub back: bool,
+    pub open_creator: Option<u64>,
+    pub play_all: Option<Vec<Track>>,
+    pub play_shuffled: Option<Vec<Track>>,
+    pub play_track_at: Option<(usize, Vec<Track>)>,
+    pub toggle_like: Option<(u64, bool)>,
+    pub enqueue_track: Option<Track>,
+    pub open_artist: Option<u64>,
+}
+
+/// Shared Playlist / Album detail hero and scrollable tracklist view.
+#[allow(clippy::too_many_arguments)]
+pub fn render_playlist_detail(
+    ui: &mut Ui,
+    back_label: &str,
+    pl: &Playlist,
+    busy: bool,
+    current_id: Option<u64>,
+    is_playing: bool,
+    compact: bool,
+    artwork: &mut ArtworkCache,
+    accent: Color32,
+    time: f64,
+) -> PlaylistDetailAction {
+    use crate::ui::icons::LUCIDE_CHEVRON_LEFT;
+
+    let mut act = PlaylistDetailAction::default();
+
+    ui.horizontal(|ui| {
+        let (br, bresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+        let bresp = bresp
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(format!("Back to {back_label}"));
+        ui.painter().circle_filled(
+            br.center(),
+            15.0,
+            glass(if bresp.hovered() { 0.14 } else { 0.07 }),
+        );
+        paint_lucide(
+            ui.ctx(),
+            ui.painter(),
+            LUCIDE_CHEVRON_LEFT,
+            br.center(),
+            16.0,
+            TEXT_PRIMARY,
+        );
+        if bresp.clicked() {
+            act.back = true;
+        }
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(back_label)
+                .font(semibold(13.5))
+                .color(TEXT_SECONDARY),
+        );
+    });
+    ui.add_space(12.0);
+
+    ui.horizontal(|ui| {
+        let (art_r, _) = ui.allocate_exact_size(Vec2::splat(132.0), Sense::hover());
+        soft_shadow(ui.painter(), art_r, 12.0, 22.0, 0.42);
+        paint_artwork(ui, artwork, pl.artwork_url.as_deref(), art_r, 12.0);
+        ui.add_space(18.0);
+        ui.vertical(|ui| {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(if pl.is_album { "ALBUM" } else { "PLAYLIST" })
+                    .font(semibold(10.5))
+                    .color(TEXT_MUTED),
+            );
+            ui.label(
+                egui::RichText::new(&pl.title)
+                    .font(bold(24.0))
+                    .color(TEXT_PRIMARY),
+            );
+            ui.horizontal(|ui| {
+                if let Some(cid) = pl.creator_id.filter(|&id| id > 0) {
+                    let cresp = ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new(&pl.creator)
+                                    .font(semibold(13.0))
+                                    .color(TEXT_SECONDARY),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(format!("View {} profile", pl.creator));
+                    if cresp.hovered() {
+                        ui.painter().line_segment(
+                            [
+                                pos2(cresp.rect.left(), cresp.rect.bottom() - 1.0),
+                                pos2(cresp.rect.right(), cresp.rect.bottom() - 1.0),
+                            ],
+                            Stroke::new(1.0_f32, with_alpha(accent, 0.78)),
+                        );
+                    }
+                    if cresp.clicked() {
+                        act.open_creator = Some(cid);
+                    }
+                } else {
+                    ui.label(
+                        egui::RichText::new(&pl.creator)
+                            .font(regular(13.0))
+                            .color(TEXT_SECONDARY),
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(format!("·  {} tracks", pl.track_count))
+                        .font(regular(13.0))
+                        .color(TEXT_SECONDARY),
+                );
+            });
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if !pl.tracks.is_empty() {
+                    if pill_button(ui, "Play", true, accent).clicked() {
+                        act.play_all = Some(pl.tracks.clone());
+                    }
+                    if pill_button(ui, "Shuffle", false, accent).clicked() {
+                        act.play_shuffled = Some(pl.tracks.clone());
+                    }
+                }
+            });
+        });
+    });
+
+    ui.add_space(16.0);
+    if pl.tracks.is_empty() && busy {
+        ui.vertical_centered(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+            paint_spinner(ui.painter(), r.center(), 11.0, time, accent);
+        });
+        return act;
+    }
+
+    egui::ScrollArea::vertical()
+        .id_salt(("motly_pl_tracks", pl.id))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (i, t) in pl.tracks.iter().enumerate() {
+                let r = track_row(
+                    ui,
+                    ("pl_t", pl.id, i, t.id),
+                    i,
+                    t,
+                    current_id == Some(t.id),
+                    is_playing,
+                    false,
+                    compact,
+                    artwork,
+                    accent,
+                    time,
+                );
+                if r.play {
+                    act.play_track_at = Some((i, pl.tracks.clone()));
+                }
+                if r.toggle_like {
+                    act.toggle_like = Some((t.id, !t.liked));
+                }
+                if r.enqueue {
+                    act.enqueue_track = Some(t.clone());
+                }
+                if let Some(aid) = r.open_artist {
+                    act.open_artist = Some(aid);
+                }
+            }
+            ui.add_space(20.0);
+        });
 
     act
 }

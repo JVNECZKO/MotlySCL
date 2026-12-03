@@ -306,6 +306,12 @@ impl EqFilter {
 
     #[inline]
     fn process(&mut self, sample: f32, channel: usize) -> f32 {
+        if !sample.is_finite() {
+            if let Some(state) = self.state.get_mut(channel) {
+                *state = [[0.0; 2]; 10];
+            }
+            return 0.0;
+        }
         if channel == 0 {
             if self.frame.is_multiple_of(BLOCK_FRAMES) {
                 self.update_block();
@@ -468,5 +474,11 @@ mod tests {
         let mut eq = EqFilter::new(params, 48_000, 2);
         assert_eq!(eq.process(f32::NAN, 0), 0.0);
         assert!((0..512).all(|k| eq.process((k as f32 * 0.05).sin(), 0).is_finite()));
+
+        // Disabled EQ must also sanitize NaN/Inf before samples reach rodio MixerSource.
+        let flat_params = Arc::new(EqParams::default());
+        let mut bypassed = EqFilter::new(flat_params, 48_000, 2);
+        assert_eq!(bypassed.process(f32::NAN, 0), 0.0);
+        assert_eq!(bypassed.process(f32::INFINITY, 1), 0.0);
     }
 }

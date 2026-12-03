@@ -20,9 +20,10 @@
 
 MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud.
 
-- **100% Open Source and Direct:** Connects directly to `api-v2.soundcloud.com` over TLS (`rustls`) via a shared HTTP client pool. No relay servers, no telemetry, no account credentials sent anywhere else.
-- **SoundCloud Go+ HQ & Instant Async Seek:** Preserves full Go+ stream negotiation (HLS fMP4 AAC 256kbps/160kbps, MP3, and pure-Rust Ogg Opus) with disk-backed streaming cache (`64 KB` I/O buffers) and non-blocking uncached seeking (`#EXTINF` HLS segment jumps, HTTP `206` Range offsets, and Ogg Opus page re-sync) so seeking uncached tracks never freezes the UI.
-- **Liquid Glass UI & Dynamic Cover Backdrop:** Frameless floating rounded islands (`20px`/`22px` radii, inspired by `ytm-rs` and `LazerProOk1/soundcloud_mod`) over a pure-CPU animated 3-color k-means drifting cover backdrop, paired with specular rim highlights, animated navigation pill transitions, slide-up Now Playing sheet, Lucide vector icons, and Unicode NFC normalization for crisp Vietnamese and international typography.
+- **Direct and Flexible Authentication:** Supports **1-click Browser OAuth Allow sign-in** (official SoundCloud authorization page), automatic **Firefox / Zen / LibreWolf cookie import**, smart Cookie/cURL/JSON token paste, or direct `oauth_token` entry connecting to `api-v2.soundcloud.com` over TLS (`rustls`). Zero telemetry or password collection.
+- **Full SoundCloud Go+ HQ & Encrypted HLS + DRM Fallback:** Negotiates Go+ AAC 256kbps/160kbps, MP3, pure-Rust Ogg Opus, **AES-128-CBC `encrypted-hls`** streams, `#EXT-X-STREAM-INF` master playlists, and MPEG-TS PES audio streams — with automatic Go+ DRM fallback resolution when tracks use Widevine/PlayReady CENC.
+- **Zero-Deadlock Instant Seek & Resilient Audio Recovery:** Pre-append decoder seeking (`64 KB` disk cache buffers + non-blocking `#EXTINF` HLS segment jumps, HTTP `206` Range offsets, and Ogg page re-sync) completely eliminates audio deadlocks and permanent mute states across seeks and device switches.
+- **Artist Profiles, User Search & Liquid Glass UI:** Click any artist name across track rows, bottom player bar, Now Playing, or playlists to inspect their full Creator Profile (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, `Follow`), toggle `Tracks | Artists & Users` search, and enjoy frameless floating glass islands (`20px`/`22px` radii) over an animated 3-color cover-extracted backdrop with Unicode NFC support.
 - **Zero-Spin System Tray & Working-Set Trim:** Driven strictly by `ControlFlow::Wait`/`WaitUntil` with a dedicated headless background playback controller for auto-advance, global Windows Media Keys (SMTC), and tray controls. Minimizing to the tray parks the UI event loop completely, releases transient GPU artwork/backdrop/icon textures, and trims the Windows working set (`K32EmptyWorkingSet`).
 
 ---
@@ -35,6 +36,14 @@ Animated slide-up Liquid Glass stage over a moving 3-color cover-extracted backd
 
 <p align="center">
   <img src="docs/preview-nowplaying.png" alt="MotlySCL Now Playing" width="100%" />
+</p>
+
+### Artist & Creator Profiles
+
+Clickable artist links across the Library, Search, Player Bar, and Now Playing open a full Liquid Glass Artist Profile with verified status, follower stats, Follow toggle, `Popular` / `Tracks` / `Playlists & Albums` / `Likes` sub-tabs, and inline album detail navigation.
+
+<p align="center">
+  <img src="docs/preview-profile.png" alt="MotlySCL Artist Profile" width="100%" />
 </p>
 
 ### 10-Band Graphic Equalizer & Settings
@@ -51,9 +60,9 @@ Real-time RBJ biquad filter bank with live frequency-response graph, click-free 
 
 | Category | Capabilities |
 | :--- | :--- |
-| **Audio Engine** | Streaming disk cache (`64 KB` I/O buffers), SoundCloud Go+ 256kbps AAC / 160kbps AAC / MP3 / pure-Rust Ogg Opus, non-blocking async uncached seek (`#EXTINF` HLS segment / HTTP Range / Ogg page re-sync), bounded 28-entry LRU artwork cache, panic-safe demuxer isolation, automatic audio device recovery |
+| **Audio Engine** | Streaming disk cache (`64 KB` I/O buffers), SoundCloud Go+ 256kbps/160kbps AAC, MP3, pure-Rust Ogg Opus, pure-Rust AES-128-CBC `encrypted-hls`, MPEG-TS PES audio extraction, Go+ CENC DRM fallback, lock-free pre-append async seek, bounded 28-entry LRU artwork cache, resilient WASAPI recovery |
 | **DSP & Controls** | 10-band graphic equalizer (`31 Hz`–`16 kHz`) with Auto-Headroom anti-clip and 8 presets, live `cpal` output device switcher, playback speed (`0.50x`–`2.00x`), Shuffle, Repeat Off/All/One |
-| **Library & Search** | Direct SoundCloud Track Search with pagination, Liked Tracks with instant filter and Like/Unlike sync, Playlists grid and detail view with batch track hydration, editable playback Queue |
+| **Library, Search & Profiles** | Track & **Artists / Users** search with pagination, full **Artist Profile** view (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, Follow toggle), Liked Tracks with instant filter and Like/Unlike sync, Playlists grid and shared detail hero, editable playback Queue |
 | **Appearance** | Liquid Glass floating islands (`20px`/`22px` radii, specular rims, smooth transitions), animated 3-color drifting cover backdrop (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, brightness slider, Dynamic cover-extracted or fixed accent colors, Compact/Cozy row density, frameless titlebar |
 | **Windows Integration** | Zero-spin System Tray (`ControlFlow::Wait`, GPU texture release & working-set trim on hide) with minimize-on-close, global hardware Media Keys & Windows SMTC overlay, custom embedded `.exe` icon, portable `config.json` mode, automatic `crash.log` diagnostics |
 
@@ -64,17 +73,15 @@ Real-time RBJ biquad filter bank with live frequency-response graph, click-free 
 1. Download `motly-scl.exe` from the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) (single portable Windows x64 executable, no installer required).
 2. Run `motly-scl.exe`. You can search and play public tracks immediately, or sign in to access your Liked Tracks, Playlists, and SoundCloud Go+ HQ streams.
 
-### Signing In with `oauth_token`
+### Signing In (1-Click Browser Allow or Token)
 
-MotlySCL authenticates directly with SoundCloud without embedding a browser:
+Open **Settings -> Account & General** (or click the **Sign in with SoundCloud** button from Liked Tracks / Playlists) and choose any method:
 
-1. Open [soundcloud.com](https://soundcloud.com) in your browser and log in to your account.
-2. Press `F12` to open Developer Tools.
-3. Go to **Application** (Chrome/Edge) or **Storage** (Firefox) -> **Cookies** -> `https://soundcloud.com`.
-4. Copy the value of the `oauth_token` cookie (format `2-xxxxxx-xxxxxxxx-xxxxxxxxxxxxxx`).
-5. In MotlySCL, open **Settings -> Account & General**, paste the token, and click **Sign In**.
+1. **1-Click Browser Allow (Recommended):** Click **Sign in with SoundCloud (Browser Allow)** to open SoundCloud's authorization page in your default browser, approve access, and let MotlySCL sign in automatically without opening DevTools.
+2. **Auto-Import Browser Cookie:** Click **Auto-Import Firefox Cookie** to import an existing `oauth_token` from Firefox, Zen, LibreWolf, Floorp, or Waterfox profiles.
+3. **Direct `oauth_token` / Smart Paste (F12 Fallback):** Log in at [soundcloud.com](https://soundcloud.com), press `F12` -> **Application** (Chrome/Edge) or **Storage** (Firefox) -> **Cookies**, copy `oauth_token` (or copy any Cookie header / cURL / JSON snippet), paste it into the input box, and click **Sign In**.
 
-Your token is saved locally in `%APPDATA%\MotlySCL\MotlySCL\config\config.json` (or beside `motly-scl.exe` if you create an empty `config.json` next to the binary for portable mode).
+Your credentials are saved locally in `%APPDATA%\MotlySCL\MotlySCL\config\config.json` (or beside `motly-scl.exe` if you create an empty `config.json` next to the binary for portable mode).
 
 ---
 

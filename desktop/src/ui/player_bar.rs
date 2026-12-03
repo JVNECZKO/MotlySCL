@@ -61,6 +61,7 @@ pub struct PlayerBarAction {
     pub toggle_now_playing: bool,
     pub open_queue: bool,
     pub open_audio_settings: bool,
+    pub open_artist: Option<u64>,
 }
 
 pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> PlayerBarAction {
@@ -372,6 +373,28 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     TEXT_SECONDARY,
                     max_text_w - if props.quality.is_some() { 68.0 } else { 0.0 },
                 );
+                if let Some(aid) = track.artist_id.filter(|&id| id > 0) {
+                    let aresp = ui
+                        .interact(
+                            artist_rect.expand2(vec2(2.0, 2.0)),
+                            Id::new(("motly_bar_artist", track.id)),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(format!("View {} profile", track.artist));
+                    if aresp.hovered() {
+                        ui.painter().line_segment(
+                            [
+                                pos2(artist_rect.left(), artist_rect.bottom() - 1.0),
+                                pos2(artist_rect.right(), artist_rect.bottom() - 1.0),
+                            ],
+                            Stroke::new(1.0_f32, with_alpha(props.accent, 0.78)),
+                        );
+                    }
+                    if aresp.clicked() {
+                        action.open_artist = Some(aid);
+                    }
+                }
 
                 let mut text_right = title_rect.right().max(artist_rect.right());
                 if let Some(q) = props.quality {

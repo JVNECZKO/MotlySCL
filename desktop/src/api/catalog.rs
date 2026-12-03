@@ -14,32 +14,34 @@ pub fn normalize_nfc(raw: &str) -> String {
 }
 
 #[derive(Debug, Deserialize)]
-struct RawUserDto {
-    username: Option<String>,
-    avatar_url: Option<String>,
+pub(crate) struct RawUserDto {
+    pub id: Option<u64>,
+    pub urn: Option<String>,
+    pub username: Option<String>,
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct RawPublisherMetaDto {
-    artist: Option<String>,
+pub(crate) struct RawPublisherMetaDto {
+    pub artist: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct RawTrackDto {
-    id: u64,
-    urn: Option<String>,
-    title: Option<String>,
-    duration: Option<u64>,
-    full_duration: Option<u64>,
-    artwork_url: Option<String>,
-    permalink_url: Option<String>,
-    track_authorization: Option<String>,
-    policy: Option<String>,
-    monetization_model: Option<String>,
+pub(crate) struct RawTrackDto {
+    pub id: u64,
+    pub urn: Option<String>,
+    pub title: Option<String>,
+    pub duration: Option<u64>,
+    pub full_duration: Option<u64>,
+    pub artwork_url: Option<String>,
+    pub permalink_url: Option<String>,
+    pub track_authorization: Option<String>,
+    pub policy: Option<String>,
+    pub monetization_model: Option<String>,
     #[serde(default)]
-    user_favorite: bool,
-    publisher_metadata: Option<RawPublisherMetaDto>,
-    user: Option<RawUserDto>,
+    pub user_favorite: bool,
+    pub publisher_metadata: Option<RawPublisherMetaDto>,
+    pub user: Option<RawUserDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,20 +64,36 @@ struct TrackLikesResponse {
 }
 
 #[derive(Debug, Deserialize)]
-struct RawPlaylistDto {
-    id: u64,
-    title: Option<String>,
-    artwork_url: Option<String>,
-    track_count: Option<usize>,
-    user: Option<RawUserDto>,
+struct PagedTrackPageResponse {
     #[serde(default)]
-    tracks: Vec<RawTrackDto>,
+    collection: Vec<RawTrackDto>,
+    #[serde(default)]
+    page: usize,
+    #[serde(default)]
+    has_more: bool,
 }
 
 #[derive(Debug, Deserialize)]
-struct PlaylistsResponse {
+struct PagedPlaylistPageResponse {
     #[serde(default)]
     collection: Vec<RawPlaylistDto>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RawPlaylistDto {
+    pub id: u64,
+    pub title: Option<String>,
+    pub artwork_url: Option<String>,
+    pub track_count: Option<usize>,
+    pub user: Option<RawUserDto>,
+    #[serde(default)]
+    pub tracks: Vec<RawTrackDto>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct PlaylistsResponse {
+    #[serde(default)]
+    pub collection: Vec<RawPlaylistDto>,
 }
 
 /// Rewrites SoundCloud artwork URLs to `-t200x200.jpg` so thumbnails stay tiny (~10 KB).
@@ -102,7 +120,7 @@ pub fn compact_artwork_url(url: Option<&str>) -> Option<String> {
     Some(raw.to_string())
 }
 
-fn map_raw_track(raw: RawTrackDto, force_liked: bool) -> Option<Track> {
+pub(crate) fn map_raw_track(raw: RawTrackDto, force_liked: bool) -> Option<Track> {
     let title = normalize_nfc(raw.title.as_deref()?);
     if title.is_empty() {
         return None;
@@ -126,6 +144,20 @@ fn map_raw_track(raw: RawTrackDto, force_liked: bool) -> Option<Track> {
         .or(uploader)
         .unwrap_or_else(|| "Unknown Artist".to_string());
 
+    let artist_id = raw.user.as_ref().and_then(|u| u.id).or_else(|| {
+        raw.user
+            .as_ref()
+            .and_then(|u| u.urn.as_deref())
+            .and_then(|urn| urn.rsplit(':').next())
+            .and_then(|s| s.parse::<u64>().ok())
+    });
+    let artist_urn = raw
+        .user
+        .as_ref()
+        .and_then(|u| u.urn.clone())
+        .or_else(|| artist_id.map(|id| format!("soundcloud:users:{id}")));
+    let artist_avatar_url = compact_artwork_url(raw.user.as_ref().and_then(|u| u.avatar_url.as_deref()));
+
     let avatar = raw.user.as_ref().and_then(|u| u.avatar_url.as_deref());
     let artwork_url = compact_artwork_url(raw.artwork_url.as_deref().or(avatar));
 
@@ -148,6 +180,9 @@ fn map_raw_track(raw: RawTrackDto, force_liked: bool) -> Option<Track> {
             .unwrap_or_else(|| format!("soundcloud:tracks:{}", raw.id)),
         title,
         artist,
+        artist_id,
+        artist_urn,
+        artist_avatar_url,
         duration_ms,
         artwork_url,
         permalink_url: raw.permalink_url,
@@ -155,6 +190,55 @@ fn map_raw_track(raw: RawTrackDto, force_liked: bool) -> Option<Track> {
         is_go_plus,
         liked: force_liked || raw.user_favorite,
     })
+}
+
+pub(crate) fn map_playlists_from_dtos(items: Vec<(RawPlaylistDto, bool)>) -> Vec<Playlist> {
+    let mut seen = HashSet::new();
+    let mut playlists = Vec::new();
+    for (raw, is_album) in items {
+        if !seen.insert(raw.id) {
+            continue;
+        }
+        let creator_id = raw.user.as_ref().and_then(|u| u.id);
+        let creator = raw
+            .user
+            .as_ref()
+            .and_then(|u| u.username.as_deref())
+            .map(normalize_nfc)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Unknown".to_string());
+        let first_art = raw
+            .tracks
+            .first()
+            .and_then(|t| t.artwork_url.as_deref())
+            .or_else(|| raw.user.as_ref().and_then(|u| u.avatar_url.as_deref()));
+        let artwork_url = compact_artwork_url(raw.artwork_url.as_deref().or(first_art));
+        let track_count = raw.track_count.unwrap_or(raw.tracks.len());
+        let tracks: Vec<Track> = raw
+            .tracks
+            .into_iter()
+            .filter_map(|t| map_raw_track(t, false))
+            .collect();
+
+        let pl_title = raw
+            .title
+            .as_deref()
+            .map(normalize_nfc)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Untitled Playlist".to_string());
+
+        playlists.push(Playlist {
+            id: raw.id,
+            title: pl_title,
+            creator,
+            creator_id,
+            is_album,
+            artwork_url,
+            track_count,
+            tracks,
+        });
+    }
+    playlists
 }
 
 impl SoundCloudClient {
@@ -187,6 +271,25 @@ impl SoundCloudClient {
         user_id: u64,
         next_href: Option<&str>,
     ) -> Result<(Vec<Track>, Option<String>), String> {
+        if !self.has_direct_token().await && self.current_session_id().await.is_some() {
+            let page = next_href
+                .and_then(|h| h.strip_prefix("scnative_page:"))
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            let path = format!("/me/likes/tracks?limit=50&page={page}");
+            let resp: PagedTrackPageResponse =
+                self.scnative_request_json(Method::GET, &path, None).await?;
+            let tracks = resp
+                .collection
+                .into_iter()
+                .filter_map(|t| map_raw_track(t, true))
+                .collect();
+            let next = resp
+                .has_more
+                .then(|| format!("scnative_page:{}", resp.page + 1));
+            return Ok((tracks, next));
+        }
+
         let url = match next_href {
             Some(next) if !next.is_empty() => next.to_string(),
             _ => format!("{SC_API_V2}/users/{user_id}/track_likes?limit=50&linked_partitioning=1"),
@@ -206,15 +309,45 @@ impl SoundCloudClient {
         track_id: u64,
         liked: bool,
     ) -> Result<(), String> {
-        if !self.has_token().await {
-            return Err("Sign in with oauth_token to like tracks".to_string());
+        if self.has_direct_token().await {
+            let url = format!("{SC_API_V2}/users/{user_id}/track_likes/{track_id}");
+            let method = if liked { Method::PUT } else { Method::DELETE };
+            return self.api_send_empty(method, &url).await;
         }
-        let url = format!("{SC_API_V2}/users/{user_id}/track_likes/{track_id}");
-        let method = if liked { Method::PUT } else { Method::DELETE };
-        self.api_send_empty(method, &url).await
+        if self.current_session_id().await.is_some() {
+            let path = format!("/likes/tracks/soundcloud%3Atracks%3A{track_id}");
+            let method = if liked { Method::POST } else { Method::DELETE };
+            return self.scnative_send_empty(method, &path).await;
+        }
+        Err("Sign in to like tracks".to_string())
     }
 
     pub async fn fetch_playlists(&self, user_id: u64) -> Result<Vec<Playlist>, String> {
+        if !self.has_direct_token().await && self.current_session_id().await.is_some() {
+            let (own, liked) = tokio::join!(
+                self.scnative_request_json::<PagedPlaylistPageResponse>(
+                    Method::GET,
+                    "/me/playlists?limit=50&page=0",
+                    None,
+                ),
+                self.scnative_request_json::<PagedPlaylistPageResponse>(
+                    Method::GET,
+                    "/me/likes/playlists?limit=50&page=0",
+                    None,
+                ),
+            );
+            let mut items = Vec::new();
+            if let Ok(r) = own {
+                items.extend(r.collection.into_iter().map(|p| (p, false)));
+            }
+            if let Ok(r) = liked {
+                items.extend(r.collection.into_iter().map(|p| (p, false)));
+            }
+            if !items.is_empty() {
+                return Ok(map_playlists_from_dtos(items));
+            }
+        }
+
         let url = format!(
             "{SC_API_V2}/users/{user_id}/playlists/liked_and_owned?limit=50&linked_partitioning=1"
         );
@@ -231,49 +364,9 @@ impl SoundCloudClient {
             }
         };
 
-        let mut seen = HashSet::new();
-        let mut playlists = Vec::new();
-        for raw in resp.collection {
-            if !seen.insert(raw.id) {
-                continue;
-            }
-            let creator = raw
-                .user
-                .as_ref()
-                .and_then(|u| u.username.as_deref())
-                .map(normalize_nfc)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "Unknown".to_string());
-            let first_art = raw
-                .tracks
-                .first()
-                .and_then(|t| t.artwork_url.as_deref())
-                .or_else(|| raw.user.as_ref().and_then(|u| u.avatar_url.as_deref()));
-            let artwork_url = compact_artwork_url(raw.artwork_url.as_deref().or(first_art));
-            let track_count = raw.track_count.unwrap_or(raw.tracks.len());
-            let tracks: Vec<Track> = raw
-                .tracks
-                .into_iter()
-                .filter_map(|t| map_raw_track(t, false))
-                .collect();
-
-            let pl_title = raw
-                .title
-                .as_deref()
-                .map(normalize_nfc)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "Untitled Playlist".to_string());
-
-            playlists.push(Playlist {
-                id: raw.id,
-                title: pl_title,
-                creator,
-                artwork_url,
-                track_count,
-                tracks,
-            });
-        }
-        Ok(playlists)
+        Ok(map_playlists_from_dtos(
+            resp.collection.into_iter().map(|p| (p, false)).collect(),
+        ))
     }
 
     /// Loads a playlist and batch-hydrates SoundCloud stub tracks (`/tracks?ids=...`)

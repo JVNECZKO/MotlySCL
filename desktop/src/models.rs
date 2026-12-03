@@ -4,11 +4,35 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     pub id: u64,
+    #[serde(default)]
+    pub urn: Option<String>,
     pub username: String,
     pub avatar_url: Option<String>,
     pub permalink_url: Option<String>,
     pub subscription_plan: Option<String>,
     pub is_go_plus: bool,
+}
+
+/// Public artist / creator profile displayed in the clickable Profile View and People Search.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserProfile {
+    pub id: u64,
+    pub urn: String,
+    pub username: String,
+    pub full_name: String,
+    pub description: Option<String>,
+    pub city: Option<String>,
+    pub country_code: Option<String>,
+    pub avatar_url: Option<String>,
+    pub banner_url: Option<String>,
+    pub permalink_url: Option<String>,
+    pub followers_count: u64,
+    pub followings_count: u64,
+    pub track_count: u64,
+    pub playlist_count: u64,
+    pub likes_count: u64,
+    pub verified: bool,
+    pub is_following: bool,
 }
 
 /// Core track metadata displayed in track lists and the player bar.
@@ -18,6 +42,12 @@ pub struct Track {
     pub urn: String,
     pub title: String,
     pub artist: String,
+    #[serde(default)]
+    pub artist_id: Option<u64>,
+    #[serde(default)]
+    pub artist_urn: Option<String>,
+    #[serde(default)]
+    pub artist_avatar_url: Option<String>,
     pub duration_ms: u64,
     pub artwork_url: Option<String>,
     pub permalink_url: Option<String>,
@@ -32,9 +62,31 @@ pub struct Playlist {
     pub id: u64,
     pub title: String,
     pub creator: String,
+    #[serde(default)]
+    pub creator_id: Option<u64>,
+    #[serde(default)]
+    pub is_album: bool,
     pub artwork_url: Option<String>,
     pub track_count: usize,
     pub tracks: Vec<Track>,
+}
+
+/// Search target filter inside the Search page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchMode {
+    #[default]
+    Tracks,
+    Users,
+}
+
+/// Sub-tabs inside a viewed artist / user profile page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProfileTab {
+    #[default]
+    Popular,
+    Tracks,
+    Playlists,
+    Likes,
 }
 
 /// Primary sidebar navigation destinations.
@@ -136,12 +188,54 @@ pub enum AppEvent {
         client_id: Option<String>,
     },
     AuthFailed(String),
+    OAuthLoginUrlReady {
+        auth_url: String,
+        flow_gen: u64,
+    },
+    OAuthSessionCompleted {
+        session_id: String,
+        user: User,
+        flow_gen: u64,
+    },
     SearchResults {
         tracks: Vec<Track>,
         has_more: bool,
         append: bool,
     },
     SearchFailed(String),
+    UserSearchResults {
+        users: Vec<UserProfile>,
+        has_more: bool,
+        append: bool,
+    },
+    UserSearchFailed(String),
+    ProfileLoaded {
+        user_id: u64,
+        profile: Box<UserProfile>,
+        popular: Vec<Track>,
+        tracks: Vec<Track>,
+        tracks_next: Option<String>,
+        playlists: Vec<Playlist>,
+    },
+    ProfileFailed {
+        user_id: u64,
+        error: String,
+    },
+    ProfileTracksPage {
+        user_id: u64,
+        tracks: Vec<Track>,
+        next_href: Option<String>,
+    },
+    ProfileLikesPage {
+        user_id: u64,
+        tracks: Vec<Track>,
+        next_href: Option<String>,
+    },
+    FollowToggleResult {
+        user_id: u64,
+        is_following: bool,
+        error: Option<String>,
+    },
     LikesLoaded {
         tracks: Vec<Track>,
         next_href: Option<String>,

@@ -1,11 +1,17 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use reqwest::header::{AUTHORIZATION, CONTENT_RANGE, RANGE};
+use reqwest::header::{AUTHORIZATION, CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use reqwest::{Client, Method, StatusCode};
 use serde::Deserialize;
 use url::Url;
 
+use crate::api::drm_fallback::{stream_go_plus_fallback, FallbackTrackMeta};
+use crate::api::hls_crypto::{
+    decrypt_aes128_cbc_pkcs7, parse_ext_x_key, resolve_master_m3u8_variant, segment_iv,
+    unwrap_mpeg_ts_audio, HlsKeyDirective,
+};
 use crate::api::{SoundCloudClient, SC_API_V2};
 use crate::models::StreamQuality;
 
@@ -56,11 +62,13 @@ pub struct HlsSegment {
     pub url: String,
     pub start_secs: f64,
     pub duration_secs: f64,
+    pub key: HlsKeyDirective,
 }
 
 #[derive(Debug, Clone)]
 pub struct HlsPlaylist {
     pub init_url: Option<String>,
+    pub media_sequence: u64,
     pub segments: Vec<HlsSegment>,
 }
 
@@ -68,6 +76,25 @@ pub struct HlsPlaylist {
 pub struct OffsetStreamOutcome {
     pub quality: StreamQuality,
     pub is_complete_from_zero: bool,
+}
+
+/// Checks whether initial bytes match a supported unencrypted audio container / frame sync
+/// (rejecting HTML errors, JSON blobs, and CENC DRM `enca`/`sinf` atoms).
+pub fn is_streamable_audio_prefix(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 {
+        return false;
+    }
+    let head = &bytes[..bytes.len().min(2048)];
+    if head.windows(4).any(|w| matches!(w, b"enca" | b"sinf" | b"tenc")) {
+        return false;
+    }
+    head.starts_with(b"ID3")
+        || (head[0] == 0xff && (head[1] & 0xe0) == 0xe0)
+        || head.get(4..8) == Some(b"ftyp")
+        || head.starts_with(b"OggS")
+        || head.starts_with(b"RIFF")
+        || head.starts_with(b"fLaC")
+        || head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
 }
 
 pub fn build_transcoding_target(
@@ -91,30 +118,35 @@ pub fn build_transcoding_target(
 fn transcoding_priority(t: &Transcoding, prefer_hq: bool, prefer_hls_for_seek: bool) -> (u8, u8) {
     let preset = t.preset.as_deref().unwrap_or("");
     let is_hq_flag = t.quality.as_deref() == Some("hq");
-    let is_progressive =
-        t.format.as_ref().and_then(|f| f.protocol.as_deref()) == Some("progressive");
+    let proto = t
+        .format
+        .as_ref()
+        .and_then(|f| f.protocol.as_deref())
+        .unwrap_or("");
+    let is_progressive = proto == "progressive";
+    let is_aes = proto == "encrypted-hls" || t.url.contains("/encrypted-hls");
 
     let quality_rank = if prefer_hq {
         if preset == "aac_256k" || is_hq_flag {
             0
         } else if preset == "aac_160k" {
             1
-        } else if preset == "mp3_1_0" {
+        } else if preset.starts_with("mp3_") {
             2
-        } else if preset == "opus_0_0" {
+        } else if preset.starts_with("opus_") {
             3
-        } else if preset == "abr_sq" {
+        } else if preset == "aac_96k" || preset.starts_with("aac_") {
             4
         } else {
             5
         }
-    } else if preset == "mp3_1_0" {
+    } else if preset.starts_with("mp3_") {
         0
     } else if preset == "aac_160k" {
         1
-    } else if preset == "opus_0_0" {
+    } else if preset.starts_with("opus_") {
         2
-    } else if preset == "abr_sq" {
+    } else if preset == "aac_96k" || preset.starts_with("aac_") {
         3
     } else if preset == "aac_256k" || is_hq_flag {
         4
@@ -122,7 +154,9 @@ fn transcoding_priority(t: &Transcoding, prefer_hq: bool, prefer_hls_for_seek: b
         5
     };
 
-    let protocol_rank = if prefer_hls_for_seek {
+    let protocol_rank = if is_aes {
+        2
+    } else if prefer_hls_for_seek {
         if is_progressive { 1 } else { 0 }
     } else if is_progressive {
         0
@@ -133,9 +167,17 @@ fn transcoding_priority(t: &Transcoding, prefer_hq: bool, prefer_hls_for_seek: b
 }
 
 #[cfg(test)]
-/// Drops encrypted/snipped/preview streams and sorts playable transcodings by quality.
+/// Filters CENC DRM (`ctr-`/`cbc-`), snipped previews, and `abr_*` master playlists,
+/// while allowing AES-128 `encrypted-hls` and sorting by audio quality.
 pub fn rank_transcodings(transcodings: &[Transcoding], prefer_hq: bool) -> Vec<&Transcoding> {
     rank_transcodings_inner(transcodings, prefer_hq, false)
+}
+
+fn is_hardware_drm_protocol(proto: &str, url: &str) -> bool {
+    proto.starts_with("ctr-")
+        || proto.starts_with("cbc-")
+        || url.contains("/ctr-encrypted-hls")
+        || url.contains("/cbc-encrypted-hls")
 }
 
 fn rank_transcodings_inner(
@@ -146,15 +188,35 @@ fn rank_transcodings_inner(
     let mut candidates: Vec<&Transcoding> = transcodings
         .iter()
         .filter(|t| {
-            let encrypted = t
+            let proto = t
                 .format
                 .as_ref()
                 .and_then(|f| f.protocol.as_deref())
-                .unwrap_or("")
-                .contains("encrypted");
-            !encrypted && !t.snipped.unwrap_or(false) && !t.url.contains("/preview")
+                .unwrap_or("");
+            let preset = t.preset.as_deref().unwrap_or("");
+            !is_hardware_drm_protocol(proto, &t.url)
+                && !t.snipped.unwrap_or(false)
+                && !t.url.contains("/preview")
+                && !preset.starts_with("abr")
         })
         .collect();
+
+    if candidates.is_empty() {
+        // Fallback only if SoundCloud literally offered nothing except `abr_*` non-DRM.
+        candidates = transcodings
+            .iter()
+            .filter(|t| {
+                let proto = t
+                    .format
+                    .as_ref()
+                    .and_then(|f| f.protocol.as_deref())
+                    .unwrap_or("");
+                !is_hardware_drm_protocol(proto, &t.url)
+                    && !t.snipped.unwrap_or(false)
+                    && !t.url.contains("/preview")
+            })
+            .collect();
+    }
 
     candidates.sort_by_key(|t| transcoding_priority(t, prefer_hq, prefer_hls_for_seek));
     candidates
@@ -164,23 +226,36 @@ fn quality_for_transcoding(t: &Transcoding) -> StreamQuality {
     match t.preset.as_deref() {
         Some("aac_256k") => StreamQuality::Hq256,
         Some("aac_160k") => StreamQuality::Hq160,
-        Some("mp3_1_0") => StreamQuality::SqMp3,
-        Some("opus_0_0") => StreamQuality::SqOpus,
+        Some(p) if p.starts_with("mp3_") => StreamQuality::SqMp3,
+        Some(p) if p.starts_with("opus_") => StreamQuality::SqOpus,
         _ if t.quality.as_deref() == Some("hq") => StreamQuality::Hq256,
         _ => StreamQuality::Standard,
     }
 }
 
-/// Parses an HLS `.m3u8` playlist preserving exact `#EXTINF` timestamps for instant segment seek.
+/// Parses an HLS `.m3u8` playlist preserving exact `#EXTINF` timestamps, `#EXT-X-MEDIA-SEQUENCE`,
+/// and per-segment `#EXT-X-KEY` encryption directives for instant segment seeking and AES-128 decrypt.
 pub fn parse_m3u8_timed(content: &str, base_url: &str) -> HlsPlaylist {
     let base = Url::parse(base_url).unwrap_or_else(|_| Url::parse("https://localhost").unwrap());
     let mut init_url = None;
+    let mut media_sequence = 0u64;
+    let mut current_key = HlsKeyDirective::None;
     let mut segments = Vec::new();
     let mut next_dur: Option<f64> = None;
     let mut elapsed = 0.0f64;
 
     for raw_line in content.lines() {
         let line = raw_line.trim();
+        if let Some(seq_str) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            if let Ok(seq) = seq_str.trim().parse::<u64>() {
+                media_sequence = seq;
+            }
+            continue;
+        }
+        if let Some(dir) = parse_ext_x_key(line, &base) {
+            current_key = dir;
+            continue;
+        }
         if let Some(start) = line.find("#EXT-X-MAP:URI=\"") {
             let rest = &line[start + 16..];
             if let Some(end) = rest.find('"') {
@@ -205,11 +280,16 @@ pub fn parse_m3u8_timed(content: &str, base_url: &str) -> HlsPlaylist {
             url: resolve_url(line, &base),
             start_secs: elapsed,
             duration_secs: dur,
+            key: current_key.clone(),
         });
         elapsed += dur;
     }
 
-    HlsPlaylist { init_url, segments }
+    HlsPlaylist {
+        init_url,
+        media_sequence,
+        segments,
+    }
 }
 
 #[cfg(test)]
@@ -324,19 +404,129 @@ async fn fetch_segment_with_retry(client: &Client, url: &str) -> Result<Vec<u8>,
     }
 }
 
+async fn fetch_hls_aes_key(sc: &SoundCloudClient, key_url: &str) -> Result<[u8; 16], String> {
+    let mut req = sc.http.get(key_url);
+    let is_sc_host = Url::parse(key_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.ends_with("soundcloud.com")))
+        .unwrap_or(false);
+    if is_sc_host {
+        if let Some(tok) = sc.oauth_token_value().await {
+            req = req.header(AUTHORIZATION, format!("OAuth {tok}"));
+        }
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("HLS key request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HLS key HTTP {}", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("HLS key body failed: {e}"))?;
+    if bytes.len() != 16 {
+        return Err(format!("Invalid AES-128 key length: {}", bytes.len()));
+    }
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&bytes);
+    Ok(key)
+}
+
 fn parse_content_range_total(header_val: &str) -> Option<u64> {
     let slash = header_val.rfind('/')?;
     header_val[slash + 1..].trim().parse::<u64>().ok()
 }
 
-async fn stream_progressive_from_offset(
+pub async fn stream_progressive_from_offset(
     client: &Client,
     url: &str,
     start_offset_secs: f64,
     duration_hint_secs: f64,
     sink: &dyn StreamSink,
 ) -> Result<(f64, bool), String> {
-    if start_offset_secs <= 0.5 || duration_hint_secs <= 1.0 {
+    let mut allow_byte_range = start_offset_secs > 0.5 && duration_hint_secs > 1.0;
+
+    if allow_byte_range {
+        // Probe first 512 bytes: MP4 (`ftyp`) & Ogg require their byte-0 headers, whereas
+        // MP3/ADTS frames can resync cleanly from an arbitrary HTTP 206 byte offset.
+        let probe = client
+            .get(url)
+            .header(RANGE, "bytes=0-511")
+            .send()
+            .await
+            .map_err(|e| format!("Range probe error: {e}"))?;
+
+        if probe.status() == StatusCode::PARTIAL_CONTENT {
+            let total_bytes = probe
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range_total)
+                .unwrap_or(0);
+            let ct = probe
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let head = probe.bytes().await.unwrap_or_default();
+            let is_mp4_or_ogg = ct.contains("mp4")
+                || ct.contains("ogg")
+                || head.get(4..8) == Some(b"ftyp")
+                || head.starts_with(b"OggS")
+                || head.starts_with(b"fLaC");
+
+            if !is_mp4_or_ogg && total_bytes >= 64 * 1024 {
+                let frac = (start_offset_secs / duration_hint_secs).clamp(0.0, 0.97);
+                let byte_offset = (frac * total_bytes as f64) as u64;
+                let resp = client
+                    .get(url)
+                    .header(RANGE, format!("bytes={byte_offset}-"))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Range stream error: {e}"))?;
+
+                if resp.status() == StatusCode::PARTIAL_CONTENT {
+                    let remaining = resp.content_length().unwrap_or(0);
+                    sink.on_reset();
+                    sink.on_stream_origin(start_offset_secs, false);
+                    sink.on_start(remaining);
+
+                    let mut synced = false;
+                    let mut received = 0u64;
+                    let mut body = resp.bytes_stream();
+                    while let Some(chunk) = body.next().await {
+                        let chunk = chunk.map_err(|e| format!("Progressive read error: {e}"))?;
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        if !synced {
+                            if let Some(off) = find_mp3_frame_sync(&chunk) {
+                                synced = true;
+                                let tail = &chunk[off..];
+                                if !tail.is_empty() {
+                                    received += tail.len() as u64;
+                                    sink.on_chunk(tail)?;
+                                }
+                            }
+                        } else {
+                            received += chunk.len() as u64;
+                            sink.on_chunk(&chunk)?;
+                        }
+                    }
+                    if received > 0 {
+                        return Ok((start_offset_secs, false));
+                    }
+                }
+            }
+        }
+        // Container needs byte-0 (`Moov`) or range unsupported -> fall back to byte-0 full download.
+        allow_byte_range = false;
+    }
+
+    if !allow_byte_range {
         let resp = send_media_ok(client, url).await?;
         let total = resp.content_length().unwrap_or(0);
         sink.on_reset();
@@ -344,11 +534,18 @@ async fn stream_progressive_from_offset(
         sink.on_start(total);
 
         let mut received = 0u64;
+        let mut header_checked = false;
         let mut body = resp.bytes_stream();
         while let Some(chunk) = body.next().await {
             let chunk = chunk.map_err(|e| format!("Progressive read error: {e}"))?;
             if chunk.is_empty() {
                 continue;
+            }
+            if !header_checked {
+                header_checked = true;
+                if !is_streamable_audio_prefix(&chunk) {
+                    return Err("Progressive stream did not start with valid audio".to_string());
+                }
             }
             received += chunk.len() as u64;
             sink.on_chunk(&chunk)?;
@@ -363,87 +560,26 @@ async fn stream_progressive_from_offset(
         return Ok((0.0, true));
     }
 
-    // Probe total size cheaply using a 1-byte Range request so we can jump straight to `target_byte`.
-    let probe = client
-        .get(url)
-        .header(RANGE, "bytes=0-0")
-        .send()
-        .await
-        .map_err(|e| format!("Range probe error: {e}"))?;
-
-    let total_bytes = if probe.status() == StatusCode::PARTIAL_CONTENT {
-        probe
-            .headers()
-            .get(CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(parse_content_range_total)
-            .unwrap_or(0)
-    } else {
-        probe.content_length().unwrap_or(0)
-    };
-    drop(probe);
-
-    if total_bytes < 64 * 1024 {
-        return Err("Range seek unsupported on progressive stream".to_string());
-    }
-
-    let frac = (start_offset_secs / duration_hint_secs).clamp(0.0, 0.97);
-    let byte_offset = (frac * total_bytes as f64) as u64;
-    let resp = client
-        .get(url)
-        .header(RANGE, format!("bytes={byte_offset}-"))
-        .send()
-        .await
-        .map_err(|e| format!("Range stream error: {e}"))?;
-
-    if resp.status() != StatusCode::PARTIAL_CONTENT {
-        return Err(format!("Expected 206 Partial Content, got {}", resp.status()));
-    }
-
-    let remaining = resp.content_length().unwrap_or(0);
-    sink.on_reset();
-    sink.on_stream_origin(start_offset_secs, false);
-    sink.on_start(remaining);
-
-    let mut synced = false;
-    let mut received = 0u64;
-    let mut body = resp.bytes_stream();
-    while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|e| format!("Progressive read error: {e}"))?;
-        if chunk.is_empty() {
-            continue;
-        }
-        if !synced {
-            if let Some(off) = find_mp3_frame_sync(&chunk) {
-                synced = true;
-                let tail = &chunk[off..];
-                if !tail.is_empty() {
-                    received += tail.len() as u64;
-                    sink.on_chunk(tail)?;
-                }
-                continue;
-            }
-        } else {
-            received += chunk.len() as u64;
-            sink.on_chunk(&chunk)?;
-        }
-    }
-
-    if received == 0 {
-        return Err("Empty byte-ranged stream".to_string());
-    }
-    Ok((start_offset_secs, false))
+    unreachable!()
 }
 
-async fn stream_hls_from_offset(
-    client: &Client,
+pub async fn stream_hls_from_offset(
+    sc: &SoundCloudClient,
     m3u8_url: &str,
     start_offset_secs: f64,
     sink: &dyn StreamSink,
 ) -> Result<(f64, bool), String> {
-    let m3u8_bytes = fetch_segment_with_retry(client, m3u8_url).await?;
-    let m3u8_text = String::from_utf8_lossy(&m3u8_bytes);
-    let playlist = parse_m3u8_timed(&m3u8_text, m3u8_url);
+    let mut playlist_url = m3u8_url.to_string();
+    let m3u8_bytes = fetch_segment_with_retry(&sc.http, &playlist_url).await?;
+    let mut m3u8_text = String::from_utf8_lossy(&m3u8_bytes).into_owned();
+
+    if let Some(variant_url) = resolve_master_m3u8_variant(&m3u8_text, &playlist_url) {
+        let variant_bytes = fetch_segment_with_retry(&sc.http, &variant_url).await?;
+        playlist_url = variant_url;
+        m3u8_text = String::from_utf8_lossy(&variant_bytes).into_owned();
+    }
+
+    let playlist = parse_m3u8_timed(&m3u8_text, &playlist_url);
     if playlist.segments.is_empty() {
         return Err("No HLS segments found in playlist".to_string());
     }
@@ -452,21 +588,53 @@ async fn stream_hls_from_offset(
         find_hls_segment_index(&playlist.segments, start_offset_secs);
     let is_complete = start_idx == 0;
 
+    // Validate encryption method up front so Widevine/FairPlay CENC falls back immediately.
+    let mut key_cache: HashMap<String, [u8; 16]> = HashMap::new();
+    for seg in &playlist.segments[start_idx..] {
+        match &seg.key {
+            HlsKeyDirective::UnsupportedDrm(m) => {
+                return Err(format!("Unsupported HLS DRM method: {m}"));
+            }
+            HlsKeyDirective::Aes128 { uri, .. } if !key_cache.contains_key(uri) => {
+                let key = fetch_hls_aes_key(sc, uri).await?;
+                key_cache.insert(uri.clone(), key);
+            }
+            _ => {}
+        }
+    }
+
     sink.on_reset();
     sink.on_stream_origin(actual_start_secs, is_complete);
     sink.on_start(0);
 
+    let mut emitted_audio_header = false;
     if let Some(ref init) = playlist.init_url {
-        let init_data = fetch_segment_with_retry(client, init).await?;
-        if init_data.windows(4).any(|w| w == b"enca") {
-            return Err("HLS init segment is CENC encrypted".to_string());
+        let init_data = fetch_segment_with_retry(&sc.http, init).await?;
+        if !is_streamable_audio_prefix(&init_data) {
+            return Err("HLS init segment is encrypted or invalid".to_string());
         }
+        emitted_audio_header = true;
         sink.on_chunk(&init_data)?;
     } else if !is_complete {
         // Check whether segment 0 contains Ogg Opus headers needed when jumping mid-stream.
-        let seg0 = fetch_segment_with_retry(client, &playlist.segments[0].url).await?;
+        let mut seg0 = fetch_segment_with_retry(&sc.http, &playlist.segments[0].url).await?;
+        if let HlsKeyDirective::Aes128 { uri, iv } = &playlist.segments[0].key {
+            let key = if let Some(k) = key_cache.get(uri) {
+                *k
+            } else {
+                let k = fetch_hls_aes_key(sc, uri).await?;
+                key_cache.insert(uri.clone(), k);
+                k
+            };
+            seg0 = decrypt_aes128_cbc_pkcs7(
+                &seg0,
+                &key,
+                &segment_iv(*iv, playlist.media_sequence, 0),
+            )?;
+        }
         if seg0.starts_with(b"OggS") {
             if let Some(hdr) = extract_ogg_header_pages(&seg0) {
+                emitted_audio_header = true;
                 sink.on_chunk(hdr)?;
             } else {
                 return Err("Ogg stream missing Opus header pages for mid-track seek".to_string());
@@ -474,17 +642,19 @@ async fn stream_hls_from_offset(
         }
     }
 
-    let mut inflight: Vec<tokio::task::JoinHandle<Result<Vec<u8>, String>>> = Vec::new();
+    type SegmentFetchTask = (usize, tokio::task::JoinHandle<Result<Vec<u8>, String>>);
+    let mut inflight: Vec<SegmentFetchTask> = Vec::new();
     let mut next_idx = start_idx;
     let total_segs = playlist.segments.len();
 
-    let fill_window = |inflight: &mut Vec<tokio::task::JoinHandle<Result<Vec<u8>, String>>>,
-                       next_idx: &mut usize| {
+    let fill_window = |inflight: &mut Vec<SegmentFetchTask>, next_idx: &mut usize| {
         while *next_idx < total_segs && inflight.len() < HLS_PREFETCH_SEGMENTS {
-            let c = client.clone();
+            let c = sc.http.clone();
             let u = playlist.segments[*next_idx].url.clone();
-            inflight.push(tokio::spawn(
-                async move { fetch_segment_with_retry(&c, &u).await },
+            let idx = *next_idx;
+            inflight.push((
+                idx,
+                tokio::spawn(async move { fetch_segment_with_retry(&c, &u).await }),
             ));
             *next_idx += 1;
         }
@@ -493,24 +663,43 @@ async fn stream_hls_from_offset(
     fill_window(&mut inflight, &mut next_idx);
 
     while !inflight.is_empty() {
-        let handle = inflight.remove(0);
+        let (orig_idx, handle) = inflight.remove(0);
         match handle.await {
-            Ok(Ok(segment)) => {
+            Ok(Ok(mut segment)) => {
+                if let HlsKeyDirective::Aes128 { uri, iv } = &playlist.segments[orig_idx].key {
+                    let key = key_cache
+                        .get(uri)
+                        .ok_or_else(|| "Missing cached AES-128 key".to_string())?;
+                    let computed_iv = segment_iv(*iv, playlist.media_sequence, orig_idx);
+                    segment = decrypt_aes128_cbc_pkcs7(&segment, key, &computed_iv)?;
+                }
+                if let Some(stripped) = unwrap_mpeg_ts_audio(&segment) {
+                    segment = stripped;
+                }
+                if !emitted_audio_header {
+                    if !is_streamable_audio_prefix(&segment) {
+                        for (_, pending) in inflight {
+                            pending.abort();
+                        }
+                        return Err("HLS segment is not decodable audio".to_string());
+                    }
+                    emitted_audio_header = true;
+                }
                 if let Err(e) = sink.on_chunk(&segment) {
-                    for pending in inflight {
+                    for (_, pending) in inflight {
                         pending.abort();
                     }
                     return Err(e);
                 }
             }
             Ok(Err(e)) => {
-                for pending in inflight {
+                for (_, pending) in inflight {
                     pending.abort();
                 }
                 return Err(format!("HLS segment failed: {e}"));
             }
             Err(e) => {
-                for pending in inflight {
+                for (_, pending) in inflight {
                     pending.abort();
                 }
                 return Err(format!("HLS task panicked: {e}"));
@@ -578,68 +767,83 @@ impl SoundCloudClient {
     }
 
     /// Resolves a track's highest-quality available stream from `start_offset_secs`
-    /// (`0.0` for full download, or mid-track HLS segment / HTTP byte-range for instant uncached seek).
+    /// (`0.0` for full download, or mid-track HLS segment / HTTP byte-range for instant seek),
+    /// automatically falling back to `scnative` / `yt-dlp` on DRM-locked Go+ tracks.
+    #[allow(clippy::too_many_arguments)]
     pub async fn stream_track_from_offset(
         &self,
-        track_id: u64,
+        meta: &FallbackTrackMeta,
         prefer_hq: bool,
         start_offset_secs: f64,
         duration_hint_secs: f64,
+        enable_drm_fallback: bool,
         sink: &dyn StreamSink,
     ) -> Result<OffsetStreamOutcome, String> {
-        let track_url = format!("{SC_API_V2}/tracks/{track_id}");
-        let track: ResolvedTrackDto = self.api_request_json(Method::GET, &track_url).await?;
-        let transcodings = track
-            .media
-            .and_then(|m| m.transcodings)
-            .unwrap_or_default();
+        let track_url = format!("{SC_API_V2}/tracks/{}", meta.track_id);
+        let track_res: Result<ResolvedTrackDto, String> =
+            self.api_request_json(Method::GET, &track_url).await;
 
-        let seeking_mid = start_offset_secs > 0.5;
-        let ranked = rank_transcodings_inner(&transcodings, prefer_hq, seeking_mid);
-        if ranked.is_empty() {
-            let has_snipped = transcodings.iter().any(|t| t.snipped.unwrap_or(false));
-            if has_snipped {
-                return Err(
-                    "Track is preview-only; valid SoundCloud Go+ oauth_token required".to_string(),
-                );
-            }
-            return Err("No playable stream transcodings available for track".to_string());
-        }
-
-        let auth = track.track_authorization.as_deref();
         let mut last_err = "All transcodings failed".to_string();
 
-        for t in ranked {
-            let media_url = match self.resolve_transcoding_media_url(&t.url, auth).await {
-                Ok(u) => u,
-                Err(e) => {
-                    last_err = e;
-                    continue;
+        if let Ok(track) = track_res {
+            let transcodings = track
+                .media
+                .and_then(|m| m.transcodings)
+                .unwrap_or_default();
+
+            let seeking_mid = start_offset_secs > 0.5;
+            let ranked = rank_transcodings_inner(&transcodings, prefer_hq, seeking_mid);
+            let auth = track.track_authorization.as_deref();
+
+            for t in ranked {
+                let media_url = match self.resolve_transcoding_media_url(&t.url, auth).await {
+                    Ok(u) => u,
+                    Err(e) => {
+                        last_err = e;
+                        continue;
+                    }
+                };
+                let is_progressive =
+                    t.format.as_ref().and_then(|f| f.protocol.as_deref()) == Some("progressive");
+                let res = if is_progressive {
+                    stream_progressive_from_offset(
+                        &self.http,
+                        &media_url,
+                        start_offset_secs,
+                        duration_hint_secs,
+                        sink,
+                    )
+                    .await
+                } else {
+                    stream_hls_from_offset(self, &media_url, start_offset_secs, sink).await
+                };
+                match res {
+                    Ok((_actual_start_secs, is_complete_from_zero)) => {
+                        return Ok(OffsetStreamOutcome {
+                            quality: quality_for_transcoding(t),
+                            is_complete_from_zero,
+                        });
+                    }
+                    Err(e) => last_err = e,
                 }
-            };
-            let is_progressive =
-                t.format.as_ref().and_then(|f| f.protocol.as_deref()) == Some("progressive");
-            let res = if is_progressive {
-                stream_progressive_from_offset(
-                    &self.http,
-                    &media_url,
-                    start_offset_secs,
-                    duration_hint_secs,
-                    sink,
-                )
-                .await
-            } else {
-                stream_hls_from_offset(&self.http, &media_url, start_offset_secs, sink).await
-            };
-            match res {
-                Ok((_actual_start_secs, is_complete_from_zero)) => {
-                    return Ok(OffsetStreamOutcome {
-                        quality: quality_for_transcoding(t),
-                        is_complete_from_zero,
-                    });
-                }
-                Err(e) => last_err = e,
             }
+        } else if let Err(e) = track_res {
+            last_err = e;
+        }
+
+        // Direct api-v2 transcodings were DRM-protected, snipped, or failed -> invoke Go+ fallback.
+        if let Ok(outcome) = stream_go_plus_fallback(
+            self,
+            meta,
+            prefer_hq,
+            start_offset_secs,
+            duration_hint_secs,
+            sink,
+            enable_drm_fallback,
+        )
+        .await
+        {
+            return Ok(outcome);
         }
 
         Err(last_err)
@@ -668,13 +872,16 @@ mod tests {
     }
 
     #[test]
-    fn rank_transcodings_prioritizes_go_plus_hq_and_filters_snipped_encrypted() {
+    fn rank_transcodings_allows_aes_hls_and_filters_cenc_abr_snipped() {
         let items = vec![
             mk_transcoding("mp3_1_0", "progressive", Some("sq"), false),
+            mk_transcoding("aac_256k", "encrypted-hls", Some("hq"), false),
             mk_transcoding("aac_256k", "hls", Some("hq"), false),
             mk_transcoding("aac_160k", "hls", Some("sq"), false),
             mk_transcoding("opus_0_0", "hls", Some("sq"), false),
-            mk_transcoding("aac_256k", "encrypted-hls", Some("hq"), false),
+            mk_transcoding("abr_sq", "hls", Some("sq"), false),
+            mk_transcoding("aac_256k", "cbc-encrypted-hls", Some("hq"), false),
+            mk_transcoding("aac_256k", "ctr-encrypted-hls", Some("hq"), false),
             mk_transcoding("mp3_1_0", "progressive", Some("sq"), true),
         ];
 
@@ -696,6 +903,7 @@ mod tests {
             presets,
             vec![
                 ("aac_256k", "hls"),
+                ("aac_256k", "encrypted-hls"),
                 ("aac_160k", "hls"),
                 ("mp3_1_0", "progressive"),
                 ("opus_0_0", "hls"),
@@ -740,18 +948,15 @@ seg2.m4s
 
     #[test]
     fn extract_ogg_header_pages_isolates_zero_granule_headers() {
-        // Minimal 2-page synthetic Ogg stream: page 0 (gp=0, 4 bytes body), page 1 (gp=960, 4 bytes body)
         let mut ogg = Vec::new();
-        // Page 0 (header)
         ogg.extend_from_slice(b"OggS");
-        ogg.extend_from_slice(&[0u8; 2]); // ver + type
-        ogg.extend_from_slice(&0u64.to_le_bytes()); // gp = 0
-        ogg.extend_from_slice(&[0u8; 12]); // serial, seq, crc
-        ogg.push(1); // 1 segment
-        ogg.push(4); // seg len 4
+        ogg.extend_from_slice(&[0u8; 2]);
+        ogg.extend_from_slice(&0u64.to_le_bytes());
+        ogg.extend_from_slice(&[0u8; 12]);
+        ogg.push(1);
+        ogg.push(4);
         ogg.extend_from_slice(b"HEAD");
         let header_end = ogg.len();
-        // Page 1 (audio)
         ogg.extend_from_slice(b"OggS");
         ogg.extend_from_slice(&[0u8; 2]);
         ogg.extend_from_slice(&960u64.to_le_bytes());
@@ -763,6 +968,21 @@ seg2.m4s
         let extracted = extract_ogg_header_pages(&ogg).expect("header present");
         assert_eq!(extracted.len(), header_end);
         assert!(extracted.ends_with(b"HEAD"));
+    }
+
+    #[test]
+    fn is_streamable_audio_prefix_rejects_cenc_and_html() {
+        assert!(!is_streamable_audio_prefix(b"<html><body>403</body></html>"));
+        let mut enca = Vec::new();
+        enca.extend_from_slice(&28u32.to_be_bytes());
+        enca.extend_from_slice(b"ftypiso5");
+        enca.extend_from_slice(b"enca");
+        assert!(!is_streamable_audio_prefix(&enca));
+
+        let mut clean = Vec::new();
+        clean.extend_from_slice(&28u32.to_be_bytes());
+        clean.extend_from_slice(b"ftypiso5mp41isom");
+        assert!(is_streamable_audio_prefix(&clean));
     }
 
     #[test]

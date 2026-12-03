@@ -319,6 +319,10 @@ impl<R: Read + Seek> Source for OpusSource<R> {
 
 /// Builds a streaming `rodio::Player` backed by a 64 KB `BufReader` — never loads the full track into RAM.
 ///
+/// Any requested `initial_seek_secs` is executed synchronously on the `Source` **before**
+/// `player.append(...)` (away from the real-time audio callback thread), eliminating the
+/// `Player::try_seek()` channel deadlock inside `rodio 0.22`.
+///
 /// `seekable` MUST be `false` for in-progress live streams (`GrowingReader`, especially HLS fMP4
 /// where `byte_len == 0`): Symphonia's `IsoMp4Reader` errors with `SeekError(Unseekable)` when
 /// `is_seekable == true` without a known `byte_len`, which makes rodio hit `unreachable!()`.
@@ -331,27 +335,37 @@ pub fn create_player_from_reader<R>(
     mixer: &Mixer,
     volume: f32,
     speed: f32,
+    initial_seek_secs: f64,
     eq_params: Arc<EqParams>,
     start_paused: bool,
-) -> Result<(Player, Option<f64>), String>
+) -> Result<(Player, Option<f64>, f64), String>
 where
     R: Read + Seek + Send + Sync + 'static,
 {
-    let player = Player::connect_new(mixer);
-    player.set_volume(volume.clamp(0.0, 1.0));
-    player.set_speed(speed.clamp(0.5, 2.0));
-    if start_paused {
-        player.pause();
-    }
-
     let buffered = BufReader::with_capacity(READ_BUF_CAPACITY, reader);
-    let duration = if opus {
-        let source = catch_unwind(AssertUnwindSafe(|| OpusSource::from_reader(buffered)))
+    let mut applied_seek = 0.0f64;
+
+    if opus {
+        let mut source = catch_unwind(AssertUnwindSafe(|| OpusSource::from_reader(buffered)))
             .map_err(|_| "Opus decoder init panicked".to_string())??;
+        if initial_seek_secs.is_finite() && initial_seek_secs > 0.05 {
+            let seek_res = catch_unwind(AssertUnwindSafe(|| {
+                source.try_seek(Duration::from_secs_f64(initial_seek_secs))
+            }));
+            if matches!(seek_res, Ok(Ok(()))) {
+                applied_seek = initial_seek_secs;
+            }
+        }
         let safe = PanicSafeSource::try_new(source)?;
         let dur = safe.total_duration().map(|d| d.as_secs_f64());
+        let player = Player::connect_new(mixer);
+        player.set_volume(volume.clamp(0.0, 1.0));
+        player.set_speed(speed.clamp(0.5, 2.0));
+        if start_paused {
+            player.pause();
+        }
         player.append(EqSource::new(safe, eq_params));
-        dur
+        Ok((player, dur, applied_seek))
     } else {
         let enable_seek = seekable && byte_len > 0;
         let mut builder = Decoder::builder()
@@ -360,16 +374,28 @@ where
         if byte_len > 0 {
             builder = builder.with_byte_len(byte_len);
         }
-        let source = catch_unwind(AssertUnwindSafe(|| builder.build()))
+        let mut source = catch_unwind(AssertUnwindSafe(|| builder.build()))
             .map_err(|_| "Decoder probe interrupted by stream boundary".to_string())?
             .map_err(|e| format!("Failed to decode stream: {e}"))?;
+        if enable_seek && initial_seek_secs.is_finite() && initial_seek_secs > 0.05 {
+            let seek_res = catch_unwind(AssertUnwindSafe(|| {
+                source.try_seek(Duration::from_secs_f64(initial_seek_secs))
+            }));
+            if matches!(seek_res, Ok(Ok(()))) {
+                applied_seek = initial_seek_secs;
+            }
+        }
         let safe = PanicSafeSource::try_new(source)?;
         let dur = safe.total_duration().map(|d| d.as_secs_f64());
+        let player = Player::connect_new(mixer);
+        player.set_volume(volume.clamp(0.0, 1.0));
+        player.set_speed(speed.clamp(0.5, 2.0));
+        if start_paused {
+            player.pause();
+        }
         player.append(EqSource::new(safe, eq_params));
-        dur
-    };
-
-    Ok((player, duration))
+        Ok((player, dur, applied_seek))
+    }
 }
 
 #[cfg(test)]
@@ -408,6 +434,7 @@ mod tests {
             &mixer,
             0.5,
             1.0,
+            0.0,
             eq,
             true,
         );
@@ -427,10 +454,41 @@ mod tests {
             &mixer,
             0.5,
             1.0,
+            0.0,
             eq,
             true,
         );
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn pre_append_seek_on_valid_mp3_succeeds_without_player_try_seek() {
+        // Build 50 valid silent MPEG-1 Layer 3 frames (44.1 kHz, 128 kbps, Mono => 417 bytes/frame, ~1.306s).
+        let mut mp3 = Vec::with_capacity(50 * 417);
+        for _ in 0..50 {
+            mp3.extend_from_slice(&[0xFF, 0xFB, 0x90, 0xC0]);
+            mp3.resize(mp3.len() + 413, 0);
+        }
+
+        let mixer = test_mixer();
+        let eq = Arc::new(EqParams::default());
+        let len = mp3.len() as u64;
+        let (player, dur, applied_seek) = create_player_from_reader(
+            Cursor::new(mp3),
+            len,
+            true,
+            false,
+            &mixer,
+            0.5,
+            1.25,
+            0.4,
+            eq,
+            true,
+        )
+        .expect("pre-append seek on MP3 must succeed");
+        assert!(dur.unwrap_or(0.0) > 1.0);
+        assert!((applied_seek - 0.4).abs() < 1e-6);
+        player.stop();
     }
 
     struct PanickingSource {

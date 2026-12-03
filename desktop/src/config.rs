@@ -104,9 +104,13 @@ fn default_frameless() -> bool {
 #[serde(default)]
 pub struct AppConfig {
     pub oauth_token: Option<String>,
+    #[serde(default)]
+    pub oauth_session_id: Option<String>,
     pub client_id: Option<String>,
     pub volume: f32,
     pub prefer_hq: bool,
+    #[serde(default = "default_true")]
+    pub enable_drm_fallback: bool,
     pub audio_cache_limit_mb: u64,
 
     // Audio & Equalizer
@@ -137,9 +141,11 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             oauth_token: None,
+            oauth_session_id: None,
             client_id: None,
             volume: DEFAULT_VOLUME,
             prefer_hq: true,
+            enable_drm_fallback: true,
             audio_cache_limit_mb: DEFAULT_CACHE_LIMIT_MB,
             output_device: None,
             playback_speed: 1.0,
@@ -155,6 +161,56 @@ impl Default for AppConfig {
             sidebar_collapsed: false,
         }
     }
+}
+
+/// Smart extractor that pulls a SoundCloud `oauth_token` out of raw tokens,
+/// `OAuth ...` / `Bearer ...` headers, `document.cookie`, JSON payloads, or DevTools cURL text.
+pub fn extract_smart_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // 1. Scan for canonical SoundCloud oauth_token pattern (`2-<uid>-<aid>-<secret>`) anywhere in text.
+    let bytes = trimmed.as_bytes();
+    for (idx, _) in trimmed.match_indices("2-") {
+        if idx > 0 {
+            let prev = bytes[idx - 1];
+            if prev.is_ascii_alphanumeric() || prev == b'-' || prev == b'_' {
+                continue;
+            }
+        }
+        let cand: String = trimmed[idx..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .collect();
+        let parts: Vec<&str> = cand.split('-').collect();
+        if parts.len() >= 4
+            && parts[0] == "2"
+            && parts[1].chars().all(|c| c.is_ascii_digit())
+            && parts[2].chars().all(|c| c.is_ascii_digit())
+            && parts[3].len() >= 6
+        {
+            return Some(cand);
+        }
+    }
+
+    // 2. Key-value cookie/JSON extraction (`oauth_token=...` or `"oauth_token":"..."`).
+    for key in ["oauth_token=", "oauth_token\":", "access_token\":"] {
+        if let Some(pos) = trimmed.find(key) {
+            let rest = trimmed[pos + key.len()..]
+                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ':' | '='));
+            let val: String = rest
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !matches!(c, ';' | '"' | '\'' | ',' | '}'))
+                .collect();
+            if let Some(tok) = normalize_oauth_token(&val) {
+                return Some(tok);
+            }
+        }
+    }
+
+    normalize_oauth_token(trimmed)
 }
 
 /// Normalizes a pasted SoundCloud `oauth_token` by trimming whitespace and
@@ -212,6 +268,11 @@ impl AppConfig {
             .oauth_token
             .as_deref()
             .and_then(normalize_oauth_token);
+        cfg.oauth_session_id = cfg
+            .oauth_session_id
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != "undefined" && s != "null");
         cfg.volume = cfg.volume.clamp(0.0, 1.0);
         cfg.playback_speed = cfg.playback_speed.clamp(0.5, 2.0);
         cfg.bg_brightness = cfg.bg_brightness.clamp(0.4, 1.6);
@@ -267,6 +328,24 @@ mod tests {
         assert_eq!(
             normalize_oauth_token("2-raw-token"),
             Some("2-raw-token".to_string())
+        );
+    }
+
+    #[test]
+    fn extract_smart_token_parses_cookies_curl_and_json() {
+        assert_eq!(
+            extract_smart_token("sc_session=abc; oauth_token=2-298612-123456-AbCdEfGh; theme=dark")
+                .as_deref(),
+            Some("2-298612-123456-AbCdEfGh")
+        );
+        assert_eq!(
+            extract_smart_token(r#"curl -H "Authorization: OAuth 2-111-222-Xyz12345" https://api-v2.soundcloud.com"#)
+                .as_deref(),
+            Some("2-111-222-Xyz12345")
+        );
+        assert_eq!(
+            extract_smart_token(r#"{"oauth_token": "2-999-888-TokEn999"}"#).as_deref(),
+            Some("2-999-888-TokEn999")
         );
     }
 

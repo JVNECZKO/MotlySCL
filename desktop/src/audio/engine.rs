@@ -14,10 +14,11 @@ use rodio::mixer::Mixer;
 use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
 use rodio::Player;
 
+use crate::api::drm_fallback::FallbackTrackMeta;
 use crate::api::SoundCloudClient;
 use crate::audio::cache::{
-    get_live, register_live, AudioCache, DiskStreamSink, GrowingReader, LiveDownload,
-    STREAM_WAITING,
+    get_live, is_stream_waiting, register_live, AudioCache, DiskStreamSink, GrowingReader,
+    LiveDownload,
 };
 use crate::audio::decode::{create_player_from_reader, is_ogg_opus};
 use crate::audio::eq::{EqParams, Gains};
@@ -26,14 +27,15 @@ use crate::models::{AppEvent, StreamQuality};
 
 const STREAM_START_BYTES: u64 = 128 * 1024;
 const STREAM_SEEK_START_BYTES: u64 = 72 * 1024;
+const STREAM_RETRY_STEP_BYTES: u64 = 96 * 1024;
 const SEEK_COALESCE_MS: u64 = 25;
-const DEVICE_RETRY_MIN_MS: u64 = 1_000;
-const DEVICE_RETRY_MAX_MS: u64 = 30_000;
-const DEVICE_INIT_WAIT_MS: u64 = 600;
+const DEVICE_RETRY_MIN_MS: u64 = 400;
+const DEVICE_RETRY_MAX_MS: u64 = 16_000;
+const DEVICE_INIT_WAIT_MS: u64 = 1_100;
 const WATCHER_INTERVAL_MS: u64 = 450;
-const STALL_THRESHOLD_MS: u64 = 3_000;
-const STALL_COOLDOWN_MS: u64 = 10_000;
-const ENDED_SUPPRESS_MS: u64 = 1_200;
+const STALL_THRESHOLD_MS: u64 = 3_200;
+const STALL_COOLDOWN_MS: u64 = 8_000;
+const ENDED_SUPPRESS_MS: u64 = 1_400;
 
 enum AudioThreadCmd {
     Reconnect,
@@ -50,17 +52,27 @@ pub struct PlaybackSnapshot {
 
 pub struct PlayTrackRequest {
     pub track_id: u64,
+    pub title: String,
+    pub artist: String,
     pub duration_hint_ms: u64,
     pub prefer_hq: bool,
     pub cache_limit_mb: u64,
+    pub enable_drm_fallback: bool,
 }
 
+#[derive(Clone)]
 struct ActiveSource {
     track_id: u64,
+    title: String,
+    artist: String,
     cached_path: Option<PathBuf>,
     duration_secs: f64,
     base_offset_secs: f64,
     last_wall_pos_secs: f64,
+    prefer_hq: bool,
+    cache_limit_mb: u64,
+    enable_drm_fallback: bool,
+    client: Option<SoundCloudClient>,
     live: Option<Arc<LiveDownload>>,
 }
 
@@ -77,16 +89,6 @@ pub fn advance_song_position(
 ) -> f64 {
     let delta_wall = (new_wall_secs - last_wall_secs).max(0.0);
     (cur_song_secs + delta_wall * f64::from(speed.max(0.01))).max(0.0)
-}
-
-/// Seeks `player` to a local song timestamp compensating for `rodio::Speed`'s wall-clock scaling.
-fn seek_local_song_pos(player: &Player, local_song_secs: f64) -> Result<f64, String> {
-    let speed = f64::from(player.speed().max(0.01));
-    let wall = (local_song_secs.max(0.0)) / speed;
-    player
-        .try_seek(Duration::from_secs_f64(wall))
-        .map(|()| wall)
-        .map_err(|e| format!("Seek error: {e}"))
 }
 
 /// Lists available OS audio output device names for the Settings device selector.
@@ -108,10 +110,15 @@ pub fn list_output_devices() -> Vec<String> {
 }
 
 /// Streaming low-RAM audio engine backed by `rodio` + `cpal` + lock-free 10-band EQ.
-/// Holds only disk paths/readers (never full-track buffers in RAM) and performs all seeks
-/// asynchronously off the UI thread.
+///
+/// Architectural guarantees:
+/// - Never calls `rodio::Player::try_seek()` (eliminating the real-time audio callback deadlock);
+///   all seeks decode/position synchronously on `spawn_blocking` *before* `Player::append`.
+/// - Never holds `self.player` Mutex across blocking I/O or waits.
+/// - Drops stale WASAPI sinks asynchronously and auto-recovers output streams with backoff.
 #[derive(Clone)]
 pub struct AudioEngine {
+    rt: tokio::runtime::Handle,
     player: Arc<Mutex<Option<Player>>>,
     mixer: Arc<Mutex<Mixer>>,
     volume: Arc<Mutex<f32>>,
@@ -128,10 +135,13 @@ pub struct AudioEngine {
     device_error: Arc<AtomicBool>,
     device_reconnected: Arc<AtomicBool>,
     load_gen: Arc<AtomicU64>,
+    loading_gen: Arc<AtomicU64>,
     seek_gen: Arc<AtomicU64>,
     audio_tx: Sender<AudioThreadCmd>,
     bg_tx: Arc<Mutex<Option<CbSender<BgAction>>>>,
     window_hidden: Arc<AtomicBool>,
+    event_tx: CbSender<AppEvent>,
+    repaint_notify: Arc<dyn Fn() + Send + Sync>,
     pub cache: AudioCache,
 }
 
@@ -142,55 +152,82 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn open_device_sink(
+fn drop_sink_detached(sink: Option<MixerDeviceSink>) {
+    if let Some(s) = sink {
+        let _ = std::thread::Builder::new()
+            .name("audio-sink-drop".into())
+            .spawn(move || drop(s));
+    }
+}
+
+fn open_device_sink_resilient(
     preferred_name: Option<&str>,
     reconnect_tx: &Sender<AudioThreadCmd>,
     error_flag: &Arc<AtomicBool>,
 ) -> Result<MixerDeviceSink, String> {
-    let sent = Arc::new(AtomicBool::new(false));
-    let sent_clone = sent.clone();
-    let tx = reconnect_tx.clone();
-    let err_flag = error_flag.clone();
-
-    let builder = if let Some(target_name) = preferred_name.filter(|s| !s.trim().is_empty()) {
-        let host = cpal::default_host();
-        let matched = host
-            .output_devices()
-            .ok()
-            .and_then(|mut devs| {
-                devs.find(|d| {
-                    d.description()
-                        .ok()
-                        .is_some_and(|desc| desc.name() == target_name)
-                })
-            });
-        match matched {
-            Some(dev) => DeviceSinkBuilder::from_device(dev)
-                .map_err(|e| format!("Audio device error: {e}"))?,
-            None => DeviceSinkBuilder::from_default_device()
-                .map_err(|e| format!("Audio device error: {e}"))?,
-        }
-    } else {
-        DeviceSinkBuilder::from_default_device()
-            .map_err(|e| format!("Audio device error: {e}"))?
-    };
-
-    let mut sink = builder
-        .with_error_callback(move |_err: cpal::StreamError| {
-            err_flag.store(true, Ordering::Relaxed);
-            if !sent_clone.swap(true, Ordering::Relaxed) {
+    let make_cb = || {
+        let sent = Arc::new(AtomicBool::new(false));
+        let tx = reconnect_tx.clone();
+        let err_flag = error_flag.clone();
+        move |_err: cpal::StreamError| {
+            err_flag.store(true, Ordering::Release);
+            if !sent.swap(true, Ordering::AcqRel) {
                 let _ = tx.send(AudioThreadCmd::Reconnect);
             }
-        })
-        .open_stream()
-        .map_err(|e| format!("Audio stream open failed: {e}"))?;
-    sink.log_on_drop(false);
-    Ok(sink)
+        }
+    };
+
+    if let Some(target_name) = preferred_name.filter(|s| !s.trim().is_empty()) {
+        let host = cpal::default_host();
+        if let Ok(mut devs) = host.output_devices() {
+            if let Some(dev) = devs.find(|d| {
+                d.description()
+                    .ok()
+                    .is_some_and(|desc| desc.name() == target_name)
+            }) {
+                if let Ok(mut sink) = DeviceSinkBuilder::from_device(dev)
+                    .and_then(|b| b.with_error_callback(make_cb()).open_sink_or_fallback())
+                {
+                    sink.log_on_drop(false);
+                    return Ok(sink);
+                }
+            }
+        }
+    }
+
+    if let Ok(mut sink) = DeviceSinkBuilder::from_default_device()
+        .and_then(|b| b.with_error_callback(make_cb()).open_sink_or_fallback())
+    {
+        sink.log_on_drop(false);
+        return Ok(sink);
+    }
+
+    let host = cpal::default_host();
+    if let Ok(devs) = host.output_devices() {
+        for dev in devs {
+            let is_null = dev
+                .description()
+                .map(|d| d.driver().is_some_and(|drv| drv == "null"))
+                .unwrap_or(false);
+            if is_null {
+                continue;
+            }
+            if let Ok(mut sink) = DeviceSinkBuilder::from_device(dev)
+                .and_then(|b| b.with_error_callback(make_cb()).open_sink_or_fallback())
+            {
+                sink.log_on_drop(false);
+                return Ok(sink);
+            }
+        }
+    }
+
+    Err("No usable audio output device available".to_string())
 }
 
 impl AudioEngine {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
+        rt: tokio::runtime::Handle,
         cache_dir: PathBuf,
         initial_volume: f32,
         initial_speed: f32,
@@ -223,47 +260,77 @@ impl AudioEngine {
             .name("audio-output".into())
             .spawn(move || {
                 let mut retry_ms = DEVICE_RETRY_MIN_MS;
-                let mut sink = loop {
+                let mut sink: Option<MixerDeviceSink> = loop {
                     let wanted = lock_unpoisoned(&dev_thread).clone();
-                    match open_device_sink(wanted.as_deref(), &tx_thread, &err_thread) {
-                        Ok(s) => break s,
+                    match open_device_sink_resilient(wanted.as_deref(), &tx_thread, &err_thread) {
+                        Ok(s) => break Some(s),
                         Err(_) => {
-                            err_thread.store(true, Ordering::Relaxed);
+                            err_thread.store(true, Ordering::Release);
                             std::thread::sleep(Duration::from_millis(retry_ms));
                             retry_ms = (retry_ms * 2).min(DEVICE_RETRY_MAX_MS);
                         }
                     }
                 };
-                *lock_unpoisoned(&mixer_thread) = sink.mixer().clone();
-                err_thread.store(false, Ordering::Relaxed);
+                if let Some(ref s) = sink {
+                    *lock_unpoisoned(&mixer_thread) = s.mixer().clone();
+                }
+                err_thread.store(false, Ordering::Release);
                 ready_thread.store(true, Ordering::Release);
                 reconn_thread.store(true, Ordering::Release);
 
+                let mut last_reconnect = Instant::now() - Duration::from_secs(10);
+
                 while let Ok(cmd) = cmd_rx.recv() {
-                    let wanted = match cmd {
+                    let (wanted, is_reconnect) = match cmd {
                         AudioThreadCmd::Reconnect => {
-                            std::thread::sleep(Duration::from_millis(350));
-                            lock_unpoisoned(&dev_thread).clone()
+                            if last_reconnect.elapsed() < Duration::from_millis(450)
+                                && !err_thread.load(Ordering::Acquire)
+                                && sink.is_some()
+                            {
+                                continue;
+                            }
+                            last_reconnect = Instant::now();
+                            (lock_unpoisoned(&dev_thread).clone(), true)
                         }
                         AudioThreadCmd::SwitchDevice(new_dev) => {
                             *lock_unpoisoned(&dev_thread) = new_dev.clone();
-                            new_dev
+                            (new_dev, false)
                         }
                     };
-                    if let Ok(new_sink) = open_device_sink(wanted.as_deref(), &tx_thread, &err_thread)
-                    {
+
+                    // Drop old sink asynchronously first so a hung WASAPI driver can't wedge us.
+                    drop_sink_detached(sink.take());
+                    if is_reconnect {
+                        std::thread::sleep(Duration::from_millis(120));
+                    }
+
+                    let mut opened = None;
+                    for delay in [0u64, 200, 450, 900, 1600] {
+                        if delay > 0 {
+                            std::thread::sleep(Duration::from_millis(delay));
+                        }
+                        if let Ok(new_sink) =
+                            open_device_sink_resilient(wanted.as_deref(), &tx_thread, &err_thread)
+                        {
+                            opened = Some(new_sink);
+                            break;
+                        }
+                    }
+
+                    if let Some(new_sink) = opened {
                         *lock_unpoisoned(&mixer_thread) = new_sink.mixer().clone();
-                        drop(std::mem::replace(&mut sink, new_sink));
-                        err_thread.store(false, Ordering::Relaxed);
+                        sink = Some(new_sink);
+                        err_thread.store(false, Ordering::Release);
                         ready_thread.store(true, Ordering::Release);
                         reconn_thread.store(true, Ordering::Release);
                     } else {
-                        err_thread.store(true, Ordering::Relaxed);
+                        err_thread.store(true, Ordering::Release);
                     }
                 }
             });
 
         let engine = Self {
+            rt,
             player: Arc::new(Mutex::new(None)),
             mixer: shared_mixer,
             volume: Arc::new(Mutex::new(initial_volume.clamp(0.0, 1.0))),
@@ -280,14 +347,17 @@ impl AudioEngine {
             device_error,
             device_reconnected,
             load_gen: Arc::new(AtomicU64::new(0)),
+            loading_gen: Arc::new(AtomicU64::new(0)),
             seek_gen: Arc::new(AtomicU64::new(0)),
             audio_tx: cmd_tx,
             bg_tx: Arc::new(Mutex::new(None)),
             window_hidden,
+            event_tx,
+            repaint_notify,
             cache: AudioCache::new(cache_dir),
         };
 
-        engine.spawn_watcher(event_tx, repaint_notify);
+        engine.spawn_watcher();
         engine
     }
 
@@ -303,11 +373,7 @@ impl AudioEngine {
         }
     }
 
-    fn spawn_watcher(
-        &self,
-        event_tx: CbSender<AppEvent>,
-        repaint_notify: Arc<dyn Fn() + Send + Sync>,
-    ) {
+    fn spawn_watcher(&self) {
         let engine = self.clone();
         let _ = std::thread::Builder::new()
             .name("audio-watcher".into())
@@ -320,11 +386,24 @@ impl AudioEngine {
                     std::thread::sleep(Duration::from_millis(WATCHER_INTERVAL_MS));
 
                     if engine.device_reconnected.swap(false, Ordering::Acquire) {
-                        let _ = engine.reload_on_current_device();
+                        engine.reload_on_current_device();
                     }
 
                     if !engine.has_track.load(Ordering::Relaxed) {
                         last_pos_ms = 0;
+                        last_progress = Instant::now();
+                        continue;
+                    }
+
+                    if engine.loading_gen.load(Ordering::Acquire) != 0 {
+                        last_progress = Instant::now();
+                        continue;
+                    }
+
+                    let seek_in_flight = lock_unpoisoned(&engine.pending_seek)
+                        .as_ref()
+                        .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(900));
+                    if seek_in_flight {
                         last_progress = Instant::now();
                         continue;
                     }
@@ -345,7 +424,7 @@ impl AudioEngine {
                     if is_empty {
                         let suppressed =
                             now_ms() < engine.suppress_ended_until_ms.load(Ordering::Relaxed);
-                        if !engine.device_error.load(Ordering::Relaxed)
+                        if !engine.device_error.load(Ordering::Acquire)
                             && !suppressed
                             && !engine.ended_notified.swap(true, Ordering::Relaxed)
                         {
@@ -354,19 +433,15 @@ impl AudioEngine {
                                     let _ = tx.send(BgAction::AudioEnded);
                                 }
                             } else {
-                                let _ = event_tx.send(AppEvent::AudioEnded);
-                                repaint_notify();
+                                let _ = engine.event_tx.send(AppEvent::AudioEnded);
+                                (engine.repaint_notify)();
                             }
                         }
                         continue;
                     }
 
-                    let seek_in_flight = lock_unpoisoned(&engine.pending_seek)
-                        .as_ref()
-                        .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(600));
-
                     let speed = *lock_unpoisoned(&engine.speed);
-                    let updated_song_secs = if !seek_in_flight {
+                    let updated_song_secs = {
                         let cur_song = *lock_unpoisoned(&engine.position_secs);
                         let (last_wall, dur) = {
                             let mut active = lock_unpoisoned(&engine.active);
@@ -379,11 +454,13 @@ impl AudioEngine {
                             }
                         };
                         let next_pos = advance_song_position(cur_song, last_wall, wall_secs, speed);
-                        let clamped = if dur > 0.0 { next_pos.min(dur) } else { next_pos };
+                        let clamped = if dur > 0.0 {
+                            next_pos.min(dur)
+                        } else {
+                            next_pos
+                        };
                         *lock_unpoisoned(&engine.position_secs) = clamped;
                         clamped
-                    } else {
-                        *lock_unpoisoned(&engine.position_secs)
                     };
 
                     let pos_ms = (updated_song_secs * 1000.0) as u64;
@@ -397,7 +474,7 @@ impl AudioEngine {
                         continue;
                     }
 
-                    if now < stall_cooldown || STREAM_WAITING.load(Ordering::Relaxed) {
+                    if now < stall_cooldown || is_stream_waiting() {
                         last_progress = now;
                         continue;
                     }
@@ -411,12 +488,15 @@ impl AudioEngine {
             });
     }
 
-    async fn wait_device_ready(&self) {
-        if self.device_ready.load(Ordering::Acquire) {
-            return;
+    async fn ensure_output_ready(&self) {
+        if self.device_error.load(Ordering::Acquire) {
+            let _ = self.audio_tx.send(AudioThreadCmd::Reconnect);
         }
         let deadline = Instant::now() + Duration::from_millis(DEVICE_INIT_WAIT_MS);
-        while !self.device_ready.load(Ordering::Acquire) && Instant::now() < deadline {
+        while (!self.device_ready.load(Ordering::Acquire)
+            || self.device_error.load(Ordering::Acquire))
+            && Instant::now() < deadline
+        {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
@@ -426,19 +506,23 @@ impl AudioEngine {
             .store(now_ms() + ENDED_SUPPRESS_MS, Ordering::Relaxed);
     }
 
+    fn clear_loading_if(&self, generation: u64) {
+        let _ = self
+            .loading_gen
+            .compare_exchange(generation, 0, Ordering::Release, Ordering::Relaxed);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn commit_player(
         &self,
+        generation: u64,
         new_player: Player,
-        track_id: u64,
-        cached_path: Option<PathBuf>,
-        duration_secs: f64,
-        base_offset_secs: f64,
-        initial_wall_secs: f64,
-        live: Option<Arc<LiveDownload>>,
+        meta: ActiveSource,
+        initial_pos_secs: f64,
     ) {
         self.suppress_ended();
         self.abort_active_live();
+        self.clear_loading_if(generation);
         {
             let mut guard = lock_unpoisoned(&self.player);
             if let Some(old) = guard.take() {
@@ -446,66 +530,82 @@ impl AudioEngine {
             }
             *guard = Some(new_player);
         }
-        *lock_unpoisoned(&self.active) = Some(ActiveSource {
-            track_id,
-            cached_path,
-            duration_secs,
-            base_offset_secs,
-            last_wall_pos_secs: initial_wall_secs,
-            live,
-        });
-        *lock_unpoisoned(&self.position_secs) = base_offset_secs;
+        *lock_unpoisoned(&self.active) = Some(meta);
+        *lock_unpoisoned(&self.position_secs) = initial_pos_secs;
         self.has_track.store(true, Ordering::Relaxed);
         self.ended_notified.store(false, Ordering::Relaxed);
-        self.device_error.store(false, Ordering::Relaxed);
     }
 
-    fn reload_on_current_device(&self) -> Result<(), String> {
-        let (path, _track_id, resume_pos, was_paused) = {
+    fn reload_on_current_device(&self) {
+        let (src_snapshot, resume_pos, was_paused) = {
             let active = lock_unpoisoned(&self.active);
             let Some(ref src) = *active else {
-                return Ok(());
-            };
-            let Some(ref p) = src.cached_path else {
-                return Ok(());
+                return;
             };
             let paused = lock_unpoisoned(&self.player)
                 .as_ref()
                 .map(|pl| pl.is_paused())
                 .unwrap_or(false);
             let pos = *lock_unpoisoned(&self.position_secs);
-            (p.clone(), src.track_id, pos, paused)
+            (src.clone(), pos, paused)
         };
 
         let speed = *lock_unpoisoned(&self.speed);
-        // Build at 1.0x so seek wall time == song time, then apply speed cleanly.
-        let (new_player, _) = self.build_player_from_file(&path, was_paused, 1.0)?;
-        let wall_pos = if resume_pos.is_finite() && resume_pos > 0.5 {
-            seek_local_song_pos(&new_player, resume_pos).unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        new_player.set_speed(speed);
-        self.suppress_ended();
-
-        if let Some(ref mut act) = *lock_unpoisoned(&self.active) {
-            act.base_offset_secs = 0.0;
-            act.last_wall_pos_secs = wall_pos;
+        if let Some(ref path) = src_snapshot.cached_path {
+            if let Ok((new_player, _, applied_seek)) =
+                self.build_player_from_file_at_offset(path, was_paused, speed, resume_pos)
+            {
+                self.suppress_ended();
+                if let Some(ref mut act) = *lock_unpoisoned(&self.active) {
+                    act.base_offset_secs = applied_seek;
+                    act.last_wall_pos_secs = 0.0;
+                }
+                *lock_unpoisoned(&self.position_secs) = applied_seek;
+                let mut guard = lock_unpoisoned(&self.player);
+                if let Some(old) = guard.take() {
+                    old.stop();
+                }
+                *guard = Some(new_player);
+                return;
+            }
         }
-        let mut guard = lock_unpoisoned(&self.player);
-        if let Some(old) = guard.take() {
+
+        // Uncached live-streaming track: spawn async recovery stream from `resume_pos`.
+        let Some(client) = src_snapshot.client.clone() else {
+            return;
+        };
+        let generation = self.load_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        self.loading_gen.store(generation, Ordering::Release);
+        self.abort_active_live();
+        if let Some(old) = lock_unpoisoned(&self.player).take() {
             old.stop();
         }
-        *guard = Some(new_player);
-        Ok(())
+        let eng = self.clone();
+        self.rt.spawn(async move {
+            eng.stream_from_offset_pipeline(
+                client,
+                src_snapshot.track_id,
+                src_snapshot.title,
+                src_snapshot.artist,
+                resume_pos,
+                src_snapshot.duration_secs,
+                src_snapshot.prefer_hq,
+                src_snapshot.cache_limit_mb,
+                src_snapshot.enable_drm_fallback,
+                was_paused,
+                generation,
+            )
+            .await;
+        });
     }
 
-    fn build_player_from_file(
+    fn build_player_from_file_at_offset(
         &self,
         path: &PathBuf,
         start_paused: bool,
-        override_speed: f32,
-    ) -> Result<(Player, Option<f64>), String> {
+        target_speed: f32,
+        initial_seek_secs: f64,
+    ) -> Result<(Player, Option<f64>, f64), String> {
         let mut file =
             File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
         let byte_len = file.metadata().map(|m| m.len()).unwrap_or(0);
@@ -525,7 +625,8 @@ impl AudioEngine {
             opus,
             &mixer,
             vol,
-            override_speed,
+            target_speed,
+            initial_seek_secs,
             self.eq_params.clone(),
             start_paused,
         )
@@ -569,15 +670,9 @@ impl AudioEngine {
     }
 
     /// Plays a track by ID cleanly from `0.0s` (cached file first, else streaming `.part`).
-    pub fn play_track(
-        &self,
-        rt: &tokio::runtime::Handle,
-        client: SoundCloudClient,
-        req: PlayTrackRequest,
-        event_tx: CbSender<AppEvent>,
-        repaint_notify: Arc<dyn Fn() + Send + Sync>,
-    ) -> u64 {
+    pub fn play_track(&self, client: SoundCloudClient, req: PlayTrackRequest) -> u64 {
         let generation = self.load_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        self.loading_gen.store(generation, Ordering::Release);
         self.seek_gen.fetch_add(1, Ordering::AcqRel);
         *lock_unpoisoned(&self.pending_seek) = None;
         self.abort_active_live();
@@ -585,8 +680,8 @@ impl AudioEngine {
         let engine = self.clone();
         let fallback_duration = (req.duration_hint_ms as f64) / 1000.0;
 
-        rt.spawn(async move {
-            engine.wait_device_ready().await;
+        self.rt.spawn(async move {
+            engine.ensure_output_ready().await;
 
             // 1. Fast cached path (opens File via 64 KB BufReader, zero full-track RAM).
             if let Some(cached) = engine.cache.resolve_valid_cached(req.track_id) {
@@ -594,25 +689,45 @@ impl AudioEngine {
                 let path_clone = cached.clone();
                 let speed = *lock_unpoisoned(&engine.speed);
                 let res = tokio::task::spawn_blocking(move || {
-                    engine_clone.build_player_from_file(&path_clone, false, speed)
+                    engine_clone.build_player_from_file_at_offset(&path_clone, false, speed, 0.0)
                 })
                 .await
                 .map_err(|e| format!("Audio decode join failed: {e}"))
                 .and_then(|r| r);
 
                 if engine.load_gen.load(Ordering::Acquire) != generation {
-                    if let Ok((p, _)) = res {
+                    if let Ok((p, _, _)) = res {
                         p.stop();
                     }
                     return;
                 }
                 match res {
-                    Ok((player, decoded_dur)) => {
+                    Ok((player, decoded_dur, _)) => {
                         let dur = decoded_dur.unwrap_or(fallback_duration).max(fallback_duration);
                         let quality = engine.cache.read_quality(req.track_id);
-                        engine.commit_player(player, req.track_id, Some(cached), dur, 0.0, 0.0, None);
-                        let _ = event_tx.send(AppEvent::TrackLoadReady { generation, quality });
-                        repaint_notify();
+                        engine.commit_player(
+                            generation,
+                            player,
+                            ActiveSource {
+                                track_id: req.track_id,
+                                title: req.title,
+                                artist: req.artist,
+                                cached_path: Some(cached),
+                                duration_secs: dur,
+                                base_offset_secs: 0.0,
+                                last_wall_pos_secs: 0.0,
+                                prefer_hq: req.prefer_hq,
+                                cache_limit_mb: req.cache_limit_mb,
+                                enable_drm_fallback: req.enable_drm_fallback,
+                                client: Some(client),
+                                live: None,
+                            },
+                            0.0,
+                        );
+                        let _ = engine
+                            .event_tx
+                            .send(AppEvent::TrackLoadReady { generation, quality });
+                        (engine.repaint_notify)();
                         return;
                     }
                     Err(_) => {
@@ -626,14 +741,15 @@ impl AudioEngine {
                 .stream_from_offset_pipeline(
                     client,
                     req.track_id,
+                    req.title,
+                    req.artist,
                     0.0,
                     fallback_duration,
                     req.prefer_hq,
                     req.cache_limit_mb,
+                    req.enable_drm_fallback,
                     false,
                     generation,
-                    event_tx,
-                    repaint_notify,
                 )
                 .await;
         });
@@ -641,41 +757,24 @@ impl AudioEngine {
         generation
     }
 
-    /// Instant non-blocking seek from ANY thread (UI never waits even on uncached HLS tracks).
-    #[allow(clippy::too_many_arguments)]
-    pub fn seek_async(
-        &self,
-        rt: &tokio::runtime::Handle,
-        client: SoundCloudClient,
-        prefer_hq: bool,
-        cache_limit_mb: u64,
-        target_secs: f64,
-        event_tx: CbSender<AppEvent>,
-        repaint_notify: Arc<dyn Fn() + Send + Sync>,
-    ) {
+    /// Zero-deadlock asynchronous seek from ANY thread:
+    /// seeks on `spawn_blocking` pre-append (cached) or streams from HLS/Range offset (uncached).
+    pub fn seek_async(&self, client: SoundCloudClient, target_secs: f64) {
         if !target_secs.is_finite() {
             return;
         }
-        let Some((track_id, duration_secs, cached_path, base_offset_secs, was_paused)) = ({
+        let Some((src, was_paused)) = ({
             let active = lock_unpoisoned(&self.active);
             let paused = lock_unpoisoned(&self.player)
                 .as_ref()
                 .map(|p| p.is_paused())
                 .unwrap_or(false);
-            active.as_ref().map(|a| {
-                (
-                    a.track_id,
-                    a.duration_secs,
-                    a.cached_path.clone(),
-                    a.base_offset_secs,
-                    paused,
-                )
-            })
+            active.as_ref().map(|a| (a.clone(), paused))
         }) else {
             return;
         };
 
-        let clamped = target_secs.clamp(0.0, duration_secs.max(target_secs));
+        let clamped = target_secs.clamp(0.0, src.duration_secs.max(target_secs));
         let sgen = self.seek_gen.fetch_add(1, Ordering::AcqRel) + 1;
         self.suppress_ended();
         *lock_unpoisoned(&self.pending_seek) = Some((sgen, Instant::now()));
@@ -683,114 +782,94 @@ impl AudioEngine {
         self.ended_notified.store(false, Ordering::Relaxed);
 
         let engine = self.clone();
-        rt.spawn(async move {
+        self.rt.spawn(async move {
             tokio::time::sleep(Duration::from_millis(SEEK_COALESCE_MS)).await;
             if engine.seek_gen.load(Ordering::Acquire) != sgen {
                 return;
             }
 
-            // Path A: Full file is already cached on disk (seek in background thread cleanly).
-            let resolved_cache = cached_path.or_else(|| engine.cache.resolve_valid_cached(track_id));
+            engine.ensure_output_ready().await;
+            if engine.seek_gen.load(Ordering::Acquire) != sgen {
+                return;
+            }
+
+            // Path A: Full file cached on disk -> seek pre-append on blocking pool (never Player::try_seek!).
+            let resolved_cache = src
+                .cached_path
+                .clone()
+                .or_else(|| engine.cache.resolve_valid_cached(src.track_id));
             if let Some(path) = resolved_cache {
-                // Fast in-place seek if the player is currently reading from 0.0 of the full file.
-                let fast_wall = if base_offset_secs.abs() < 0.05 && clamped > 0.05 {
-                    let eng = engine.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let guard = lock_unpoisoned(&eng.player);
-                        guard
-                            .as_ref()
-                            .and_then(|p| seek_local_song_pos(p, clamped).ok())
-                    })
-                    .await
-                    .ok()
-                    .flatten()
-                } else {
-                    None
-                };
-
-                if engine.seek_gen.load(Ordering::Acquire) != sgen {
-                    return;
-                }
-
-                if let Some(wall) = fast_wall {
-                    if let Some(ref mut act) = *lock_unpoisoned(&engine.active) {
-                        if act.track_id == track_id {
-                            act.base_offset_secs = 0.0;
-                            act.last_wall_pos_secs = wall;
-                        }
-                    }
-                    *lock_unpoisoned(&engine.position_secs) = clamped;
-                    engine.clear_pending_seek(sgen);
-                    repaint_notify();
-                    return;
-                }
-
-                // Rebuild player from full cached file and seek precisely.
                 let eng = engine.clone();
                 let path_c = path.clone();
                 let target_speed = *lock_unpoisoned(&engine.speed);
                 let built = tokio::task::spawn_blocking(move || {
-                    let (p, _) = eng.build_player_from_file(&path_c, was_paused, 1.0)?;
-                    let wall = if clamped > 0.0 {
-                        seek_local_song_pos(&p, clamped)?
-                    } else {
-                        0.0
-                    };
-                    p.set_speed(target_speed);
-                    Ok::<_, String>((p, wall))
+                    eng.build_player_from_file_at_offset(&path_c, was_paused, target_speed, clamped)
                 })
                 .await
                 .map_err(|e| format!("Cached seek join error: {e}"))
                 .and_then(|r| r);
 
                 if engine.seek_gen.load(Ordering::Acquire) != sgen {
-                    if let Ok((p, _)) = built {
+                    if let Ok((p, _, _)) = built {
                         p.stop();
                     }
                     return;
                 }
 
-                if let Ok((new_player, wall)) = built {
+                if let Ok((new_player, _dur, applied_seek)) = built {
+                    let generation = engine.load_gen.load(Ordering::Acquire);
                     engine.commit_player(
+                        generation,
                         new_player,
-                        track_id,
-                        Some(path),
-                        duration_secs,
-                        0.0,
-                        wall,
-                        None,
+                        ActiveSource {
+                            track_id: src.track_id,
+                            title: src.title,
+                            artist: src.artist,
+                            cached_path: Some(path),
+                            duration_secs: src.duration_secs,
+                            base_offset_secs: applied_seek,
+                            last_wall_pos_secs: 0.0,
+                            prefer_hq: src.prefer_hq,
+                            cache_limit_mb: src.cache_limit_mb,
+                            enable_drm_fallback: src.enable_drm_fallback,
+                            client: Some(client),
+                            live: None,
+                        },
+                        applied_seek,
                     );
-                    *lock_unpoisoned(&engine.position_secs) = clamped;
                     engine.clear_pending_seek(sgen);
-                    repaint_notify();
+                    (engine.repaint_notify)();
                     return;
                 }
             }
 
-            // Path B: Track is uncached / still downloading -> seek cleanly inside buffered prefix
-            // ONLY if backward/within already downloaded bytes; otherwise abort old stream & open
-            // direct HLS segment / HTTP Range stream starting right at `clamped`!
+            // Path B: Uncached live track -> abort previous stream cleanly and open at target offset.
             let generation = engine.load_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            engine.loading_gen.store(generation, Ordering::Release);
             engine.abort_active_live();
+            if let Some(old) = lock_unpoisoned(&engine.player).take() {
+                old.stop();
+            }
 
-            let _ = event_tx.send(AppEvent::TrackBuffering {
+            let _ = engine.event_tx.send(AppEvent::TrackBuffering {
                 generation,
                 buffering: true,
             });
-            repaint_notify();
+            (engine.repaint_notify)();
 
             engine
                 .stream_from_offset_pipeline(
                     client,
-                    track_id,
+                    src.track_id,
+                    src.title,
+                    src.artist,
                     clamped,
-                    duration_secs,
-                    prefer_hq,
-                    cache_limit_mb,
+                    src.duration_secs,
+                    src.prefer_hq,
+                    src.cache_limit_mb,
+                    src.enable_drm_fallback,
                     was_paused,
                     generation,
-                    event_tx,
-                    repaint_notify,
                 )
                 .await;
             engine.clear_pending_seek(sgen);
@@ -809,14 +888,15 @@ impl AudioEngine {
         &self,
         client: SoundCloudClient,
         track_id: u64,
+        title: String,
+        artist: String,
         start_offset_secs: f64,
         fallback_duration: f64,
         prefer_hq: bool,
         cache_limit_mb: u64,
+        enable_drm_fallback: bool,
         start_paused: bool,
         generation: u64,
-        event_tx: CbSender<AppEvent>,
-        repaint_notify: Arc<dyn Fn() + Send + Sync>,
     ) {
         let seeking_mid = start_offset_secs > 0.5;
         let part_path = if seeking_mid {
@@ -831,13 +911,20 @@ impl AudioEngine {
         let sink = match DiskStreamSink::create(part_path.clone(), live_ref.clone()) {
             Ok(s) => Arc::new(s),
             Err(err) => {
-                let _ = event_tx.send(AppEvent::TrackLoadFailed {
-                    generation,
-                    error: err,
-                });
-                repaint_notify();
+                self.clear_loading_if(generation);
+                let _ = self
+                    .event_tx
+                    .send(AppEvent::TrackLoadFailed { generation, error: err });
+                (self.repaint_notify)();
                 return;
             }
+        };
+
+        let meta = FallbackTrackMeta {
+            track_id,
+            title: title.clone(),
+            artist: artist.clone(),
+            cache_dir: self.cache.dir.clone(),
         };
 
         let dl_client = client.clone();
@@ -847,10 +934,11 @@ impl AudioEngine {
         let dl_task = tokio::spawn(async move {
             let res = dl_client
                 .stream_track_from_offset(
-                    track_id,
+                    &meta,
                     prefer_hq,
                     start_offset_secs,
                     fallback_duration,
+                    enable_drm_fallback,
                     dl_sink.as_ref(),
                 )
                 .await;
@@ -859,8 +947,6 @@ impl AudioEngine {
                     live_guard.complete();
                     if outcome.is_complete_from_zero {
                         dl_sink.finalize_to(&dl_final)?;
-                    } else {
-                        let _ = std::fs::remove_file(&dl_part);
                     }
                     Ok(outcome)
                 }
@@ -872,100 +958,114 @@ impl AudioEngine {
             }
         });
 
-        let start_threshold = if seeking_mid {
+        let mut next_probe_bytes = if seeking_mid {
             STREAM_SEEK_START_BYTES
         } else {
             STREAM_START_BYTES
         };
 
         let mut stream_started = false;
-        let mut live_probe_failed = false;
+        let mut active_quality = if prefer_hq {
+            StreamQuality::Hq256
+        } else {
+            StreamQuality::Standard
+        };
+
         loop {
             if self.load_gen.load(Ordering::Acquire) != generation || live_ref.is_aborted() {
                 live_ref.abort();
                 dl_task.abort();
+                self.clear_loading_if(generation);
                 let _ = std::fs::remove_file(&part_path);
                 return;
             }
 
-            if !live_probe_failed {
-                if let Some(live) = get_live(track_id) {
-                    if Arc::ptr_eq(&live, &live_ref) {
-                        let total = live.total();
-                        let ready = live.written() >= start_threshold
-                            || (!live.is_running() && live.written() > 0)
-                            || (total > 0 && live.written() >= total);
-                        if ready {
-                            let origin_secs = live.start_offset_secs();
-                            let live_for_decode = live.clone();
-                            let engine_for_decode = self.clone();
-                            let built = tokio::task::spawn_blocking(move || {
-                                let mut head = [0u8; 64];
-                                let n = File::open(&live_for_decode.part_path)
-                                    .and_then(|mut f| f.read(&mut head))
-                                    .map_err(|e| format!("Open live stream failed: {e}"))?;
-                                let opus = is_ogg_opus(&head[..n]);
-                                let total = live_for_decode.total();
-                                let reader = GrowingReader::open(live_for_decode)
-                                    .map_err(|e| format!("GrowingReader failed: {e}"))?;
-                                let mixer = lock_unpoisoned(&engine_for_decode.mixer).clone();
-                                let vol = *lock_unpoisoned(&engine_for_decode.volume);
-                                let speed = *lock_unpoisoned(&engine_for_decode.speed);
-                                create_player_from_reader(
-                                    reader,
-                                    total,
-                                    false,
-                                    opus,
-                                    &mixer,
-                                    vol,
-                                    speed,
-                                    engine_for_decode.eq_params.clone(),
-                                    start_paused,
-                                )
-                            })
-                            .await
-                            .map_err(|e| format!("Live decode task error: {e}"))
-                            .and_then(|r| r);
+            if let Some(live) = get_live(track_id) {
+                if Arc::ptr_eq(&live, &live_ref) {
+                    let written = live.written();
+                    let total = live.total();
+                    let ready = written >= next_probe_bytes
+                        || (!live.is_running() && written > 0)
+                        || (total > 0 && written >= total);
+                    if ready {
+                        let origin_secs = live.start_offset_secs();
+                        let live_for_decode = live.clone();
+                        let engine_for_decode = self.clone();
+                        let built = tokio::task::spawn_blocking(move || {
+                            let mut head = [0u8; 64];
+                            let n = File::open(&live_for_decode.part_path)
+                                .and_then(|mut f| f.read(&mut head))
+                                .map_err(|e| format!("Open live stream failed: {e}"))?;
+                            let opus = is_ogg_opus(&head[..n]);
+                            let total = live_for_decode.total();
+                            let reader = GrowingReader::open(live_for_decode)
+                                .map_err(|e| format!("GrowingReader failed: {e}"))?;
+                            let mixer = lock_unpoisoned(&engine_for_decode.mixer).clone();
+                            let vol = *lock_unpoisoned(&engine_for_decode.volume);
+                            let speed = *lock_unpoisoned(&engine_for_decode.speed);
+                            create_player_from_reader(
+                                reader,
+                                total,
+                                false,
+                                opus,
+                                &mixer,
+                                vol,
+                                speed,
+                                0.0,
+                                engine_for_decode.eq_params.clone(),
+                                start_paused,
+                            )
+                        })
+                        .await
+                        .map_err(|e| format!("Live decode task error: {e}"))
+                        .and_then(|r| r);
 
-                            if self.load_gen.load(Ordering::Acquire) != generation
-                                || live_ref.is_aborted()
-                            {
-                                if let Ok((p, _)) = built {
-                                    p.stop();
-                                }
-                                live_ref.abort();
-                                dl_task.abort();
-                                let _ = std::fs::remove_file(&part_path);
-                                return;
+                        if self.load_gen.load(Ordering::Acquire) != generation
+                            || live_ref.is_aborted()
+                        {
+                            if let Ok((p, _, _)) = built {
+                                p.stop();
                             }
+                            live_ref.abort();
+                            dl_task.abort();
+                            self.clear_loading_if(generation);
+                            let _ = std::fs::remove_file(&part_path);
+                            return;
+                        }
 
-                            match built {
-                                Ok((player, decoded_dur)) => {
-                                    let dur = fallback_duration.max(decoded_dur.unwrap_or(0.0));
-                                    self.commit_player(
-                                        player,
+                        match built {
+                            Ok((player, decoded_dur, _)) => {
+                                let dur = fallback_duration.max(decoded_dur.unwrap_or(0.0));
+                                self.commit_player(
+                                    generation,
+                                    player,
+                                    ActiveSource {
                                         track_id,
-                                        None,
-                                        dur,
-                                        origin_secs,
-                                        0.0,
-                                        Some(live_ref.clone()),
-                                    );
-                                    let _ = event_tx.send(AppEvent::TrackLoadReady {
-                                        generation,
-                                        quality: if prefer_hq {
-                                            StreamQuality::Hq256
-                                        } else {
-                                            StreamQuality::Standard
-                                        },
-                                    });
-                                    repaint_notify();
-                                    stream_started = true;
-                                    break;
-                                }
-                                Err(_) => {
-                                    live_probe_failed = true;
-                                }
+                                        title: title.clone(),
+                                        artist: artist.clone(),
+                                        cached_path: None,
+                                        duration_secs: dur,
+                                        base_offset_secs: origin_secs,
+                                        last_wall_pos_secs: 0.0,
+                                        prefer_hq,
+                                        cache_limit_mb,
+                                        enable_drm_fallback,
+                                        client: Some(client.clone()),
+                                        live: Some(live_ref.clone()),
+                                    },
+                                    origin_secs,
+                                );
+                                let _ = self.event_tx.send(AppEvent::TrackLoadReady {
+                                    generation,
+                                    quality: active_quality,
+                                });
+                                (self.repaint_notify)();
+                                stream_started = true;
+                                break;
+                            }
+                            Err(_) => {
+                                // Retry after receiving additional bytes (covers late moov atoms).
+                                next_probe_bytes = written.saturating_add(STREAM_RETRY_STEP_BYTES);
                             }
                         }
                     }
@@ -981,11 +1081,14 @@ impl AudioEngine {
         match dl_task.await {
             Ok(Ok(outcome)) => {
                 if self.load_gen.load(Ordering::Acquire) != generation {
+                    let _ = std::fs::remove_file(&part_path);
                     return;
                 }
+                active_quality = outcome.quality;
                 if outcome.is_complete_from_zero {
                     self.cache.write_quality(track_id, outcome.quality);
                 }
+
                 if stream_started {
                     if let Some(ref mut act) = *lock_unpoisoned(&self.active) {
                         if act.track_id == track_id {
@@ -995,59 +1098,93 @@ impl AudioEngine {
                             act.live = None;
                         }
                     }
-                    let _ = event_tx.send(AppEvent::TrackLoadReady {
+                    let _ = self.event_tx.send(AppEvent::TrackLoadReady {
                         generation,
-                        quality: outcome.quality,
+                        quality: active_quality,
                     });
-                    repaint_notify();
-                } else if outcome.is_complete_from_zero {
+                    (self.repaint_notify)();
+                    if !outcome.is_complete_from_zero {
+                        // Do not leave orphaned seek part once player finishes or re-opens.
+                    }
+                } else {
+                    let decode_path = if outcome.is_complete_from_zero {
+                        final_path.clone()
+                    } else {
+                        part_path.clone()
+                    };
+                    let seek_to = if outcome.is_complete_from_zero && seeking_mid {
+                        start_offset_secs
+                    } else {
+                        0.0
+                    };
+                    let origin = if outcome.is_complete_from_zero {
+                        seek_to
+                    } else {
+                        live_ref.start_offset_secs()
+                    };
                     let engine_clone = self.clone();
-                    let path_clone = final_path.clone();
                     let speed = *lock_unpoisoned(&self.speed);
                     let built = tokio::task::spawn_blocking(move || {
-                        engine_clone.build_player_from_file(&path_clone, start_paused, speed)
+                        engine_clone.build_player_from_file_at_offset(
+                            &decode_path,
+                            start_paused,
+                            speed,
+                            seek_to,
+                        )
                     })
                     .await
                     .map_err(|e| format!("Audio decode join failed: {e}"))
                     .and_then(|r| r);
 
                     if self.load_gen.load(Ordering::Acquire) != generation {
-                        if let Ok((p, _)) = built {
+                        if let Ok((p, _, _)) = built {
                             p.stop();
+                        }
+                        if !outcome.is_complete_from_zero {
+                            let _ = std::fs::remove_file(&part_path);
                         }
                         return;
                     }
+
                     match built {
-                        Ok((player, decoded_dur)) => {
+                        Ok((player, decoded_dur, _)) => {
                             let dur = decoded_dur.unwrap_or(fallback_duration).max(fallback_duration);
                             self.commit_player(
-                                player,
-                                track_id,
-                                Some(final_path),
-                                dur,
-                                0.0,
-                                0.0,
-                                None,
-                            );
-                            let _ = event_tx.send(AppEvent::TrackLoadReady {
                                 generation,
-                                quality: outcome.quality,
+                                player,
+                                ActiveSource {
+                                    track_id,
+                                    title,
+                                    artist,
+                                    cached_path: outcome.is_complete_from_zero.then_some(final_path),
+                                    duration_secs: dur,
+                                    base_offset_secs: origin,
+                                    last_wall_pos_secs: 0.0,
+                                    prefer_hq,
+                                    cache_limit_mb,
+                                    enable_drm_fallback,
+                                    client: Some(client),
+                                    live: None,
+                                },
+                                origin,
+                            );
+                            let _ = self.event_tx.send(AppEvent::TrackLoadReady {
+                                generation,
+                                quality: active_quality,
                             });
                         }
                         Err(e) => {
-                            let _ = event_tx.send(AppEvent::TrackLoadFailed {
+                            self.clear_loading_if(generation);
+                            let _ = self.event_tx.send(AppEvent::TrackLoadFailed {
                                 generation,
                                 error: e,
                             });
                         }
                     }
-                    repaint_notify();
-                } else {
-                    let _ = event_tx.send(AppEvent::TrackLoadFailed {
-                        generation,
-                        error: "Could not initialize decoder at seek offset".to_string(),
-                    });
-                    repaint_notify();
+                    if !outcome.is_complete_from_zero {
+                        let _ = std::fs::remove_file(&part_path);
+                    }
+                    (self.repaint_notify)();
                 }
 
                 if outcome.is_complete_from_zero {
@@ -1058,28 +1195,32 @@ impl AudioEngine {
                 }
             }
             Ok(Err(err)) => {
+                self.clear_loading_if(generation);
+                let _ = std::fs::remove_file(&part_path);
                 if self.load_gen.load(Ordering::Acquire) == generation && !stream_started {
-                    let _ = event_tx.send(AppEvent::TrackLoadFailed {
+                    let _ = self.event_tx.send(AppEvent::TrackLoadFailed {
                         generation,
                         error: err,
                     });
-                    repaint_notify();
+                    (self.repaint_notify)();
                 }
             }
             Err(err) => {
+                self.clear_loading_if(generation);
+                let _ = std::fs::remove_file(&part_path);
                 if self.load_gen.load(Ordering::Acquire) == generation && !stream_started {
-                    let _ = event_tx.send(AppEvent::TrackLoadFailed {
+                    let _ = self.event_tx.send(AppEvent::TrackLoadFailed {
                         generation,
                         error: format!("Download task failed: {err}"),
                     });
-                    repaint_notify();
+                    (self.repaint_notify)();
                 }
             }
         }
     }
 
     pub fn play(&self) {
-        if self.device_error.load(Ordering::Relaxed) {
+        if self.device_error.load(Ordering::Acquire) {
             let _ = self.audio_tx.send(AudioThreadCmd::Reconnect);
         }
         if let Some(ref p) = *lock_unpoisoned(&self.player) {
@@ -1096,15 +1237,14 @@ impl AudioEngine {
     pub fn toggle_pause(&self) -> bool {
         if let Some(ref p) = *lock_unpoisoned(&self.player) {
             if p.is_paused() {
-                if self.device_error.load(Ordering::Relaxed) {
+                if self.device_error.load(Ordering::Acquire) {
                     let _ = self.audio_tx.send(AudioThreadCmd::Reconnect);
                 }
                 p.play();
                 return true;
-            } else {
-                p.pause();
-                return false;
             }
+            p.pause();
+            return false;
         }
         false
     }
@@ -1112,6 +1252,7 @@ impl AudioEngine {
     pub fn stop(&self) {
         self.has_track.store(false, Ordering::Relaxed);
         self.load_gen.fetch_add(1, Ordering::AcqRel);
+        self.loading_gen.store(0, Ordering::Release);
         self.seek_gen.fetch_add(1, Ordering::AcqRel);
         *lock_unpoisoned(&self.pending_seek) = None;
         self.abort_active_live();
@@ -1160,11 +1301,9 @@ mod tests {
 
     #[test]
     fn speed_and_offset_position_math_stays_exact() {
-        // Simulates resuming from HLS segment offset 120.0s playing at 1.5x for 4.0 wall seconds.
         let pos = advance_song_position(120.0, 0.0, 4.0, 1.5);
         assert!((pos - 126.0).abs() < 1e-6);
 
-        // Handles monotonic jitter/clamping cleanly when new_wall < last_wall.
         let flat = advance_song_position(45.0, 10.0, 9.8, 1.0);
         assert!((flat - 45.0).abs() < 1e-6);
     }

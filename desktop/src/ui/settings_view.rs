@@ -19,7 +19,7 @@ use crate::ui::theme::{
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::widgets::{
-    chip_toggle, paint_liquid_glass_card, pill_button, toggle_switch,
+    chip_toggle, paint_liquid_glass_card, paint_spinner, pill_button, toggle_switch,
 };
 
 pub struct SettingsViewProps<'a> {
@@ -32,10 +32,13 @@ pub struct SettingsViewProps<'a> {
     pub token_input: &'a mut String,
     pub auth_busy: bool,
     pub auth_error: Option<&'a str>,
+    pub oauth_waiting_url: Option<&'a str>,
+    pub has_session_auth: bool,
     pub cfg_path: &'a str,
     pub cache_path: &'a str,
     pub crash_log_path: &'a str,
     pub accent: Color32,
+    pub time: f64,
 }
 
 #[derive(Default)]
@@ -47,9 +50,15 @@ pub struct SettingsAction {
     pub refresh_devices: bool,
     pub clear_cache: bool,
     pub refresh_cache_stats: bool,
+    pub start_browser_oauth: bool,
+    pub cancel_browser_oauth: bool,
+    pub import_browser_cookie: bool,
     pub sign_in_token: Option<String>,
     pub logout: bool,
     pub refresh_library: bool,
+    pub open_external_url: Option<String>,
+    pub copy_text: Option<String>,
+    pub view_my_profile: Option<u64>,
 }
 
 pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> SettingsAction {
@@ -122,7 +131,10 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
                     props.token_input,
                     props.auth_busy,
                     props.auth_error,
+                    props.oauth_waiting_url,
+                    props.has_session_auth,
                     props.accent,
+                    props.time,
                 ),
                 SettingsTab::About => render_about_tab(
                     ui,
@@ -260,6 +272,29 @@ fn render_audio_tab(
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if toggle_switch(ui, "prefer_hq", &mut config.prefer_hq, accent) {
+                        action.config_changed = true;
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("Go+ DRM Fallback Stream (AAC / M4A)")
+                            .font(semibold(13.5))
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Automatically resolves compatible Go+ CDN or duration-matched fallback audio when tracks use Widevine/PlayReady CENC.",
+                        )
+                        .font(regular(12.0))
+                        .color(TEXT_SECONDARY),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if toggle_switch(ui, "drm_fallback", &mut config.enable_drm_fallback, accent) {
                         action.config_changed = true;
                     }
                 });
@@ -683,12 +718,15 @@ fn render_account_tab(
     token_input: &mut String,
     auth_busy: bool,
     auth_error: Option<&str>,
+    oauth_waiting_url: Option<&str>,
+    has_session_auth: bool,
     accent: Color32,
+    time: f64,
 ) {
     section_card(
         ui,
         "SoundCloud Account",
-        "Connect directly to api-v2.soundcloud.com using your browser oauth_token (zero middleman servers).",
+        "Sign in with 1-click SoundCloud browser authorization (Allow API), auto-import Firefox cookies, or paste your oauth_token directly.",
         |ui| {
             if let Some(u) = user {
                 ui.horizontal(|ui| {
@@ -727,8 +765,15 @@ fn render_account_tab(
                             } else {
                                 "Standard Account"
                             });
+                        let mode_tag = if config.oauth_token.is_some() {
+                            "Direct api-v2"
+                        } else if has_session_auth {
+                            "Browser OAuth Allow"
+                        } else {
+                            "Signed In"
+                        };
                         ui.label(
-                            egui::RichText::new(plan)
+                            egui::RichText::new(format!("{plan}  ·  {mode_tag}"))
                                 .font(regular(12.5))
                                 .color(if u.is_go_plus { GREEN_GO } else { TEXT_SECONDARY }),
                         );
@@ -740,15 +785,67 @@ fn render_account_tab(
                         if pill_button(ui, "Sync Library", true, accent).clicked() {
                             action.refresh_library = true;
                         }
+                        if pill_button(ui, "View Profile", false, accent).clicked() {
+                            action.view_my_profile = Some(u.id);
+                        }
                     });
                 });
             } else {
+                // 1. One-click OAuth Allow Login (soundcloud_mod style)
+                ui.horizontal(|ui| {
+                    if let Some(auth_url) = oauth_waiting_url {
+                        let (sr, _) = ui.allocate_exact_size(egui::Vec2::splat(24.0), Sense::hover());
+                        paint_spinner(ui.painter(), sr.center(), 9.0, time, accent);
+                        ui.label(
+                            egui::RichText::new("Waiting for SoundCloud Allow confirmation in your browser...")
+                                .font(semibold(13.0))
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if pill_button(ui, "Cancel", false, accent).clicked() {
+                                action.cancel_browser_oauth = true;
+                            }
+                            if pill_button(ui, "Copy Link", false, accent).clicked() {
+                                action.copy_text = Some(auth_url.to_string());
+                            }
+                            if pill_button(ui, "Open Link", true, accent).clicked() {
+                                action.open_external_url = Some(auth_url.to_string());
+                            }
+                        });
+                    } else {
+                        if pill_button(
+                            ui,
+                            if auth_busy {
+                                "Connecting..."
+                            } else {
+                                "Sign in with SoundCloud (Browser Allow)"
+                            },
+                            true,
+                            accent,
+                        )
+                        .clicked()
+                            && !auth_busy
+                        {
+                            action.start_browser_oauth = true;
+                        }
+
+                        if pill_button(ui, "Auto-Import Firefox Cookie", false, accent).clicked()
+                            && !auth_busy
+                        {
+                            action.import_browser_cookie = true;
+                        }
+                    }
+                });
+
+                ui.add_space(12.0);
                 ui.label(
-                    egui::RichText::new("Paste your oauth_token from soundcloud.com (F12 -> Application -> Cookies -> oauth_token):")
-                        .font(regular(12.5))
-                        .color(TEXT_SECONDARY),
+                    egui::RichText::new(
+                        "Or paste oauth_token, Cookie header, cURL command, or JSON (F12 -> Cookies -> oauth_token):",
+                    )
+                    .font(regular(12.0))
+                    .color(TEXT_SECONDARY),
                 );
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let box_w = (ui.available_width() - 108.0).max(180.0);
                     let (tr, tclick) = ui.allocate_exact_size(vec2(box_w, 34.0), Sense::click());
@@ -789,7 +886,7 @@ fn render_account_tab(
                     let submit = pill_button(
                         ui,
                         if auth_busy { "Verifying..." } else { "Sign In" },
-                        true,
+                        false,
                         accent,
                     )
                     .clicked()

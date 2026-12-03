@@ -5,6 +5,7 @@ pub mod icons;
 pub mod main_view;
 pub mod now_playing;
 pub mod player_bar;
+pub mod profile_view;
 pub mod settings_view;
 pub mod sidebar;
 pub mod theme;
@@ -20,16 +21,17 @@ use crossbeam_channel::{Receiver, Sender};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
+use crate::api::oauth_login::{import_firefox_oauth_token, run_browser_oauth_flow};
 use crate::api::SoundCloudClient;
 use crate::artwork::{ArtworkCache, ArtworkPalette};
 use crate::audio::{
     list_output_devices, AudioEngine, EqParams, HeadlessController, MediaAction, MediaController,
     PlayTrackRequest,
 };
-use crate::config::{normalize_oauth_token, AppConfig, BackdropStyle};
+use crate::config::{extract_smart_token, normalize_oauth_token, AppConfig, BackdropStyle};
 use crate::models::{
-    AppEvent, NavTab, Playlist, RepeatMode, SettingsTab, StreamQuality, Toast, ToastKind, Track,
-    User,
+    AppEvent, NavTab, Playlist, ProfileTab, RepeatMode, SearchMode, SettingsTab, StreamQuality,
+    Toast, ToastKind, Track, User, UserProfile,
 };
 use crate::platform::{NativeApp, TrayAction, TrayController};
 use crate::ui::backdrop::DynamicBackdrop;
@@ -76,16 +78,39 @@ pub struct MotlyApp {
     token_input: String,
     auth_busy: bool,
     auth_error: Option<String>,
+    oauth_waiting_url: Option<String>,
+    oauth_cancel: Arc<AtomicBool>,
+    oauth_flow_gen: u64,
+    has_session_auth: bool,
 
     output_devices: Vec<String>,
     cache_bytes: u64,
     cache_tracks: usize,
 
     search_query: String,
+    search_mode: SearchMode,
     search_results: Vec<Track>,
     search_has_more: bool,
+    search_users: Vec<UserProfile>,
+    search_users_has_more: bool,
     search_busy: bool,
     search_error: Option<String>,
+
+    profile_view_open: bool,
+    active_profile: Option<UserProfile>,
+    profile_tab: ProfileTab,
+    profile_popular: Vec<Track>,
+    profile_tracks: Vec<Track>,
+    profile_tracks_next: Option<String>,
+    profile_playlists: Vec<Playlist>,
+    profile_selected_playlist: Option<Playlist>,
+    profile_likes: Vec<Track>,
+    profile_likes_next: Option<String>,
+    profile_busy: bool,
+    profile_tracks_busy: bool,
+    profile_likes_busy: bool,
+    profile_follow_busy: bool,
+    profile_error: Option<String>,
 
     likes_tracks: Vec<Track>,
     likes_filter: String,
@@ -161,7 +186,11 @@ impl MotlyApp {
 
         let client = SoundCloudClient::new(config.oauth_token.clone(), config.client_id.clone())
             .expect("HTTP client creation");
+        if let Some(ref sid) = config.oauth_session_id {
+            rt.block_on(client.set_oauth_session_id(Some(sid.clone())));
+        }
         let audio = AudioEngine::new(
+            rt.clone(),
             cache_dir.clone(),
             config.volume,
             config.playback_speed,
@@ -193,7 +222,11 @@ impl MotlyApp {
 
         let output_devices = list_output_devices();
         let (cache_bytes, cache_tracks) = audio.cache_stats();
-        let has_saved_token = config.oauth_token.is_some();
+        let has_session_auth = config
+            .oauth_session_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_saved_token = config.oauth_token.is_some() || has_session_auth;
         let frameless = config.frameless_titlebar;
         let initial_accent = resolve_accent(config.accent_mode, None);
 
@@ -229,14 +262,36 @@ impl MotlyApp {
             token_input: String::new(),
             auth_busy: false,
             auth_error: None,
+            oauth_waiting_url: None,
+            oauth_cancel: Arc::new(AtomicBool::new(false)),
+            oauth_flow_gen: 0,
+            has_session_auth,
             output_devices,
             cache_bytes,
             cache_tracks,
             search_query: String::new(),
+            search_mode: SearchMode::Tracks,
             search_results: Vec::new(),
             search_has_more: false,
+            search_users: Vec::new(),
+            search_users_has_more: false,
             search_busy: false,
             search_error: None,
+            profile_view_open: false,
+            active_profile: None,
+            profile_tab: ProfileTab::Popular,
+            profile_popular: Vec::new(),
+            profile_tracks: Vec::new(),
+            profile_tracks_next: None,
+            profile_playlists: Vec::new(),
+            profile_selected_playlist: None,
+            profile_likes: Vec::new(),
+            profile_likes_next: None,
+            profile_busy: false,
+            profile_tracks_busy: false,
+            profile_likes_busy: false,
+            profile_follow_busy: false,
+            profile_error: None,
             likes_tracks: Vec::new(),
             likes_filter: String::new(),
             likes_next_href: None,
@@ -275,6 +330,13 @@ impl MotlyApp {
             app.user = Some(d.user);
             app.likes_tracks = d.tracks.clone();
             app.playlists = d.playlists;
+            if let Some(prof) = d.profile {
+                app.profile_view_open = true;
+                app.active_profile = Some(prof);
+                app.profile_popular = app.likes_tracks.clone();
+                app.profile_tracks = app.likes_tracks.clone();
+                app.profile_playlists = app.playlists.clone();
+            }
             app.queue = d.tracks;
             app.queue_index = Some(0);
             app.active_tab = d.active_tab;
@@ -314,6 +376,7 @@ impl MotlyApp {
             self.repeat,
             self.config.prefer_hq,
             self.config.audio_cache_limit_mb,
+            self.config.enable_drm_fallback,
             self.active_load_gen,
             self.is_buffering,
         );
@@ -336,16 +399,7 @@ impl MotlyApp {
     }
 
     fn seek_to(&mut self, secs: f64, is_playing: bool) {
-        let wake = self.wake_ui_closure();
-        self.audio.seek_async(
-            &self.rt,
-            self.client.clone(),
-            self.config.prefer_hq,
-            self.config.audio_cache_limit_mb,
-            secs,
-            self.event_tx.clone(),
-            wake,
-        );
+        self.audio.seek_async(self.client.clone(), secs);
         self.media.set_playback(is_playing, secs.max(0.0));
     }
 
@@ -375,22 +429,87 @@ impl MotlyApp {
         });
     }
 
+    fn start_browser_oauth(&mut self, ctx: &egui::Context) {
+        self.oauth_cancel.store(true, Ordering::Release);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.oauth_cancel = cancel.clone();
+        self.oauth_flow_gen += 1;
+        let flow_gen = self.oauth_flow_gen;
+
+        self.auth_busy = true;
+        self.auth_error = None;
+        self.oauth_waiting_url = None;
+
+        let http = self.client.http_client();
+        let tx = self.event_tx.clone();
+        let wake = self.wake_ui_closure();
+        self.rt.spawn(async move {
+            run_browser_oauth_flow(http, cancel, flow_gen, tx, wake).await;
+        });
+        self.show_toast(
+            ctx,
+            ToastKind::Info,
+            "Opening SoundCloud sign-in page in your browser...",
+        );
+    }
+
+    fn cancel_browser_oauth(&mut self, ctx: &egui::Context) {
+        self.oauth_cancel.store(true, Ordering::Release);
+        self.oauth_flow_gen += 1;
+        self.auth_busy = false;
+        self.oauth_waiting_url = None;
+        self.show_toast(ctx, ToastKind::Info, "Browser sign-in cancelled");
+    }
+
+    fn import_browser_cookie(&mut self, ctx: &egui::Context) {
+        if let Some(tok) = import_firefox_oauth_token() {
+            self.sign_in_with_token(&tok);
+            self.show_toast(
+                ctx,
+                ToastKind::Info,
+                "Imported Firefox / Zen session cookie, verifying...",
+            );
+        } else {
+            self.show_toast(
+                ctx,
+                ToastKind::Info,
+                "No SoundCloud cookie found in Firefox/Zen profiles — use Browser Allow login instead.",
+            );
+        }
+    }
+
     fn sign_in_with_token(&mut self, raw: &str) {
-        let Some(token) = normalize_oauth_token(raw) else {
-            self.auth_error = Some("Invalid oauth_token format".to_string());
+        let Some(token) = extract_smart_token(raw).or_else(|| normalize_oauth_token(raw)) else {
+            self.auth_error = Some(
+                "Invalid token format. Paste oauth_token, Cookie header, cURL, or use Browser Allow sign-in."
+                    .to_string(),
+            );
             return;
         };
+        self.oauth_cancel.store(true, Ordering::Release);
+        self.oauth_waiting_url = None;
         self.config.oauth_token = Some(token.clone());
+        self.config.oauth_session_id = None;
+        self.has_session_auth = false;
         self.save_config();
         let client = self.client.clone();
-        self.rt.block_on(client.set_oauth_token(Some(token)));
+        self.rt.block_on(async {
+            client.set_oauth_session_id(None).await;
+            client.set_oauth_token(Some(token)).await;
+        });
         self.token_input.clear();
         self.trigger_verify_auth();
     }
 
     fn logout(&mut self, ctx: &egui::Context) {
+        self.oauth_cancel.store(true, Ordering::Release);
+        self.oauth_flow_gen += 1;
+        self.oauth_waiting_url = None;
+        self.auth_busy = false;
         self.user = None;
         self.config.oauth_token = None;
+        self.config.oauth_session_id = None;
+        self.has_session_auth = false;
         self.save_config();
         self.likes_tracks.clear();
         self.likes_next_href = None;
@@ -399,7 +518,10 @@ impl MotlyApp {
         self.pending_play_playlist_id = None;
         self.auth_error = None;
         let client = self.client.clone();
-        self.rt.block_on(client.set_oauth_token(None));
+        self.rt.block_on(async {
+            client.set_oauth_token(None).await;
+            client.set_oauth_session_id(None).await;
+        });
         self.show_toast(ctx, ToastKind::Info, "Signed out");
     }
 
@@ -409,26 +531,221 @@ impl MotlyApp {
             return;
         }
         self.active_tab = NavTab::Search;
+        self.profile_view_open = false;
         self.now_playing_open = false;
         self.search_busy = true;
         self.search_error = None;
-        let offset = if append { self.search_results.len() } else { 0 };
+        let mode = self.search_mode;
+        let offset = match mode {
+            SearchMode::Tracks => {
+                if append {
+                    self.search_results.len()
+                } else {
+                    0
+                }
+            }
+            SearchMode::Users => {
+                if append {
+                    self.search_users.len()
+                } else {
+                    0
+                }
+            }
+        };
         let client = self.client.clone();
         let tx = self.event_tx.clone();
         let wake = self.wake_ui_closure();
         self.rt.spawn(async move {
-            match client.search_tracks(&trimmed, SEARCH_PAGE_SIZE, offset).await {
-                Ok((tracks, has_more)) => {
-                    let _ = tx.send(AppEvent::SearchResults {
-                        tracks,
-                        has_more,
-                        append,
-                    });
+            match mode {
+                SearchMode::Tracks => {
+                    match client.search_tracks(&trimmed, SEARCH_PAGE_SIZE, offset).await {
+                        Ok((tracks, has_more)) => {
+                            let _ = tx.send(AppEvent::SearchResults {
+                                tracks,
+                                has_more,
+                                append,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AppEvent::SearchFailed(e));
+                        }
+                    }
                 }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::SearchFailed(e));
+                SearchMode::Users => {
+                    match client.search_users(&trimmed, SEARCH_PAGE_SIZE, offset).await {
+                        Ok((users, has_more)) => {
+                            let _ = tx.send(AppEvent::UserSearchResults {
+                                users,
+                                has_more,
+                                append,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AppEvent::UserSearchFailed(e));
+                        }
+                    }
                 }
             }
+            wake();
+        });
+    }
+
+    fn open_profile(&mut self, user_id: u64, force_refresh: bool) {
+        if user_id == 0 {
+            return;
+        }
+        self.now_playing_open = false;
+        self.profile_view_open = true;
+        self.profile_selected_playlist = None;
+        if !force_refresh && self.active_profile.as_ref().is_some_and(|p| p.id == user_id) {
+            return;
+        }
+        let switching = self.active_profile.as_ref().is_none_or(|p| p.id != user_id);
+        if switching {
+            self.active_profile = None;
+            self.profile_tab = ProfileTab::Popular;
+            self.profile_popular.clear();
+            self.profile_tracks.clear();
+            self.profile_tracks_next = None;
+            self.profile_playlists.clear();
+            self.profile_likes.clear();
+            self.profile_likes_next = None;
+        }
+        self.profile_busy = true;
+        self.profile_tracks_busy = false;
+        self.profile_likes_busy = false;
+        self.profile_error = None;
+
+        let client = self.client.clone();
+        let tx = self.event_tx.clone();
+        let wake = self.wake_ui_closure();
+        self.rt.spawn(async move {
+            let (prof_res, top_res, tracks_res, pls_res) = tokio::join!(
+                client.fetch_user_profile(user_id),
+                client.fetch_user_top_tracks(user_id),
+                client.fetch_user_tracks(user_id, None),
+                client.fetch_user_playlists(user_id),
+            );
+            match prof_res {
+                Ok(profile) => {
+                    let popular = top_res.unwrap_or_default();
+                    let (tracks, tracks_next) = tracks_res.unwrap_or_default();
+                    let playlists = pls_res.unwrap_or_default();
+                    let _ = tx.send(AppEvent::ProfileLoaded {
+                        user_id,
+                        profile: Box::new(profile),
+                        popular,
+                        tracks,
+                        tracks_next,
+                        playlists,
+                    });
+                }
+                Err(error) => {
+                    let _ = tx.send(AppEvent::ProfileFailed { user_id, error });
+                }
+            }
+            wake();
+        });
+    }
+
+    fn load_more_profile_tracks(&mut self) {
+        let Some(uid) = self.active_profile.as_ref().map(|p| p.id) else {
+            return;
+        };
+        if self.profile_tracks_busy {
+            return;
+        }
+        let Some(next) = self.profile_tracks_next.clone() else {
+            return;
+        };
+        self.profile_tracks_busy = true;
+        let client = self.client.clone();
+        let tx = self.event_tx.clone();
+        let wake = self.wake_ui_closure();
+        self.rt.spawn(async move {
+            if let Ok((tracks, next_href)) = client.fetch_user_tracks(uid, Some(&next)).await {
+                let _ = tx.send(AppEvent::ProfileTracksPage {
+                    user_id: uid,
+                    tracks,
+                    next_href,
+                });
+            }
+            wake();
+        });
+    }
+
+    fn load_profile_likes(&mut self, append: bool) {
+        let Some(uid) = self.active_profile.as_ref().map(|p| p.id) else {
+            return;
+        };
+        if self.profile_likes_busy {
+            return;
+        }
+        let next = if append {
+            let Some(n) = self.profile_likes_next.clone() else {
+                return;
+            };
+            Some(n)
+        } else {
+            None
+        };
+        self.profile_likes_busy = true;
+        let client = self.client.clone();
+        let tx = self.event_tx.clone();
+        let wake = self.wake_ui_closure();
+        self.rt.spawn(async move {
+            match client.fetch_user_likes(uid, next.as_deref()).await {
+                Ok((tracks, next_href)) => {
+                    let _ = tx.send(AppEvent::ProfileLikesPage {
+                        user_id: uid,
+                        tracks,
+                        next_href,
+                    });
+                }
+                Err(_) => {
+                    let _ = tx.send(AppEvent::ProfileLikesPage {
+                        user_id: uid,
+                        tracks: Vec::new(),
+                        next_href: None,
+                    });
+                }
+            }
+            wake();
+        });
+    }
+
+    fn toggle_follow_profile(&mut self, ctx: &egui::Context, target_id: u64, follow: bool) {
+        let Some(my_id) = self.user.as_ref().map(|u| u.id) else {
+            self.profile_view_open = false;
+            self.active_tab = NavTab::Settings;
+            self.settings_tab = SettingsTab::Account;
+            self.show_toast(ctx, ToastKind::Info, "Sign in to follow creators");
+            return;
+        };
+        if self.profile_follow_busy {
+            return;
+        }
+        self.profile_follow_busy = true;
+        if let Some(ref mut prof) = self.active_profile {
+            if prof.id == target_id {
+                prof.is_following = follow;
+                if follow {
+                    prof.followers_count = prof.followers_count.saturating_add(1);
+                } else {
+                    prof.followers_count = prof.followers_count.saturating_sub(1);
+                }
+            }
+        }
+        let client = self.client.clone();
+        let tx = self.event_tx.clone();
+        let wake = self.wake_ui_closure();
+        self.rt.spawn(async move {
+            let res = client.set_user_followed(my_id, target_id, follow).await;
+            let _ = tx.send(AppEvent::FollowToggleResult {
+                user_id: target_id,
+                is_following: follow,
+                error: res.err(),
+            });
             wake();
         });
     }
@@ -573,18 +890,17 @@ impl MotlyApp {
             .set_metadata(&track.title, &track.artist, track.duration_ms as f64 / 1000.0);
         self.media.set_playback(true, 0.0);
 
-        let wake = self.wake_ui_closure();
         self.active_load_gen = self.audio.play_track(
-            &self.rt,
             self.client.clone(),
             PlayTrackRequest {
                 track_id: track.id,
+                title: track.title.clone(),
+                artist: track.artist.clone(),
                 duration_hint_ms: track.duration_ms,
                 prefer_hq: self.config.prefer_hq,
                 cache_limit_mb: self.config.audio_cache_limit_mb,
+                enable_drm_fallback: self.config.enable_drm_fallback,
             },
-            self.event_tx.clone(),
-            wake,
         );
         self.sync_headless();
     }
@@ -667,6 +983,9 @@ impl MotlyApp {
             &mut self.search_results,
             &mut self.likes_tracks,
             &mut self.queue,
+            &mut self.profile_popular,
+            &mut self.profile_tracks,
+            &mut self.profile_likes,
         ] {
             for t in list.iter_mut() {
                 if t.id == track_id {
@@ -674,7 +993,12 @@ impl MotlyApp {
                 }
             }
         }
-        for pl in &mut self.playlists {
+        for pl in self
+            .playlists
+            .iter_mut()
+            .chain(self.profile_playlists.iter_mut())
+            .chain(self.profile_selected_playlist.iter_mut())
+        {
             for t in &mut pl.tracks {
                 if t.id == track_id {
                     t.liked = liked;
@@ -709,8 +1033,35 @@ impl MotlyApp {
                 }
                 AppEvent::AuthFailed(err) => {
                     self.auth_busy = false;
+                    self.oauth_waiting_url = None;
                     self.auth_error = Some(err.clone());
                     self.show_toast(ctx, ToastKind::Error, err);
+                }
+                AppEvent::OAuthLoginUrlReady { auth_url, flow_gen } => {
+                    if flow_gen == self.oauth_flow_gen {
+                        self.oauth_waiting_url = Some(auth_url);
+                    }
+                }
+                AppEvent::OAuthSessionCompleted {
+                    session_id,
+                    user,
+                    flow_gen,
+                } => {
+                    if flow_gen == self.oauth_flow_gen {
+                        self.auth_busy = false;
+                        self.oauth_waiting_url = None;
+                        self.auth_error = None;
+                        self.has_session_auth = true;
+                        self.config.oauth_session_id = Some(session_id.clone());
+                        self.save_config();
+                        let client = self.client.clone();
+                        self.rt.block_on(client.set_oauth_session_id(Some(session_id)));
+                        let welcome = format!("Signed in via SoundCloud as {}", user.username);
+                        self.user = Some(user);
+                        self.show_toast(ctx, ToastKind::Success, welcome);
+                        self.trigger_likes(false);
+                        self.trigger_playlists();
+                    }
                 }
                 AppEvent::SearchResults {
                     tracks,
@@ -729,6 +1080,98 @@ impl MotlyApp {
                     self.search_busy = false;
                     self.search_error = Some(err.clone());
                     self.show_toast(ctx, ToastKind::Error, err);
+                }
+                AppEvent::UserSearchResults {
+                    users,
+                    has_more,
+                    append,
+                } => {
+                    self.search_busy = false;
+                    self.search_users_has_more = has_more;
+                    if append {
+                        self.search_users.extend(users);
+                    } else {
+                        self.search_users = users;
+                    }
+                }
+                AppEvent::UserSearchFailed(err) => {
+                    self.search_busy = false;
+                    self.search_error = Some(err.clone());
+                    self.show_toast(ctx, ToastKind::Error, err);
+                }
+                AppEvent::ProfileLoaded {
+                    user_id,
+                    profile,
+                    popular,
+                    tracks,
+                    tracks_next,
+                    playlists,
+                } => {
+                    let matches = self
+                        .active_profile
+                        .as_ref()
+                        .is_none_or(|p| p.id == user_id)
+                        || self.profile_busy;
+                    if matches {
+                        self.profile_busy = false;
+                        self.profile_error = None;
+                        self.active_profile = Some(*profile);
+                        self.profile_popular = popular;
+                        self.profile_tracks = tracks;
+                        self.profile_tracks_next = tracks_next;
+                        self.profile_playlists = playlists;
+                    }
+                }
+                AppEvent::ProfileFailed { user_id, error } => {
+                    if self.active_profile.as_ref().is_none_or(|p| p.id == user_id) {
+                        self.profile_busy = false;
+                        self.profile_error = Some(error.clone());
+                        self.show_toast(ctx, ToastKind::Error, error);
+                    }
+                }
+                AppEvent::ProfileTracksPage {
+                    user_id,
+                    tracks,
+                    next_href,
+                } => {
+                    if self.active_profile.as_ref().is_some_and(|p| p.id == user_id) {
+                        self.profile_tracks_busy = false;
+                        self.profile_tracks.extend(tracks);
+                        self.profile_tracks_next = next_href;
+                    }
+                }
+                AppEvent::ProfileLikesPage {
+                    user_id,
+                    tracks,
+                    next_href,
+                } => {
+                    if self.active_profile.as_ref().is_some_and(|p| p.id == user_id) {
+                        self.profile_likes_busy = false;
+                        if next_href.is_some() || !tracks.is_empty() {
+                            self.profile_likes.extend(tracks);
+                        }
+                        self.profile_likes_next = next_href;
+                    }
+                }
+                AppEvent::FollowToggleResult {
+                    user_id,
+                    is_following,
+                    error,
+                } => {
+                    self.profile_follow_busy = false;
+                    if let Some(err) = error {
+                        if let Some(ref mut prof) = self.active_profile {
+                            if prof.id == user_id {
+                                prof.is_following = !is_following;
+                                if !is_following {
+                                    prof.followers_count = prof.followers_count.saturating_add(1);
+                                } else {
+                                    prof.followers_count = prof.followers_count.saturating_sub(1);
+                                }
+                            }
+                        }
+                        self.show_toast(ctx, ToastKind::Error, err);
+                    }
                 }
                 AppEvent::LikesLoaded {
                     tracks,
@@ -762,8 +1205,16 @@ impl MotlyApp {
                     tracks,
                 } => {
                     self.playlists_busy = false;
-                    if let Some(pl) = self.playlists.iter_mut().find(|p| p.id == playlist_id) {
-                        pl.tracks = tracks.clone();
+                    self.profile_busy = false;
+                    for pl in self
+                        .playlists
+                        .iter_mut()
+                        .chain(self.profile_playlists.iter_mut())
+                        .chain(self.profile_selected_playlist.iter_mut())
+                    {
+                        if pl.id == playlist_id {
+                            pl.tracks = tracks.clone();
+                        }
                     }
                     if self.pending_play_playlist_id == Some(playlist_id) {
                         self.pending_play_playlist_id = None;
@@ -1161,9 +1612,13 @@ impl NativeApp for MotlyApp {
         }
         if bar_action.open_audio_settings {
             self.now_playing_open = false;
+            self.profile_view_open = false;
             self.active_tab = NavTab::Settings;
             self.settings_tab = SettingsTab::Equalizer;
             self.output_devices = list_output_devices();
+        }
+        if let Some(aid) = bar_action.open_artist {
+            self.open_profile(aid, false);
         }
 
         // ── 3. Floating Rounded Liquid Glass Sidebar ─────────────────────────
@@ -1188,6 +1643,7 @@ impl NativeApp for MotlyApp {
             );
             if let Some(tab) = side_action.tab_clicked {
                 self.now_playing_open = false;
+                self.profile_view_open = false;
                 if tab == NavTab::Playlists {
                     self.selected_playlist_id = None;
                 } else if tab == NavTab::Settings {
@@ -1198,6 +1654,7 @@ impl NativeApp for MotlyApp {
                 }
             }
             if let Some(pid) = side_action.open_playlist {
+                self.profile_view_open = false;
                 self.trigger_playlist_tracks(pid, true);
             }
             if side_action.collapsed_changed {
@@ -1226,6 +1683,8 @@ impl NativeApp for MotlyApp {
                 token_input: &mut self.token_input,
                 auth_busy: self.auth_busy,
                 auth_error: self.auth_error.as_deref(),
+                oauth_waiting_url: self.oauth_waiting_url.as_deref(),
+                has_session_auth: self.has_session_auth,
                 output_devices: &self.output_devices,
                 cache_bytes: self.cache_bytes,
                 cache_tracks: self.cache_tracks,
@@ -1236,10 +1695,28 @@ impl NativeApp for MotlyApp {
                 current_quality: self.current_quality,
                 is_playing: snap.is_playing,
                 search_query: &mut self.search_query,
+                search_mode: &mut self.search_mode,
                 search_results: &self.search_results,
                 search_has_more: self.search_has_more,
+                search_users: &self.search_users,
+                search_users_has_more: self.search_users_has_more,
                 search_busy: self.search_busy,
                 search_error: self.search_error.as_deref(),
+                profile_view_open: self.profile_view_open,
+                active_profile: self.active_profile.as_ref(),
+                profile_tab: &mut self.profile_tab,
+                profile_popular: &self.profile_popular,
+                profile_tracks: &self.profile_tracks,
+                profile_tracks_has_more: self.profile_tracks_next.is_some(),
+                profile_tracks_busy: self.profile_tracks_busy,
+                profile_playlists: &self.profile_playlists,
+                profile_selected_playlist: self.profile_selected_playlist.as_ref(),
+                profile_likes: &self.profile_likes,
+                profile_likes_has_more: self.profile_likes_next.is_some(),
+                profile_likes_busy: self.profile_likes_busy,
+                profile_busy: self.profile_busy,
+                profile_follow_busy: self.profile_follow_busy,
+                profile_error: self.profile_error.as_deref(),
                 likes_tracks: &self.likes_tracks,
                 likes_filter: &mut self.likes_filter,
                 likes_has_more: self.likes_next_href.is_some(),
@@ -1264,15 +1741,31 @@ impl NativeApp for MotlyApp {
         if let Some(q) = main_action.submit_search {
             self.trigger_search(q, false);
         }
+        if main_action.search_mode_changed {
+            let q = self.search_query.trim().to_string();
+            let empty_target = match self.search_mode {
+                SearchMode::Tracks => self.search_results.is_empty(),
+                SearchMode::Users => self.search_users.is_empty(),
+            };
+            if !q.is_empty() && empty_target {
+                self.trigger_search(q, false);
+            }
+        }
         if main_action.load_more_search {
             let q = self.search_query.clone();
             self.trigger_search(q, true);
         }
-        if let Some((idx, list)) = main_action.play_track_in_list {
+        if let Some((idx, list)) = main_action
+            .play_track_in_list
+            .or(main_action.profile.play_track_in_list)
+        {
             self.queue = list;
             self.play_queue_at(idx);
         }
-        if let Some(list) = main_action.play_shuffled_list {
+        if let Some(list) = main_action
+            .play_shuffled_list
+            .or(main_action.profile.play_shuffled_list)
+        {
             if !list.is_empty() {
                 self.queue = list;
                 self.queue_index = None;
@@ -1315,13 +1808,16 @@ impl NativeApp for MotlyApp {
             self.now_playing_open = false;
             self.sync_headless();
         }
-        if let Some(track) = main_action.enqueue_track {
+        if let Some(track) = main_action.enqueue_track.or(main_action.profile.enqueue_track) {
             let title = track.title.clone();
             self.queue.push(track);
             self.sync_headless();
             self.show_toast(ctx, ToastKind::Info, format!("Added '{title}' to queue"));
         }
-        if let Some((tid, liked)) = main_action.toggle_like.or(main_action.now_playing.toggle_like)
+        if let Some((tid, liked)) = main_action
+            .toggle_like
+            .or(main_action.now_playing.toggle_like)
+            .or(main_action.profile.toggle_like)
         {
             self.toggle_like(ctx, tid, liked);
         }
@@ -1357,8 +1853,68 @@ impl NativeApp for MotlyApp {
         }
         if main_action.open_account_settings {
             self.now_playing_open = false;
+            self.profile_view_open = false;
             self.active_tab = NavTab::Settings;
             self.settings_tab = SettingsTab::Account;
+        }
+        if main_action.start_browser_oauth {
+            self.now_playing_open = false;
+            self.profile_view_open = false;
+            self.active_tab = NavTab::Settings;
+            self.settings_tab = SettingsTab::Account;
+            self.start_browser_oauth(ctx);
+        }
+        if let Some(aid) = main_action
+            .open_artist
+            .or(main_action.now_playing.open_artist)
+            .or(main_action.profile.open_artist)
+        {
+            self.open_profile(aid, false);
+        }
+        if main_action.profile.back {
+            self.profile_view_open = false;
+            self.profile_selected_playlist = None;
+        }
+        if main_action.profile.refresh {
+            if let Some(uid) = self.active_profile.as_ref().map(|p| p.id) {
+                self.open_profile(uid, true);
+            }
+        }
+        if let Some((uid, follow)) = main_action.profile.toggle_follow {
+            self.toggle_follow_profile(ctx, uid, follow);
+        }
+        if main_action.profile.switch_to_likes {
+            self.load_profile_likes(false);
+        }
+        if main_action.profile.load_more_tracks {
+            self.load_more_profile_tracks();
+        }
+        if main_action.profile.load_more_likes {
+            self.load_profile_likes(true);
+        }
+        if let Some(pl) = main_action.profile.open_playlist {
+            let pid = pl.id;
+            let need_fetch = pl.tracks.is_empty();
+            self.profile_selected_playlist = Some(pl);
+            if need_fetch {
+                self.trigger_playlist_tracks(pid, false);
+            }
+        }
+        if let Some(pl) = main_action.profile.play_playlist {
+            if !pl.tracks.is_empty() {
+                self.queue = pl.tracks;
+                self.play_queue_at(0);
+            } else {
+                let pid = pl.id;
+                self.pending_play_playlist_id = Some(pid);
+                self.trigger_playlist_tracks(pid, false);
+            }
+        }
+        if main_action.profile.close_playlist {
+            self.profile_selected_playlist = None;
+        }
+        if let Some(url) = main_action.profile.open_external {
+            let _ = webbrowser::open(&url);
         }
         if main_action.now_playing.close {
             self.now_playing_open = false;
@@ -1407,6 +1963,25 @@ impl NativeApp for MotlyApp {
             let (b, c) = self.audio.cache_stats();
             self.cache_bytes = b;
             self.cache_tracks = c;
+        }
+        if st.start_browser_oauth {
+            self.start_browser_oauth(ctx);
+        }
+        if st.cancel_browser_oauth {
+            self.cancel_browser_oauth(ctx);
+        }
+        if st.import_browser_cookie {
+            self.import_browser_cookie(ctx);
+        }
+        if let Some(url) = st.open_external_url {
+            let _ = webbrowser::open(&url);
+        }
+        if let Some(text) = st.copy_text {
+            ctx.copy_text(text);
+            self.show_toast(ctx, ToastKind::Success, "Link copied to clipboard");
+        }
+        if let Some(uid) = st.view_my_profile {
+            self.open_profile(uid, false);
         }
         if let Some(tok) = st.sign_in_token {
             self.sign_in_with_token(&tok);

@@ -1,11 +1,15 @@
 pub mod auth;
 pub mod catalog;
+pub mod drm_fallback;
+pub mod hls_crypto;
+pub mod oauth_login;
 pub mod stream;
+pub mod users;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, ORIGIN, REFERER, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, ORIGIN, REFERER, USER_AGENT};
 use reqwest::{Client, Method, StatusCode};
 use serde::de::DeserializeOwned;
 use tokio::sync::{Mutex, RwLock};
@@ -14,17 +18,26 @@ use crate::config::normalize_oauth_token;
 
 pub const SC_BASE_URL: &str = "https://soundcloud.com";
 pub const SC_API_V2: &str = "https://api-v2.soundcloud.com";
+pub const SCNATIVE_API_HOSTS: &[&str] = &[
+    "https://api.scdinternal.site",
+    "https://api.scnative.space",
+];
+pub const SCNATIVE_STORAGE_HOSTS: &[&str] = &[
+    "https://storage.scnative.space",
+    "https://storage.scdinternal.site",
+];
 pub const SC_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const CLIENT_ID_MIN_REFRESH: Duration = Duration::from_secs(30);
 
-/// Direct SoundCloud API v2 client supporting optional `oauth_token` for Go+ HQ access
-/// and automatic `client_id` scraping/refreshing from SoundCloud's web hydration payload.
+/// Direct SoundCloud API v2 client supporting both `oauth_token` (direct api-v2 Go+ HQ)
+/// and one-click `oauth_session_id` (OAuth Allow browser flow via scnative hosts).
 #[derive(Clone)]
 pub struct SoundCloudClient {
     pub(crate) http: Client,
     pub(crate) oauth_token: Arc<RwLock<Option<String>>>,
+    pub(crate) oauth_session_id: Arc<RwLock<Option<String>>>,
     pub(crate) client_id: Arc<RwLock<Option<String>>>,
     pub(crate) user_id: Arc<RwLock<Option<u64>>>,
     pub(crate) refresh_gate: Arc<Mutex<Option<Instant>>>,
@@ -59,6 +72,7 @@ impl SoundCloudClient {
         Ok(Self {
             http,
             oauth_token: Arc::new(RwLock::new(clean_token)),
+            oauth_session_id: Arc::new(RwLock::new(None)),
             client_id: Arc::new(RwLock::new(clean_cid)),
             user_id: Arc::new(RwLock::new(None)),
             refresh_gate: Arc::new(Mutex::new(None)),
@@ -72,7 +86,17 @@ impl SoundCloudClient {
     pub async fn set_oauth_token(&self, token: Option<String>) {
         let clean = token.as_deref().and_then(normalize_oauth_token);
         *self.oauth_token.write().await = clean;
-        if self.oauth_token.read().await.is_none() {
+        if self.oauth_token.read().await.is_none() && self.oauth_session_id.read().await.is_none() {
+            *self.user_id.write().await = None;
+        }
+    }
+
+    pub async fn set_oauth_session_id(&self, session_id: Option<String>) {
+        let clean = session_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != "undefined" && s != "null");
+        *self.oauth_session_id.write().await = clean;
+        if self.oauth_token.read().await.is_none() && self.oauth_session_id.read().await.is_none() {
             *self.user_id.write().await = None;
         }
     }
@@ -85,8 +109,17 @@ impl SoundCloudClient {
         self.client_id.read().await.clone()
     }
 
-    pub async fn has_token(&self) -> bool {
+    pub async fn current_session_id(&self) -> Option<String> {
+        self.oauth_session_id.read().await.clone()
+    }
+
+    pub async fn has_direct_token(&self) -> bool {
         self.oauth_token.read().await.is_some()
+    }
+
+
+    pub(crate) async fn oauth_token_value(&self) -> Option<String> {
+        self.oauth_token.read().await.clone()
     }
 
     pub(crate) async fn get_or_fetch_client_id(&self) -> Result<String, String> {
@@ -220,6 +253,93 @@ impl SoundCloudClient {
             return Err((Some(status), format!("HTTP {status}")));
         }
         Ok(())
+    }
+
+    pub(crate) async fn scnative_request_json<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<T, String> {
+        let sid = self
+            .current_session_id()
+            .await
+            .ok_or_else(|| "Missing OAuth session".to_string())?;
+        let mut last_err = "OAuth API unreachable".to_string();
+
+        for &host in SCNATIVE_API_HOSTS {
+            let url = format!("{host}{path}");
+            let mut req = self
+                .http
+                .request(method.clone(), &url)
+                .header("x-session-id", &sid)
+                .timeout(Duration::from_secs(12));
+            if let Some(ref b) = body {
+                req = req
+                    .header(CONTENT_TYPE, "application/json")
+                    .json(b);
+            }
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    return resp
+                        .json::<T>()
+                        .await
+                        .map_err(|e| format!("JSON decode error: {e}"));
+                }
+                Ok(resp) => {
+                    let st = resp.status();
+                    last_err = format!("HTTP {st}");
+                    if st == StatusCode::UNAUTHORIZED || st == StatusCode::NOT_FOUND {
+                        return Err(last_err);
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("Network error: {e}");
+                }
+            }
+            if method != Method::GET {
+                break;
+            }
+        }
+        Err(last_err)
+    }
+
+    pub(crate) async fn scnative_send_empty(
+        &self,
+        method: Method,
+        path: &str,
+    ) -> Result<(), String> {
+        let sid = self
+            .current_session_id()
+            .await
+            .ok_or_else(|| "Missing OAuth session".to_string())?;
+        let mut last_err = "OAuth API unreachable".to_string();
+
+        for &host in SCNATIVE_API_HOSTS {
+            let url = format!("{host}{path}");
+            match self
+                .http
+                .request(method.clone(), &url)
+                .header("x-session-id", &sid)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => return Ok(()),
+                Ok(resp) => {
+                    let st = resp.status();
+                    last_err = format!("HTTP {st}");
+                    if st == StatusCode::UNAUTHORIZED {
+                        return Err(last_err);
+                    }
+                }
+                Err(e) => last_err = format!("Network error: {e}"),
+            }
+            if method != Method::GET {
+                break;
+            }
+        }
+        Err(last_err)
     }
 }
 

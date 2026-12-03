@@ -42,6 +42,7 @@ pub struct NowPlayingAction {
     pub remove_queue_index: Option<usize>,
     pub shuffle_queue: bool,
     pub clear_queue: bool,
+    pub open_artist: Option<u64>,
 }
 
 pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlayingAction {
@@ -146,11 +147,37 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
             .wrap(),
         );
         ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(&track.artist)
-                .font(regular(14.5))
-                .color(TEXT_SECONDARY),
-        );
+        if let Some(aid) = track.artist_id.filter(|&id| id > 0) {
+            let resp = ui
+                .add(
+                    egui::Label::new(
+                        egui::RichText::new(&track.artist)
+                            .font(regular(14.5))
+                            .color(TEXT_SECONDARY),
+                    )
+                    .sense(Sense::click()),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!("View {} profile", track.artist));
+            if resp.hovered() {
+                ui.painter().line_segment(
+                    [
+                        pos2(resp.rect.left(), resp.rect.bottom() - 1.0),
+                        pos2(resp.rect.right(), resp.rect.bottom() - 1.0),
+                    ],
+                    egui::Stroke::new(1.0_f32, with_alpha(props.accent, 0.8)),
+                );
+            }
+            if resp.clicked() {
+                action.open_artist = Some(aid);
+            }
+        } else {
+            ui.label(
+                egui::RichText::new(&track.artist)
+                    .font(regular(14.5))
+                    .color(TEXT_SECONDARY),
+            );
+        }
 
         ui.add_space(14.0);
         ui.horizontal(|ui| {
@@ -311,6 +338,9 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                     }
                     if r.remove {
                         action.remove_queue_index = Some(i);
+                    }
+                    if let Some(aid) = r.open_artist {
+                        action.open_artist = Some(aid);
                     }
                 }
             });

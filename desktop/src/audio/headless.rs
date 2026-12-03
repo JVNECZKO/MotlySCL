@@ -9,7 +9,7 @@
 //! `AudioEngine` + `MediaController` directly and marks state dirty for instant UI sync
 //! when the window is restored.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -59,6 +59,7 @@ struct SharedInner {
     repeat: RepeatMode,
     prefer_hq: bool,
     cache_limit_mb: u64,
+    enable_drm_fallback: bool,
     active_load_gen: u64,
     is_buffering: bool,
     dirty: bool,
@@ -114,6 +115,7 @@ impl HeadlessController {
         repeat: RepeatMode,
         prefer_hq: bool,
         cache_limit_mb: u64,
+        enable_drm_fallback: bool,
         active_load_gen: u64,
         is_buffering: bool,
     ) {
@@ -124,6 +126,7 @@ impl HeadlessController {
         g.repeat = repeat;
         g.prefer_hq = prefer_hq;
         g.cache_limit_mb = cache_limit_mb;
+        g.enable_drm_fallback = enable_drm_fallback;
         g.active_load_gen = active_load_gen;
         g.is_buffering = is_buffering;
         g.dirty = false;
@@ -148,13 +151,13 @@ impl HeadlessController {
 fn handle_bg_action(
     action: BgAction,
     state: &Arc<Mutex<SharedInner>>,
-    rt: &tokio::runtime::Handle,
+    _rt: &tokio::runtime::Handle,
     client: &SoundCloudClient,
     audio: &AudioEngine,
     media: &MediaController,
-    event_tx: &Sender<AppEvent>,
-    window_hidden: &Arc<AtomicBool>,
-    wake_ui: &Arc<dyn Fn() + Send + Sync>,
+    _event_tx: &Sender<AppEvent>,
+    _window_hidden: &Arc<AtomicBool>,
+    _wake_ui: &Arc<dyn Fn() + Send + Sync>,
 ) {
     match action {
         BgAction::Play => {
@@ -173,28 +176,18 @@ fn handle_bg_action(
                 let now_playing = audio.toggle_pause();
                 media.set_playback(now_playing, snap.position_secs);
             } else {
-                play_index_locked(
-                    state,
-                    0,
-                    rt,
-                    client,
-                    audio,
-                    media,
-                    event_tx,
-                    window_hidden,
-                    wake_ui,
-                );
+                play_index_locked(state, 0, client, audio, media);
             }
         }
         BgAction::SeekTo(secs) => {
-            async_seek_bg(state, rt, client, audio, event_tx, window_hidden, wake_ui, secs);
+            audio.seek_async(client.clone(), secs);
             let snap = audio.snapshot();
             media.set_playback(snap.is_playing, secs);
         }
         BgAction::SeekRelative(delta) => {
             let snap = audio.snapshot();
             let target = (snap.position_secs + delta).max(0.0);
-            async_seek_bg(state, rt, client, audio, event_tx, window_hidden, wake_ui, target);
+            audio.seek_async(client.clone(), target);
             media.set_playback(snap.is_playing, target);
         }
         BgAction::Next => {
@@ -210,17 +203,7 @@ fn handle_bg_action(
                 }
             };
             if let Some(idx) = next_idx {
-                play_index_locked(
-                    state,
-                    idx,
-                    rt,
-                    client,
-                    audio,
-                    media,
-                    event_tx,
-                    window_hidden,
-                    wake_ui,
-                );
+                play_index_locked(state, idx, client, audio, media);
             }
         }
         BgAction::AudioEnded => {
@@ -239,23 +222,13 @@ fn handle_bg_action(
                 }
             };
             if let Some(idx) = next_idx {
-                play_index_locked(
-                    state,
-                    idx,
-                    rt,
-                    client,
-                    audio,
-                    media,
-                    event_tx,
-                    window_hidden,
-                    wake_ui,
-                );
+                play_index_locked(state, idx, client, audio, media);
             }
         }
         BgAction::Previous => {
             let snap = audio.snapshot();
             if snap.position_secs > 3.0 {
-                async_seek_bg(state, rt, client, audio, event_tx, window_hidden, wake_ui, 0.0);
+                audio.seek_async(client.clone(), 0.0);
                 media.set_playback(snap.is_playing, 0.0);
                 return;
             }
@@ -271,68 +244,20 @@ fn handle_bg_action(
                 }
             };
             if let Some(idx) = prev_idx {
-                play_index_locked(
-                    state,
-                    idx,
-                    rt,
-                    client,
-                    audio,
-                    media,
-                    event_tx,
-                    window_hidden,
-                    wake_ui,
-                );
+                play_index_locked(state, idx, client, audio, media);
             }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn async_seek_bg(
-    state: &Arc<Mutex<SharedInner>>,
-    rt: &tokio::runtime::Handle,
-    client: &SoundCloudClient,
-    audio: &AudioEngine,
-    event_tx: &Sender<AppEvent>,
-    window_hidden: &Arc<AtomicBool>,
-    wake_ui: &Arc<dyn Fn() + Send + Sync>,
-    target_secs: f64,
-) {
-    let (prefer_hq, cache_limit_mb) = {
-        let g = state.lock().unwrap_or_else(|e| e.into_inner());
-        (g.prefer_hq, g.cache_limit_mb)
-    };
-    let hidden_clone = window_hidden.clone();
-    let wake_clone = wake_ui.clone();
-    let gated: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-        if !hidden_clone.load(Ordering::Acquire) {
-            wake_clone();
-        }
-    });
-    audio.seek_async(
-        rt,
-        client.clone(),
-        prefer_hq,
-        cache_limit_mb,
-        target_secs,
-        event_tx.clone(),
-        gated,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
 fn play_index_locked(
     state: &Arc<Mutex<SharedInner>>,
     idx: usize,
-    rt: &tokio::runtime::Handle,
     client: &SoundCloudClient,
     audio: &AudioEngine,
     media: &MediaController,
-    event_tx: &Sender<AppEvent>,
-    window_hidden: &Arc<AtomicBool>,
-    wake_ui: &Arc<dyn Fn() + Send + Sync>,
 ) {
-    let (track, prefer_hq, cache_limit_mb) = {
+    let (track, prefer_hq, cache_limit_mb, enable_drm_fallback) = {
         let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(track) = g.queue.get(idx).cloned() else {
             return;
@@ -340,31 +265,23 @@ fn play_index_locked(
         g.queue_index = Some(idx);
         g.is_buffering = true;
         g.dirty = true;
-        (track, g.prefer_hq, g.cache_limit_mb)
+        (track, g.prefer_hq, g.cache_limit_mb, g.enable_drm_fallback)
     };
 
     media.set_metadata(&track.title, &track.artist, track.duration_ms as f64 / 1000.0);
     media.set_playback(true, 0.0);
 
-    let hidden_clone = window_hidden.clone();
-    let wake_clone = wake_ui.clone();
-    let gated_repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-        if !hidden_clone.load(Ordering::Acquire) {
-            wake_clone();
-        }
-    });
-
     let gen = audio.play_track(
-        rt,
         client.clone(),
         PlayTrackRequest {
             track_id: track.id,
+            title: track.title,
+            artist: track.artist,
             duration_hint_ms: track.duration_ms,
             prefer_hq,
             cache_limit_mb,
+            enable_drm_fallback,
         },
-        event_tx.clone(),
-        gated_repaint,
     );
 
     let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
