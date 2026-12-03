@@ -6,7 +6,7 @@
 
 **Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows.**
 
-[English](README.md) · [Tiếng Việt](README.vi.md) · [Trang chủ](https://motlysuana.org) · [Tải bản phát hành mới nhất](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API](https://github.com/motly-suana/motly-auth-api)
+[English](README.md) · [Tiếng Việt](README.vi.md) · [Bảo mật & Quyền riêng tư](#quy%E1%BB%81n-ri%C3%AAng-t%C6%B0--b%E1%BA%A3o-m%E1%BA%ADt) · [Lộ trình v2.0](#l%E1%BB%99-tr%C3%ACnh-ph%C3%A1t-tri%E1%BB%83n-t%E1%BB%9Bi-v20) · [Trang chủ](https://motlysuana.org) · [Tải bản phát hành mới nhất](https://github.com/motly-suana/MotlySCL/releases/latest) · [Mã nguồn Auth API](https://github.com/motly-suana/motly-auth-api)
 
 <p>
   <a href="https://motlysuana.org"><img src="https://img.shields.io/badge/Website-motlysuana.org-FF5C1A?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Trang chủ" /></a>
@@ -58,15 +58,15 @@
 | **Ẩn xuống Khay hệ thống** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="Mức RAM MotlySCL khi ẩn xuống khay hệ thống: 5.2 MB, 0% CPU" width="686" /> |
 | **Đang phát nhạc** (`35.2 MB` · `0%` CPU) | <img src="docs/ram-playing.png" alt="Mức RAM MotlySCL khi đang phát nhạc: 35.2 MB, 0% CPU" width="685" /> |
 
-<sub><b>Ghi chú:</b> Các thông số RAM & CPU trên được đo trực tiếp bằng Windows Task Manager trên <b>Windows 11 Pro PC</b> với bản phát hành Portable <code>motly-scl.exe</code> (<code>v1.6.0</code>).</sub>
+<sub><b>Ghi chú:</b> Các thông số RAM & CPU trên được đo trực tiếp bằng Windows Task Manager trên <b>Windows 11 Pro PC</b> với bản phát hành Portable <code>motly-scl.exe</code> (<code>v1.6.0</code>, dung lượng tệp <code>9,063,936</code> byte / <code>8.64 MiB</code>).</sub>
 
 ---
 
 ## Tổng quan
 
-MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập cho Windows được viết hoàn toàn bằng Native Rust (`winit` + `glutin` + `egui_glow`/`egui` OpenGL, `rodio`/`symphonia` và `rustls`). Ứng dụng loại bỏ hoàn toàn Electron, Chromium, WebView2 cũng như vòng lặp poll của `eframe` — giữ mức tiêu thụ RAM thấp, triệt tiêu quay vòng CPU khi ẩn xuống khay hệ thống và phát trực tiếp luồng nhạc chất lượng cao từ SoundCloud.
+MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập viết hoàn toàn bằng Native Rust (`winit` + `glutin` + `egui_glow`/`egui` OpenGL, `rodio`/`symphonia` và `rustls`). Ứng dụng loại bỏ hoàn toàn Electron, Chromium, WebView2 cũng như vòng lặp poll của `eframe` — giữ mức tiêu thụ RAM thấp, triệt tiêu quay vòng CPU khi ẩn xuống khay hệ thống và phát trực tiếp luồng nhạc chất lượng cao từ SoundCloud. *(Hiện phát hành cho Windows x64; bản Linux & macOS nằm trong [Lộ trình v1.8](#l%E1%BB%99-tr%C3%ACnh-ph%C3%A1t-tri%E1%BB%83n-t%E1%BB%9Bi-v20).)*
 
-- **Đăng nhập phân theo trình duyệt & Motly Auth API chính chủ:** Hỗ trợ **Đăng nhập 1-click qua trình duyệt (Browser Allow)** qua máy chủ OAuth 2.1 + PKCE chính thức ([`motlysuana.org`](https://motlysuana.org), tự động chuyển máy chủ dự phòng hoặc chọn thủ công khi cần), **tự động nhập cookie Firefox / Zen / LibreWolf**, dán thông minh từ Cookie header / cURL / JSON, hoặc nhập trực tiếp `oauth_token` kết nối tới `api-v2.soundcloud.com` qua TLS (`rustls`).
+- **Đăng nhập phân theo trình duyệt & Motly Auth API mã nguồn mở:** Hỗ trợ **Đăng nhập 1-click qua trình duyệt (Browser Allow)** qua máy chủ OAuth 2.1 + PKCE mã nguồn mở ([`motlysuana.org`](https://motlysuana.org) · [mã nguồn Go](https://github.com/motly-suana/motly-auth-api)), **tự động nhập cookie Firefox / Zen / LibreWolf**, dán thông minh từ Cookie header / cURL / JSON, hoặc nhập trực tiếp `oauth_token` kết nối thẳng tới `api-v2.soundcloud.com` qua TLS (`rustls`). Không telemetry, không thu thập mật khẩu.
 - **Âm thanh chất lượng cao & HLS thuần Rust:** Tự chọn luồng phát phù hợp theo quyền tài khoản SoundCloud của bạn (hỗ trợ cả tài khoản Go+, AAC lên đến 256kbps/160kbps, MP3, Ogg Opus, giải mã **AES-128-CBC `encrypted-hls`**, master playlist `#EXT-X-STREAM-INF` và tách audio MPEG-TS PES).
 - **Tua không khóa âm thanh & tự khôi phục WASAPI:** Tua trước khi nạp sink (`64 KB` cache đĩa + nhảy segment HLS `#EXTINF`, HTTP `206` Range, đồng bộ header Ogg Opus) loại bỏ triệt để tình trạng mất tiếng vĩnh viễn sau khi tua và tự động nối lại đầu ra âm thanh khi thiết bị gặp sự cố.
 - **Hồ sơ Nghệ sĩ, Tìm kiếm Người dùng & Liquid Glass UI:** Bấm vào tên nghệ sĩ ở mọi danh sách bài hát, thanh phát, Now Playing hoặc Playlist để xem trang Profile đầy đủ (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, `Follow`), chuyển chế độ tìm kiếm `Tracks | Artists & Users` cùng các khối Liquid Glass bo góc (`20px`/`22px`) trên nền động 3 sắc độ trích xuất từ ảnh bìa và chuẩn hóa Unicode NFC tiếng Việt.
@@ -120,6 +120,47 @@ Vào **Settings -> Account & General** (hoặc bấm **Sign in with SoundCloud**
 3. **Nhập Token thủ công (`oauth_token` / Smart Paste qua F12):** Đăng nhập [soundcloud.com](https://soundcloud.com), nhấn `F12` -> **Application** (Chrome/Edge) hoặc **Storage** (Firefox) -> **Cookies**, sao chép `oauth_token` (hoặc dán nguyên chuỗi Cookie / cURL / JSON) rồi bấm **Sign In**.
 
 Thông tin đăng nhập được lưu cục bộ tại `%APPDATA%\MotlySCL\MotlySCL\config\config.json` (hoặc ngay cạnh `motly-scl.exe` nếu bạn tạo sẵn tệp `config.json` cùng thư mục để dùng chế độ Portable).
+
+---
+
+## Quyền riêng tư & Bảo mật
+
+MotlySCL được thiết kế để cộng đồng có thể kiểm chứng hoàn toàn cả mã nguồn ứng dụng desktop lẫn máy chủ OAuth đi kèm:
+
+- **Cơ chế hoạt động của `motlysuana.org` (Motly Auth API) — Mã nguồn mở 100%:**
+  - Luồng SoundCloud OAuth 2.1 + PKCE yêu cầu `SC_CLIENT_SECRET` ở phía server để đổi authorization code và làm mới refresh token dùng một lần, nhằm tránh nhúng secret vào file `.exe`.
+  - Toàn bộ mã nguồn gateway đã được công khai theo giấy phép MIT tại [`motly-suana/motly-auth-api`](https://github.com/motly-suana/motly-auth-api) (viết thuần thư viện chuẩn Go `net/http`, không framework ngoài).
+  - **Không ghi log token/query & chính sách header chặt:** Gateway không ghi access token, refresh token hay query string (chứa `code`/`state` OAuth) vào log; trả header `Cache-Control: no-store` và `Referrer-Policy: no-referrer`; chặn SSRF bằng allowlist tên miền SoundCloud; và `GET /tracks/{urn}/stream` trả HTTP `302` chuyển hướng thẳng về CDN của SoundCloud nên luồng âm thanh không đi qua `motlysuana.org`.
+  - **Mã hóa phiên & thu hồi tức thì:** Token phục vụ làm mới phiên được mã hóa lưu trữ bằng **AES-256-GCM**, gắn với `session_id` ngẫu nhiên (khóa cứng theo host `motlysuana.org`, không gửi nhầm sang máy chủ dự phòng) và bị xóa ngay phía server qua `POST /auth/logout` khi bạn đăng xuất. Bạn cũng có thể tự host `motly-auth-api` bằng Docker hoặc Fly.io.
+- **Chế độ không qua máy chủ trung gian (Kết nối thẳng SoundCloud):** Nếu bạn muốn hoàn toàn không đi qua Auth API, hãy dùng **Auto-Import Firefox / Zen** hoặc dán thẳng `oauth_token` (`F12` / Smart Paste). Lúc này MotlySCL chỉ giao tiếp trực tiếp với `soundcloud.com`, `api-v2.soundcloud.com` và CDN của SoundCloud qua TLS (`rustls`).
+- **Minh bạch kết nối mạng:** MotlySCL **không chứa telemetry, không gửi báo cáo lỗi ngầm và không tự động cập nhật nền**. Ngoại lệ duy nhất chỉ xảy ra khi bạn bật tùy chọn **Go+ DRM Fallback** (`Settings -> Audio`, có thể tắt bất kỳ lúc nào) và gặp bài bị khóa Widevine/PlayReady CENC (khi đó app mới thử tìm nguồn dự phòng tương thích qua `zaycev.net` hoặc `yt-dlp` tùy chọn).
+- **Lưu trữ `oauth_token` cục bộ trong `config.json`:** Để tiện chạy Portable ngay trên Windows, tệp `config.json` hiện lưu `oauth_token` / `oauth_session_id` dưới dạng JSON thuần trong thư mục cấu hình của người dùng Windows. Việc mã hóa token bằng **Windows DPAPI / Credential Manager** đã được đưa vào mục tiêu ngay ở bản **`v1.7`**.
+
+---
+
+## Lộ trình phát triển tới v2.0
+
+Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) và [`soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) để mở rộng hệ sinh thái thuần Rust:
+
+### `v1.7` — Bảo mật cục bộ, Discord RPC & Mini Player
+- [ ] **Mã hóa token bằng Windows DPAPI / Credential Manager:** Bảo vệ `oauth_token` và `oauth_session_id` bằng két khóa hệ điều hành (Windows DPAPI/Credential Manager, và `Secret Service`/Keychain trên Unix) thay cho plain text trong `config.json`.
+- [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Hiển thị bài đang nghe, ảnh bìa và thời gian thực lên Discord cùng hỗ trợ scrobble tùy chọn.
+- [ ] **Chế độ Mini Player & Tùy biến phím tắt toàn cục:** Thanh phát thu gọn nổi trên màn hình (`Ctrl+M`) và cài đặt lại tổ hợp phím tắt hệ thống.
+
+### `v1.8` — Hỗ trợ đa nền tảng Linux & macOS
+- [ ] **Bản cài Linux chính thức (`AppImage`, `.deb`, `.rpm`):** Chạy thuần X11 / Wayland trên nền Rust `egui`/`winit`/`glutin`/`cpal` (không WebKitGTK), tích hợp phím media **MPRIS D-Bus** và System Tray (`StatusNotifierItem`).
+- [ ] **Bản macOS (`.app` Universal):** Hỗ trợ thanh menu và phím media chuẩn `MPNowPlayingInfoCenter`.
+- [ ] **Thông báo cập nhật tùy chọn (Opt-in):** Kiểm tra phiên bản mới từ GitHub Releases ngay trong mục About khi người dùng bật.
+
+### `v1.9` — Trình phát nâng cao, Lưu Offline & Lời bài hát
+- [ ] **Gapless Playback, Crossfade & Chuẩn hóa âm lượng:** Nạp trước bài kế tiếp phát liền mạch không ngắt quãng, chuyển bài mượt crossfade, cân bằng âm lượng ReplayGain / EBU R128, lặp đoạn A-B và hẹn giờ tắt (Sleep Timer).
+- [ ] **Chỉnh sửa Playlist, Kéo thả Queue & Nghe Offline:** Kéo thả sắp xếp hàng đợi/playlist, ghim playlist ra sidebar, đổi ảnh bìa playlist và tải/đồng bộ Likes & Playlists nghe ngoại tuyến.
+- [ ] **Lời bài hát đồng bộ (`LRCLib`) & Visualizer âm thanh:** Hiển thị lyric chạy theo thời gian thực và thanh phổ tần số GPU nhẹ ở màn hình Now Playing.
+
+### `v2.0` — Khám phá âm nhạc, Theme Engine & Hệ sinh thái mở
+- [ ] **Trang Khám phá cá nhân hóa & Radio vô tận:** Bảng xếp hạng theo thể loại, gợi ý nhạc theo gu nghe và tự động phát tiếp Track / Artist Radio.
+- [ ] **Nhập thư viện từ nền tảng khác & Bộ chỉnh Theme tự do:** Nhập playlist/bài thích (Spotify / CSV), tùy biến bảng màu / `theme.conf` cùng hiệu ứng kính Mica/Acrylic trên Windows 11.
+- [ ] **Tự cập nhật tùy chọn & Đa ngôn ngữ cộng đồng:** Cập nhật trực tiếp trong app (Windows Portable / Linux AppImage) và mở rộng thêm các ngôn ngữ mới ngoài Tiếng Anh & Tiếng Việt.
 
 ---
 

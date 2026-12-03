@@ -6,7 +6,7 @@
 
 **Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows.**
 
-[English](README.md) · [Tiếng Việt](README.vi.md) · [Website](https://motlysuana.org) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API](https://github.com/motly-suana/motly-auth-api)
+[English](README.md) · [Tiếng Việt](README.vi.md) · [Privacy & Security](#privacy--security) · [Roadmap](#roadmap-to-v20) · [Website](https://motlysuana.org) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API Source](https://github.com/motly-suana/motly-auth-api)
 
 <p>
   <a href="https://motlysuana.org"><img src="https://img.shields.io/badge/Website-motlysuana.org-FF5C1A?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Website" /></a>
@@ -58,15 +58,15 @@
 | **Minimized to System Tray** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` · `0%` CPU) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB, 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU numbers above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> running portable <code>motly-scl.exe</code> (<code>v1.6.0</code>).</sub>
+<sub><b>Note:</b> RAM and CPU numbers above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> running portable <code>motly-scl.exe</code> (<code>v1.6.0</code>, release size <code>9,063,936</code> bytes / <code>8.64 MiB</code>).</sub>
 
 ---
 
 ## Overview
 
-MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud.
+MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud. *(Currently shipped for Windows x64, with Linux & macOS targeted on the [Roadmap](#roadmap-to-v20).)*
 
-- **Browser-Guided Authentication & Primary Motly Auth API:** Supports **1-click Browser OAuth Allow sign-in** via Motly's own OAuth 2.1 + PKCE gateway ([`motlysuana.org`](https://motlysuana.org), with automatic & manual backup server fallback), automatic **Firefox / Zen / LibreWolf cookie import**, smart Cookie/cURL/JSON token paste, or direct `oauth_token` entry connecting to `api-v2.soundcloud.com` over TLS (`rustls`). Zero telemetry or password collection.
+- **Browser-Guided Authentication & Open-Source Auth API:** Supports **1-click Browser OAuth Allow sign-in** via Motly's open-source OAuth 2.1 + PKCE gateway ([`motlysuana.org`](https://motlysuana.org) · [Go source](https://github.com/motly-suana/motly-auth-api)), automatic **Firefox / Zen / LibreWolf cookie import**, smart Cookie/cURL/JSON token paste, or direct `oauth_token` entry talking straight to `api-v2.soundcloud.com` over TLS (`rustls`). Zero telemetry, zero analytics, and zero password collection.
 - **High-Quality Audio & HLS Support:** Negotiates AAC (up to 256kbps/160kbps when permitted by your SoundCloud account, including Go+), MP3, pure-Rust Ogg Opus, **AES-128-CBC `encrypted-hls`** playlists, `#EXT-X-STREAM-INF` master manifests, and MPEG-TS PES audio streams cleanly over TLS (`rustls`).
 - **Zero-Deadlock Instant Seek & Resilient Audio Recovery:** Pre-append decoder seeking (`64 KB` disk cache buffers + non-blocking `#EXTINF` HLS segment jumps, HTTP `206` Range offsets, and Ogg page re-sync) completely eliminates audio deadlocks and permanent mute states across seeks and device switches.
 - **Artist Profiles, User Search & Liquid Glass UI:** Click any artist name across track rows, bottom player bar, Now Playing, or playlists to inspect their full Creator Profile (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, `Follow`), toggle `Tracks | Artists & Users` search, and enjoy frameless floating glass islands (`20px`/`22px` radii) over an animated 3-color cover-extracted backdrop with Unicode NFC support.
@@ -120,6 +120,47 @@ Open **Settings -> Account & General** (or click **Sign in with SoundCloud** fro
 3. **Manual Token (`oauth_token` / Smart Paste via F12):** Log in at [soundcloud.com](https://soundcloud.com), press `F12` -> **Application** (Chrome/Edge) or **Storage** (Firefox) -> **Cookies**, copy `oauth_token` (or paste any Cookie header / cURL / JSON snippet), and click **Sign In**.
 
 Your credentials are saved locally in `%APPDATA%\MotlySCL\MotlySCL\config\config.json` (or beside `motly-scl.exe` if you create an empty `config.json` next to the binary for portable mode).
+
+---
+
+## Privacy & Security
+
+MotlySCL is built to be auditable end-to-end across both the desktop client and the optional OAuth gateway:
+
+- **How `motlysuana.org` (Motly Auth API) works — 100% Open Source:**
+  - SoundCloud's OAuth 2.1 + PKCE `Authorization Code` flow requires an app `client_secret` during code exchange and token refresh, so a lightweight gateway handles that exchange without ever embedding app secrets in the desktop binary.
+  - The gateway source is completely public under the MIT license at [`motly-suana/motly-auth-api`](https://github.com/motly-suana/motly-auth-api) (pure Go standard library `net/http`, zero external frameworks).
+  - **No token/query logging & strict headers:** Access/refresh tokens and URL query strings (OAuth `code`/`state`) are never written to access logs, responses enforce `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, outbound requests enforce strict SoundCloud host allowlists (SSRF protection), and `GET /tracks/{urn}/stream` returns an HTTP `302` directly to SoundCloud's CDN so audio bytes never transit `motlysuana.org`.
+  - **Encrypted sessions & instant revocation:** OAuth tokens needed for session refresh are sealed at rest with **AES-256-GCM**, bound to an opaque random `session_id` (and strictly host-pinned so `motlysuana.org` sessions are never sent to backup hosts), and deleted server-side immediately via `POST /auth/logout` when you sign out. You can also self-host `motly-auth-api` with Docker or Fly.io.
+- **Zero-Intermediary Mode (Direct SoundCloud Only):** If you prefer not to touch any OAuth gateway at all, use **Firefox / Zen Auto-Import** or paste your `oauth_token` directly (`F12` / Smart Paste). In direct-token mode, MotlySCL connects directly to SoundCloud (`soundcloud.com`, `api-v2.soundcloud.com`, and SoundCloud CDN hosts) over `rustls` TLS and never calls `motlysuana.org`.
+- **Outbound Network Transparency:** MotlySCL includes **zero telemetry, zero crash-reporting uploaders, and zero background auto-updaters**. The only optional third-party lookup occurs when **Go+ DRM Fallback** (`Settings -> Audio`, toggleable off anytime) is enabled and a track uses Widevine/PlayReady CENC encryption (checking fallback streams / `zaycev.net` or optional `yt-dlp`).
+- **Local Token Storage (`config.json`):** For simplicity and portable USB usage right now, `config.json` stores `oauth_token` / `oauth_session_id` in user-local plaintext JSON (protected only by OS user folder permissions). Encrypting local credentials via **Windows DPAPI / Credential Manager** is queued next on the `v1.7` roadmap.
+
+---
+
+## Roadmap to v2.0
+
+Inspired by leading native desktop music players like [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) and [`soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod):
+
+### `v1.7` — Security, Rich Presence & Compact Mode
+- [ ] **OS Keychain / DPAPI Encryption:** Encrypt stored `oauth_token` and `oauth_session_id` via **Windows DPAPI / Credential Manager** (and `Secret Service` / Keychain on Unix targets) while keeping an explicit portable option.
+- [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Live Discord track status (cover art, artist, elapsed/remaining timestamps) and opt-in playback scrobbling.
+- [ ] **Compact Mini Player & Remappable Hotkeys:** Always-on-top mini bar / hover corner pill (`Ctrl+M`) and customizable global shortcuts in Settings.
+
+### `v1.8` — Linux & macOS Cross-Platform Releases
+- [ ] **Native Linux Builds (`AppImage`, `.deb`, `.rpm`):** X11 & Wayland support on the pure Rust `egui`/`winit`/`glutin`/`cpal` stack (zero WebKitGTK), **MPRIS D-Bus** media controls, and `StatusNotifierItem` tray integration.
+- [ ] **Native macOS Builds (`.app` Universal):** Menu bar tray controls and native `MPNowPlayingInfoCenter` hardware media key support.
+- [ ] **Opt-In Update Checker:** Non-intrusive release badge inside **About** checking GitHub Releases only when enabled.
+
+### `v1.9` — Playback Depth, Offline Library & Lyrics
+- [ ] **Gapless Playback, Crossfade & Loudness Normalization:** Next-track prefetch for zero-gap transitions, smooth track-end crossfade, ReplayGain / EBU R128 normalization, A-B loop repeat, and Sleep Timer.
+- [ ] **Queue & Playlist Management + Offline Cache:** Drag-and-drop queue/playlist reordering, pinned sidebar playlists, custom playlist covers, and one-click offline caching for Liked Tracks & Playlists.
+- [ ] **Synced Lyrics (`LRCLib`) & Audio Visualizer:** Time-synced / karaoke lyrics view and optional low-CPU GPU spectrum/waveform visualizer in Now Playing.
+
+### `v2.0` — Discovery, Theme Engine & Ecosystem
+- [ ] **Personalized Feed, Charts & Autoplay Radio:** Genre trending charts, personalized discovery mixes, and Track / Artist Radio endless autoplay.
+- [ ] **Playlist Importer & Custom Theme Engine:** Background track/playlist matching (e.g. Spotify / CSV) plus custom color palettes / `theme.conf` presets and Windows 11 Mica/Acrylic glass modes.
+- [ ] **Opt-In In-App Updater & Multi-Language Pack:** Optional one-click updates (Windows & Linux AppImage) and community translations alongside English & Tiếng Việt.
 
 ---
 
