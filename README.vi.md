@@ -4,7 +4,7 @@
 
 # MotlySCL
 
-**Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows, hỗ trợ đầy đủ SoundCloud Go+ HQ.**
+**Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows.**
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [Trang chủ](https://motlysuana.org) · [Tải bản phát hành mới nhất](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API](https://github.com/motly-suana/motly-auth-api)
 
@@ -20,7 +20,7 @@
   <sub>
     <a href="https://github.com/topics/rust"><code>#rust</code></a> ·
     <a href="https://github.com/topics/soundcloud"><code>#soundcloud</code></a> ·
-    <a href="https://github.com/topics/soundcloud-go-plus"><code>#soundcloud-go-plus</code></a> ·
+    <a href="https://github.com/topics/soundcloud-client"><code>#soundcloud-client</code></a> ·
     <a href="https://github.com/topics/music-player"><code>#music-player</code></a> ·
     <a href="https://github.com/topics/egui"><code>#egui</code></a> ·
     <a href="https://github.com/topics/rodio"><code>#rodio</code></a> ·
@@ -63,7 +63,7 @@
 MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập cho Windows được viết hoàn toàn bằng Native Rust (`winit` + `glutin` + `egui_glow`/`egui` OpenGL, `rodio`/`symphonia` và `rustls`). Ứng dụng loại bỏ hoàn toàn Electron, Chromium, WebView2 cũng như vòng lặp poll của `eframe` — giữ mức tiêu thụ RAM thấp, triệt tiêu quay vòng CPU khi ẩn xuống khay hệ thống và phát trực tiếp luồng nhạc chất lượng cao từ SoundCloud.
 
 - **Đăng nhập phân theo trình duyệt & Motly Auth API chính chủ:** Hỗ trợ **Đăng nhập 1-click qua trình duyệt (Browser Allow)** qua máy chủ OAuth 2.1 + PKCE chính thức ([`motlysuana.org`](https://motlysuana.org), tự động chuyển máy chủ dự phòng hoặc chọn thủ công khi cần), **tự động nhập cookie Firefox / Zen / LibreWolf**, dán thông minh từ Cookie header / cURL / JSON, hoặc nhập trực tiếp `oauth_token` kết nối tới `api-v2.soundcloud.com` qua TLS (`rustls`).
-- **Hỗ trợ trọn vẹn SoundCloud Go+ HQ & Encrypted HLS + DRM Fallback:** Phát nhạc Go+ AAC 256kbps/160kbps, MP3, Ogg Opus thuần Rust, tự giải mã **AES-128-CBC `encrypted-hls`**, xử lý master playlist `#EXT-X-STREAM-INF` và tách audio MPEG-TS PES, kèm cơ chế tự động chuyển luồng dự phòng Go+ DRM khi bài hát dùng Widevine/PlayReady CENC.
+- **Âm thanh chất lượng cao & HLS thuần Rust:** Tự chọn luồng phát phù hợp theo quyền tài khoản SoundCloud của bạn (hỗ trợ cả tài khoản Go+, AAC lên đến 256kbps/160kbps, MP3, Ogg Opus, giải mã **AES-128-CBC `encrypted-hls`**, master playlist `#EXT-X-STREAM-INF` và tách audio MPEG-TS PES).
 - **Tua không khóa âm thanh & tự khôi phục WASAPI:** Tua trước khi nạp sink (`64 KB` cache đĩa + nhảy segment HLS `#EXTINF`, HTTP `206` Range, đồng bộ header Ogg Opus) loại bỏ triệt để tình trạng mất tiếng vĩnh viễn sau khi tua và tự động nối lại đầu ra âm thanh khi thiết bị gặp sự cố.
 - **Hồ sơ Nghệ sĩ, Tìm kiếm Người dùng & Liquid Glass UI:** Bấm vào tên nghệ sĩ ở mọi danh sách bài hát, thanh phát, Now Playing hoặc Playlist để xem trang Profile đầy đủ (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, `Follow`), chuyển chế độ tìm kiếm `Tracks | Artists & Users` cùng các khối Liquid Glass bo góc (`20px`/`22px`) trên nền động 3 sắc độ trích xuất từ ảnh bìa và chuẩn hóa Unicode NFC tiếng Việt.
 - **Zero-Spin System Tray & Thu hồi RAM khi ẩn:** Chạy thuần `ControlFlow::Wait`/`WaitUntil` với bộ điều khiển phát nhạc nền lo chuyển bài, phím Media (SMTC) và nút điều khiển System Tray; khi ẩn cửa sổ sẽ giải phóng texture GPU tạm và gọi cắt working set Windows (`K32EmptyWorkingSet`) để CPU và RAM ở mức tối thiểu.
@@ -94,7 +94,7 @@ Tổng hợp 4 khu vực chính trong cùng không gian **Liquid Glass** — **T
 
 | Nhóm tính năng | Chi tiết |
 | :--- | :--- |
-| **Bộ phát âm thanh** | Streaming qua bộ đệm đĩa (`64 KB`), Go+ 256kbps/160kbps AAC, MP3, Ogg Opus thuần Rust, giải mã AES-128-CBC `encrypted-hls`, tách audio MPEG-TS PES, Go+ DRM fallback, tua bất đồng bộ chống mất tiếng hoàn toàn, LRU cache ảnh bìa 28 mục, tự khôi phục thiết bị WASAPI |
+| **Bộ phát âm thanh** | Streaming qua bộ đệm đĩa (`64 KB`), AAC 256kbps/160kbps (theo gói tài khoản, hỗ trợ cả Go+), MP3, Ogg Opus thuần Rust, giải mã AES-128-CBC `encrypted-hls` & MPEG-TS PES, tua bất đồng bộ chống mất tiếng hoàn toàn, LRU cache ảnh bìa 28 mục, tự khôi phục thiết bị WASAPI |
 | **DSP & Điều khiển** | Equalizer 10 dải (`31 Hz`–`16 kHz`) kèm Auto-Headroom và 8 preset, chọn thiết bị đầu ra `cpal` trực tiếp, tốc độ phát (`0.50x`–`2.00x`), Phát ngẫu nhiên (Shuffle), Lặp lại (Off / All / One) |
 | **Thư viện, Tìm kiếm & Profile** | Tìm kiếm bài hát & **Nghệ sĩ / Người dùng** có phân trang, trang **Hồ sơ Nghệ sĩ** (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, nút Follow), danh sách Liked Tracks lọc nhanh & đồng bộ Thích/Bỏ thích, duyệt Playlists/Albums, quản lý hàng đợi Queue |
 | **Giao diện & Ngôn ngữ** | Hỗ trợ song ngữ (**English** mặc định / **Tiếng Việt** chuyển tức thì cả menu System Tray), các khối nổi Liquid Glass (`20px`/`22px`, viền phản chiếu, chuyển động mượt), nền chuyển động 3 màu theo ảnh bìa (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, thanh chỉnh độ sáng, màu nhấn tự động hoặc cố định, mật độ Compact/Cozy, thanh tiêu đề không viền |
@@ -105,7 +105,7 @@ Tổng hợp 4 khu vực chính trong cùng không gian **Liquid Glass** — **T
 ## Hướng dẫn sử dụng nhanh
 
 1. Tải tệp `motly-scl.exe` tại trang [Releases](https://github.com/motly-suana/MotlySCL/releases/latest) (một tệp chạy Windows x64 duy nhất, không cần cài đặt).
-2. Mở `motly-scl.exe`. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và phát nhạc chất lượng Go+ HQ.
+2. Mở `motly-scl.exe`. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe chất lượng âm thanh theo tài khoản SoundCloud của bạn (hỗ trợ cả Go+).
 
 ### Đăng nhập (Phân theo trình duyệt & Motly Auth API)
 

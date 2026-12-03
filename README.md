@@ -4,7 +4,7 @@
 
 # MotlySCL
 
-**Ultra-lightweight pure Native Rust SoundCloud client for Windows with SoundCloud Go+ HQ support.**
+**Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows.**
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [Website](https://motlysuana.org) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API](https://github.com/motly-suana/motly-auth-api)
 
@@ -20,7 +20,7 @@
   <sub>
     <a href="https://github.com/topics/rust"><code>#rust</code></a> ·
     <a href="https://github.com/topics/soundcloud"><code>#soundcloud</code></a> ·
-    <a href="https://github.com/topics/soundcloud-go-plus"><code>#soundcloud-go-plus</code></a> ·
+    <a href="https://github.com/topics/soundcloud-client"><code>#soundcloud-client</code></a> ·
     <a href="https://github.com/topics/music-player"><code>#music-player</code></a> ·
     <a href="https://github.com/topics/egui"><code>#egui</code></a> ·
     <a href="https://github.com/topics/rodio"><code>#rodio</code></a> ·
@@ -63,7 +63,7 @@
 MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud.
 
 - **Browser-Guided Authentication & Primary Motly Auth API:** Supports **1-click Browser OAuth Allow sign-in** via Motly's own OAuth 2.1 + PKCE gateway ([`motlysuana.org`](https://motlysuana.org), with automatic & manual backup server fallback), automatic **Firefox / Zen / LibreWolf cookie import**, smart Cookie/cURL/JSON token paste, or direct `oauth_token` entry connecting to `api-v2.soundcloud.com` over TLS (`rustls`). Zero telemetry or password collection.
-- **Full SoundCloud Go+ HQ & Encrypted HLS + DRM Fallback:** Negotiates Go+ AAC 256kbps/160kbps, MP3, pure-Rust Ogg Opus, **AES-128-CBC `encrypted-hls`** streams, `#EXT-X-STREAM-INF` master playlists, and MPEG-TS PES audio streams — with automatic Go+ DRM fallback resolution when tracks use Widevine/PlayReady CENC.
+- **High-Quality Audio & HLS Support:** Negotiates AAC (up to 256kbps/160kbps when permitted by your SoundCloud account, including Go+), MP3, pure-Rust Ogg Opus, **AES-128-CBC `encrypted-hls`** playlists, `#EXT-X-STREAM-INF` master manifests, and MPEG-TS PES audio streams cleanly over TLS (`rustls`).
 - **Zero-Deadlock Instant Seek & Resilient Audio Recovery:** Pre-append decoder seeking (`64 KB` disk cache buffers + non-blocking `#EXTINF` HLS segment jumps, HTTP `206` Range offsets, and Ogg page re-sync) completely eliminates audio deadlocks and permanent mute states across seeks and device switches.
 - **Artist Profiles, User Search & Liquid Glass UI:** Click any artist name across track rows, bottom player bar, Now Playing, or playlists to inspect their full Creator Profile (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, `Follow`), toggle `Tracks | Artists & Users` search, and enjoy frameless floating glass islands (`20px`/`22px` radii) over an animated 3-color cover-extracted backdrop with Unicode NFC support.
 - **Zero-Spin System Tray & Working-Set Trim:** Driven strictly by `ControlFlow::Wait`/`WaitUntil` with a dedicated headless background playback controller for auto-advance, global Windows Media Keys (SMTC), and tray controls. Minimizing to the tray parks the UI event loop completely, releases transient GPU artwork/backdrop/icon textures, and trims the Windows working set (`K32EmptyWorkingSet`).
@@ -94,7 +94,7 @@ One unified view of MotlySCL's Liquid Glass workspace — **Liked Tracks & Playl
 
 | Category | Capabilities |
 | :--- | :--- |
-| **Audio Engine** | Streaming disk cache (`64 KB` I/O buffers), SoundCloud Go+ 256kbps/160kbps AAC, MP3, pure-Rust Ogg Opus, pure-Rust AES-128-CBC `encrypted-hls`, MPEG-TS PES audio extraction, Go+ CENC DRM fallback, lock-free pre-append async seek, bounded 28-entry LRU artwork cache, resilient WASAPI recovery |
+| **Audio Engine** | Streaming disk cache (`64 KB` I/O buffers), AAC 256kbps/160kbps (per account tier, including Go+), MP3, pure-Rust Ogg Opus, AES-128-CBC HLS & MPEG-TS PES audio extraction, lock-free pre-append async seek, bounded 28-entry LRU artwork cache, resilient WASAPI recovery |
 | **DSP & Controls** | 10-band graphic equalizer (`31 Hz`–`16 kHz`) with Auto-Headroom anti-clip and 8 presets, live `cpal` output device switcher, playback speed (`0.50x`–`2.00x`), Shuffle, Repeat Off/All/One |
 | **Library, Search & Profiles** | Track & **Artists / Users** search with pagination, full **Artist Profile** view (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, Follow toggle), Liked Tracks with instant filter and Like/Unlike sync, Playlists grid and shared detail hero, editable playback Queue |
 | **Appearance & Language** | Bilingual interface (**English** default / **Tiếng Việt** live switcher), Liquid Glass floating islands (`20px`/`22px` radii, specular rims, smooth transitions), animated 3-color drifting cover backdrop (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, brightness slider, Dynamic cover-extracted or fixed accent colors, Compact/Cozy row density, frameless titlebar |
@@ -105,7 +105,7 @@ One unified view of MotlySCL's Liquid Glass workspace — **Liked Tracks & Playl
 ## Quick Start
 
 1. Download `motly-scl.exe` from the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) (single portable Windows x64 executable, no installer required).
-2. Run `motly-scl.exe`. You can search and play public tracks immediately, or sign in to access your Liked Tracks, Playlists, and SoundCloud Go+ HQ streams.
+2. Run `motly-scl.exe`. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and stream quality supported by your SoundCloud account (including Go+).
 
 ### Signing In (Browser-Guided Login & Motly Auth API)
 
