@@ -6,7 +6,30 @@
 
 **Ultra-lightweight pure Native Rust SoundCloud client for Windows with SoundCloud Go+ HQ support.**
 
-[English](README.md) · [Tiếng Việt](README.vi.md) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest)
+[English](README.md) · [Tiếng Việt](README.vi.md) · [Website](https://motlysuana.org) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API](https://github.com/motly-suana/motly-auth-api)
+
+<p>
+  <a href="https://motlysuana.org"><img src="https://img.shields.io/badge/Website-motlysuana.org-FF5C1A?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Website" /></a>
+  <a href="https://github.com/motly-suana/MotlySCL/releases/latest"><img src="https://img.shields.io/github/v/release/motly-suana/MotlySCL?style=for-the-badge&color=FF5C1A&label=Release" alt="Latest Release" /></a>
+  <a href="desktop/Cargo.toml"><img src="https://img.shields.io/badge/Pure_Rust-OpenGL_%C2%B7_egui-18161F?style=for-the-badge&logo=rust&logoColor=FF5C1A" alt="Pure Rust OpenGL" /></a>
+  <a href="#benchmarks--footprint"><img src="https://img.shields.io/badge/RAM-5.2_MB_Tray_%C2%B7_35.2_MB_Play-10B981?style=for-the-badge" alt="5.2 MB Tray RAM" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-5B62E8?style=for-the-badge" alt="GPL-3.0 License" /></a>
+</p>
+
+<p>
+  <sub>
+    <a href="https://github.com/topics/rust"><code>#rust</code></a> ·
+    <a href="https://github.com/topics/soundcloud"><code>#soundcloud</code></a> ·
+    <a href="https://github.com/topics/soundcloud-go-plus"><code>#soundcloud-go-plus</code></a> ·
+    <a href="https://github.com/topics/music-player"><code>#music-player</code></a> ·
+    <a href="https://github.com/topics/egui"><code>#egui</code></a> ·
+    <a href="https://github.com/topics/rodio"><code>#rodio</code></a> ·
+    <a href="https://github.com/topics/windows"><code>#windows</code></a> ·
+    <a href="https://github.com/topics/native-app"><code>#native-app</code></a> ·
+    <a href="https://github.com/topics/no-electron"><code>#no-electron</code></a> ·
+    <a href="https://github.com/topics/gplv3"><code>#gplv3</code></a>
+  </sub>
+</p>
 
 </div>
 
