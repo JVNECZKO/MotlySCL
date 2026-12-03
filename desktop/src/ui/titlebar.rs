@@ -6,6 +6,7 @@ use egui::{
     StrokeKind, Ui, ViewportCommand,
 };
 
+use crate::i18n::{tr, Language};
 use crate::ui::theme::{anim_bool, glass, lerp_color, TEXT_PRIMARY, TEXT_SECONDARY};
 
 pub const TITLEBAR_HEIGHT: f32 = 54.0;
@@ -61,10 +62,11 @@ pub fn drag_area(ui: &Ui, rect: Rect, id_salt: &str, frameless: bool) {
 
 /// Renders sleek custom minimize / maximize-restore / close buttons in a subtle
 /// top-right curved notch over the foreground layer.
-pub fn render_window_controls(ctx: &egui::Context, frameless: bool) {
+pub fn render_window_controls(ctx: &egui::Context, frameless: bool, lang: Language) {
     if !frameless {
         return;
     }
+    let s = tr(lang);
     let screen = ctx.content_rect();
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     let total_w = 3.0 * BTN_W + 2.0 * BTN_GAP + 12.0;
@@ -95,13 +97,13 @@ pub fn render_window_controls(ctx: &egui::Context, frameless: bool) {
             let start_x = notch_rect.right() - 6.0 - (3.0 * BTN_W + 2.0 * BTN_GAP);
             let top_y = notch_rect.top() + 4.0;
             let specs = [
-                (BtnKind::Minimize, "Minimize"),
+                (BtnKind::Minimize, s.win_minimize),
                 if maximized {
-                    (BtnKind::Restore, "Restore")
+                    (BtnKind::Restore, s.win_restore)
                 } else {
-                    (BtnKind::Maximize, "Maximize")
+                    (BtnKind::Maximize, s.win_maximize)
                 },
-                (BtnKind::Close, "Close"),
+                (BtnKind::Close, s.win_close),
             ];
 
             for (idx, (kind, tip)) in specs.into_iter().enumerate() {

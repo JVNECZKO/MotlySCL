@@ -104,6 +104,7 @@ pub struct LiveDownload {
     total: AtomicU64,
     state: AtomicU8,
     start_offset_ms: AtomicU64,
+    resolved_duration_ms: AtomicU64,
     complete_from_zero: AtomicBool,
     lock: Mutex<()>,
     cv: Condvar,
@@ -120,6 +121,18 @@ impl LiveDownload {
 
     pub fn start_offset_secs(&self) -> f64 {
         self.start_offset_ms.load(Ordering::Acquire) as f64 / 1000.0
+    }
+
+    pub fn set_resolved_duration(&self, secs: f64) {
+        if secs.is_finite() && secs > 0.0 {
+            let ms = (secs * 1000.0).round() as u64;
+            self.resolved_duration_ms.fetch_max(ms, Ordering::AcqRel);
+        }
+    }
+
+    pub fn resolved_duration_secs(&self) -> Option<f64> {
+        let ms = self.resolved_duration_ms.load(Ordering::Acquire);
+        (ms > 0).then_some(ms as f64 / 1000.0)
     }
 
     pub fn set_stream_origin(&self, start_secs: f64, complete_from_zero: bool) {
@@ -225,6 +238,7 @@ pub fn register_live(track_id: u64, part_path: PathBuf) -> LiveGuard {
         total: AtomicU64::new(0),
         state: AtomicU8::new(STATE_RUNNING),
         start_offset_ms: AtomicU64::new(0),
+        resolved_duration_ms: AtomicU64::new(0),
         complete_from_zero: AtomicBool::new(true),
         lock: Mutex::new(()),
         cv: Condvar::new(),
@@ -416,6 +430,10 @@ impl StreamSink for DiskStreamSink {
 
     fn on_stream_origin(&self, start_secs: f64, complete_from_zero: bool) {
         self.live.set_stream_origin(start_secs, complete_from_zero);
+    }
+
+    fn on_resolved_duration(&self, duration_secs: f64) {
+        self.live.set_resolved_duration(duration_secs);
     }
 
     fn on_reset(&self) {

@@ -8,6 +8,7 @@ use egui::{
 };
 
 use crate::artwork::ArtworkCache;
+use crate::i18n::{back_to_tip, playlist_subtitle, tracks_count, tr, view_artist_profile_tip, Language};
 use crate::models::{Playlist, StreamQuality, Track};
 use crate::ui::icons::{
     paint_heart, paint_lucide, paint_music_placeholder, paint_play, LUCIDE_PLUS, LUCIDE_X,
@@ -464,8 +465,10 @@ pub fn track_row(
     artwork: &mut ArtworkCache,
     accent: Color32,
     time: f64,
+    lang: Language,
 ) -> TrackRowAction {
     let mut act = TrackRowAction::default();
+    let s = tr(lang);
 
     let row_h = if compact { 48.0 } else { 58.0 };
     let art_side = if compact { 36.0 } else { 44.0 };
@@ -547,7 +550,7 @@ pub fn track_row(
     let like_resp = ui
         .interact(like_rect, id.with("like"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(if track.liked { "Unlike" } else { "Like" });
+        .on_hover_text(if track.liked { s.unlike_tip } else { s.like_tip });
     let lh = ease_out_cubic(anim_bool(ui.ctx(), id.with("lh"), like_resp.hovered(), 0.12));
     if lh > 0.01 {
         ui.painter()
@@ -575,9 +578,9 @@ pub fn track_row(
     let mut consumed_click = like_resp.clicked();
     if pointer_in_row || ui.rect_contains_pointer(extra_rect) {
         let tip = if show_remove {
-            "Remove from queue"
+            s.remove_from_queue_tip
         } else {
-            "Add to queue"
+            s.add_to_queue_tip
         };
         let extra_resp = ui
             .interact(extra_rect, id.with("extra"), Sense::click())
@@ -659,7 +662,7 @@ pub fn track_row(
         let art_link = ui
             .interact(art_click_r, id.with("artist_link"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(format!("View {} profile", track.artist));
+            .on_hover_text(view_artist_profile_tip(lang, &track.artist));
         if art_link.hovered() {
             ui.painter().line_segment(
                 [
@@ -696,7 +699,9 @@ pub fn playlist_card(
     card_w: f32,
     artwork: &mut ArtworkCache,
     accent: Color32,
+    lang: Language,
 ) -> PlaylistCardAction {
+    let s = tr(lang);
     let mut act = PlaylistCardAction {
         open: false,
         play: false,
@@ -730,7 +735,7 @@ pub fn playlist_card(
         let fab_resp = ui
             .interact(fab_rect, id.with("fab"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Play playlist");
+            .on_hover_text(s.play_playlist_tip);
         let fh = ease_out_cubic(anim_bool(ui.ctx(), id.with("fh"), fab_resp.hovered(), 0.12));
         let r = 19.0 + 2.0 * fh;
         ui.painter()
@@ -759,7 +764,7 @@ pub fn playlist_card(
     text_elided(
         ui,
         pos2(text_x, art_rect.bottom() + 28.0),
-        &format!("{} tracks · {}", playlist.track_count, playlist.creator),
+        &playlist_subtitle(lang, playlist.track_count, &playlist.creator),
         regular(12.0),
         TEXT_SECONDARY,
         art_side - 4.0,
@@ -800,16 +805,18 @@ pub fn render_playlist_detail(
     artwork: &mut ArtworkCache,
     accent: Color32,
     time: f64,
+    lang: Language,
 ) -> PlaylistDetailAction {
     use crate::ui::icons::LUCIDE_CHEVRON_LEFT;
 
+    let s = tr(lang);
     let mut act = PlaylistDetailAction::default();
 
     ui.horizontal(|ui| {
         let (br, bresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
         let bresp = bresp
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(format!("Back to {back_label}"));
+            .on_hover_text(back_to_tip(lang, back_label));
         ui.painter().circle_filled(
             br.center(),
             15.0,
@@ -843,9 +850,13 @@ pub fn render_playlist_detail(
         ui.vertical(|ui| {
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new(if pl.is_album { "ALBUM" } else { "PLAYLIST" })
-                    .font(semibold(10.5))
-                    .color(TEXT_MUTED),
+                egui::RichText::new(if pl.is_album {
+                    s.album_badge
+                } else {
+                    s.playlist_badge
+                })
+                .font(semibold(10.5))
+                .color(TEXT_MUTED),
             );
             ui.label(
                 egui::RichText::new(&pl.title)
@@ -864,7 +875,7 @@ pub fn render_playlist_detail(
                             .sense(Sense::click()),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(format!("View {} profile", pl.creator));
+                        .on_hover_text(view_artist_profile_tip(lang, &pl.creator));
                     if cresp.hovered() {
                         ui.painter().line_segment(
                             [
@@ -885,7 +896,7 @@ pub fn render_playlist_detail(
                     );
                 }
                 ui.label(
-                    egui::RichText::new(format!("·  {} tracks", pl.track_count))
+                    egui::RichText::new(format!("·  {}", tracks_count(lang, pl.track_count)))
                         .font(regular(13.0))
                         .color(TEXT_SECONDARY),
                 );
@@ -893,10 +904,10 @@ pub fn render_playlist_detail(
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 if !pl.tracks.is_empty() {
-                    if pill_button(ui, "Play", true, accent).clicked() {
+                    if pill_button(ui, s.play_btn, true, accent).clicked() {
                         act.play_all = Some(pl.tracks.clone());
                     }
-                    if pill_button(ui, "Shuffle", false, accent).clicked() {
+                    if pill_button(ui, s.shuffle_btn, false, accent).clicked() {
                         act.play_shuffled = Some(pl.tracks.clone());
                     }
                 }
@@ -930,6 +941,7 @@ pub fn render_playlist_detail(
                     artwork,
                     accent,
                     time,
+                    lang,
                 );
                 if r.play {
                     act.play_track_at = Some((i, pl.tracks.clone()));

@@ -7,6 +7,7 @@ use egui::{
 };
 
 use crate::artwork::ArtworkCache;
+use crate::i18n::{tracks_count, tr, Language};
 use crate::models::{NavTab, Playlist};
 use crate::ui::icons::{
     paint_brand_mark, paint_heart, paint_lucide, LUCIDE_MENU, LUCIDE_PLAYLISTS, LUCIDE_QUEUE,
@@ -34,6 +35,7 @@ pub struct SidebarProps<'a> {
     pub dominant_tint: Color32,
     pub opacity_mul: f32,
     pub frameless: bool,
+    pub lang: Language,
 }
 
 #[derive(Default)]
@@ -45,6 +47,7 @@ pub struct SidebarAction {
 
 pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAction {
     let mut action = SidebarAction::default();
+    let s = tr(props.lang);
     let t = ease_in_out(anim_bool(
         ctx,
         Id::new("motly_sidebar_collapse"),
@@ -108,9 +111,9 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                 .interact(menu_rect, body.id().with("menu_toggle"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text(if is_rail {
-                    "Expand sidebar"
+                    s.sidebar_expand
                 } else {
-                    "Collapse sidebar"
+                    s.sidebar_collapse
                 });
             let mh = ease_out_cubic(anim_bool(ctx, menu_resp.id.with("h"), menu_resp.hovered(), 0.14));
             if mh > 0.01 {
@@ -151,20 +154,20 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
 
             // ── Animated Sliding Active Indicator & Primary Navigation ───────
             let nav_items = [
-                (NavTab::Search, "Search", None),
+                (NavTab::Search, s.nav_search, None),
                 (
                     NavTab::Likes,
-                    "Liked Tracks",
+                    s.nav_likes,
                     (props.likes_count > 0).then_some(props.likes_count),
                 ),
                 (
                     NavTab::Playlists,
-                    "Playlists",
+                    s.nav_playlists,
                     (!props.playlists.is_empty()).then_some(props.playlists.len()),
                 ),
                 (
                     NavTab::Queue,
-                    "Queue",
+                    s.nav_queue,
                     (props.queue_count > 0).then_some(props.queue_count),
                 ),
             ];
@@ -250,7 +253,7 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
                         ui.label(
-                            egui::RichText::new("PLAYLISTS")
+                            egui::RichText::new(s.sidebar_playlists_header)
                                 .font(semibold(10.5))
                                 .color(with_alpha(TEXT_MUTED, label_alpha)),
                         );
@@ -332,7 +335,7 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                                 text_elided(
                                     ui,
                                     pos2(tx, rect.center().y + 2.0),
-                                    &format!("{} tracks", pl.track_count),
+                                    &tracks_count(props.lang, pl.track_count),
                                     regular(11.0),
                                     with_alpha(TEXT_MUTED, label_alpha),
                                     tw,
@@ -357,7 +360,7 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
             if render_nav_row(
                 &mut body,
                 NavTab::Settings,
-                "Settings",
+                s.nav_settings,
                 None,
                 settings_selected,
                 true,

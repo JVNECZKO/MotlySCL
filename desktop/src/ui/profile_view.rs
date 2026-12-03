@@ -9,6 +9,7 @@ use egui::{
 };
 
 use crate::artwork::ArtworkCache;
+use crate::i18n::{followers_tracks, profile_stats_line, tr, Language};
 use crate::models::{Playlist, ProfileTab, Track, UserProfile};
 use crate::ui::icons::{
     paint_lucide, LUCIDE_CHECK, LUCIDE_CHEVRON_LEFT, LUCIDE_EXTERNAL_LINK, LUCIDE_REFRESH,
@@ -45,6 +46,7 @@ pub struct ProfileViewProps<'a> {
     pub artwork: &'a mut ArtworkCache,
     pub accent: Color32,
     pub time: f64,
+    pub lang: Language,
 }
 
 #[derive(Default)]
@@ -93,6 +95,7 @@ pub fn user_card(
     card_w: f32,
     artwork: &mut ArtworkCache,
     accent: Color32,
+    lang: Language,
 ) -> bool {
     let card_h = card_w + 56.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
@@ -152,10 +155,10 @@ pub fn user_card(
         TEXT_PRIMARY,
         text_w,
     );
-    let sub = format!(
-        "{} followers · {} tracks",
-        format_compact_count(user.followers_count),
-        user.track_count
+    let sub = followers_tracks(
+        lang,
+        &format_compact_count(user.followers_count),
+        user.track_count,
     );
     text_elided(
         ui,
@@ -174,12 +177,13 @@ pub fn user_card(
 
 pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileViewAction {
     let mut action = ProfileViewAction::default();
+    let s = tr(props.lang);
 
     if let Some(pl) = props.selected_playlist {
         let back_name = props
             .profile
             .map(|p| profile_display_name(p).to_string())
-            .unwrap_or_else(|| "Artist".to_string());
+            .unwrap_or_else(|| s.artist_fallback_name.to_string());
         let d = render_playlist_detail(
             ui,
             &back_name,
@@ -191,6 +195,7 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
             props.artwork,
             props.accent,
             props.time,
+            props.lang,
         );
         if d.back {
             action.close_playlist = true;
@@ -228,7 +233,7 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
         let (br, bresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
         let bresp = bresp
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Back");
+            .on_hover_text(s.back_tip);
         ui.painter().circle_filled(
             br.center(),
             15.0,
@@ -247,7 +252,7 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
         }
         ui.add_space(6.0);
         ui.label(
-            egui::RichText::new("Artist Profile")
+            egui::RichText::new(s.artist_profile_header)
                 .font(semibold(13.5))
                 .color(TEXT_SECONDARY),
         );
@@ -256,7 +261,7 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
             let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
             let rresp = rresp
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Refresh profile");
+                .on_hover_text(s.refresh_profile_tip);
             ui.painter().circle_filled(
                 rr.center(),
                 15.0,
@@ -280,7 +285,7 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
                     let (er, eresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
                     let eresp = eresp
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Open profile in browser");
+                        .on_hover_text(s.open_in_browser_tip);
                     ui.painter().circle_filled(
                         er.center(),
                         15.0,
@@ -311,7 +316,7 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
                 .color(ERROR_RED),
         );
         ui.add_space(6.0);
-        if props.profile.is_none() && pill_button(ui, "Retry", true, props.accent).clicked() {
+        if props.profile.is_none() && pill_button(ui, s.retry_btn, true, props.accent).clicked() {
             action.refresh = true;
         }
         if props.profile.is_none() {
@@ -327,7 +332,7 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
                 paint_spinner(ui.painter(), r.center(), 12.0, props.time, props.accent);
                 ui.add_space(10.0);
                 ui.label(
-                    egui::RichText::new("Loading profile from SoundCloud...")
+                    egui::RichText::new(s.loading_profile)
                         .font(regular(13.0))
                         .color(TEXT_SECONDARY),
                 );
@@ -382,13 +387,13 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("CREATOR")
+                            egui::RichText::new(s.creator_badge)
                                 .font(semibold(10.5))
                                 .color(TEXT_MUTED),
                         );
                         if p.verified {
                             ui.add_space(6.0);
-                            let (vr, _) = ui.allocate_exact_size(vec2(64.0, 18.0), Sense::hover());
+                            let (vr, _) = ui.allocate_exact_size(vec2(72.0, 18.0), Sense::hover());
                             ui.painter().rect_filled(
                                 vr,
                                 CornerRadius::same(9),
@@ -397,7 +402,7 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
                             ui.painter().text(
                                 vr.center(),
                                 Align2::CENTER_CENTER,
-                                "VERIFIED",
+                                s.verified_badge,
                                 bold(8.5),
                                 Color32::from_rgb(125, 211, 252),
                             );
@@ -437,12 +442,12 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
 
                     ui.add_space(4.0);
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{} followers  ·  {} following  ·  {} tracks  ·  {} likes",
-                            format_compact_count(p.followers_count),
-                            format_compact_count(p.followings_count),
+                        egui::RichText::new(profile_stats_line(
+                            props.lang,
+                            &format_compact_count(p.followers_count),
+                            &format_compact_count(p.followings_count),
                             p.track_count,
-                            format_compact_count(p.likes_count),
+                            &format_compact_count(p.likes_count),
                         ))
                         .font(regular(12.5))
                         .color(TEXT_SECONDARY),
@@ -478,21 +483,21 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
                             props.tracks
                         };
                         if !play_src.is_empty() {
-                            if pill_button(ui, "Play Popular", true, props.accent).clicked() {
+                            if pill_button(ui, s.play_popular_btn, true, props.accent).clicked() {
                                 action.play_track_in_list = Some((0, play_src.to_vec()));
                             }
-                            if pill_button(ui, "Shuffle", false, props.accent).clicked() {
+                            if pill_button(ui, s.shuffle_btn, false, props.accent).clicked() {
                                 action.play_shuffled_list = Some(play_src.to_vec());
                             }
                         }
 
                         if props.current_user_id.is_some_and(|me| me != p.id) {
                             let lbl = if props.follow_busy {
-                                "Updating..."
+                                s.updating_btn
                             } else if p.is_following {
-                                "Following"
+                                s.following_btn
                             } else {
-                                "Follow"
+                                s.follow_btn
                             };
                             if pill_button(ui, lbl, !p.is_following, props.accent).clicked()
                                 && !props.follow_busy
@@ -520,18 +525,29 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
     // ── Sub-tab Switcher ──────────────────────────────────────────────────────
     ui.horizontal(|ui| {
         let tabs = [
-            (ProfileTab::Popular, format!("Popular ({})", props.popular.len())),
+            (
+                ProfileTab::Popular,
+                format!("{} ({})", s.prof_popular_label, props.popular.len()),
+            ),
             (
                 ProfileTab::Tracks,
-                format!("Tracks ({})", p.track_count.max(props.tracks.len() as u64)),
+                format!(
+                    "{} ({})",
+                    s.prof_tracks_label,
+                    p.track_count.max(props.tracks.len() as u64)
+                ),
             ),
             (
                 ProfileTab::Playlists,
-                format!("Playlists & Albums ({})", props.playlists.len()),
+                format!("{} ({})", s.prof_playlists_label, props.playlists.len()),
             ),
             (
                 ProfileTab::Likes,
-                format!("Likes ({})", p.likes_count.max(props.likes.len() as u64)),
+                format!(
+                    "{} ({})",
+                    s.prof_likes_label,
+                    p.likes_count.max(props.likes.len() as u64)
+                ),
             ),
         ];
         for (tab, label) in tabs {
@@ -561,14 +577,15 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
                 list,
                 false,
                 props.loading,
-                "No tracks found",
-                "This creator has no public tracks yet.",
+                s.prof_no_tracks_title,
+                s.prof_no_tracks_sub,
                 props.current_track_id,
                 props.is_playing,
                 props.compact_rows,
                 props.artwork,
                 props.accent,
                 props.time,
+                props.lang,
                 &mut action,
                 false,
             );
@@ -580,14 +597,15 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
                 props.tracks,
                 props.tracks_has_more,
                 props.tracks_busy,
-                "No tracks uploaded",
-                "This creator hasn't posted any public tracks.",
+                s.prof_no_uploads_title,
+                s.prof_no_uploads_sub,
                 props.current_track_id,
                 props.is_playing,
                 props.compact_rows,
                 props.artwork,
                 props.accent,
                 props.time,
+                props.lang,
                 &mut action,
                 true,
             ) {
@@ -598,8 +616,8 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
             if props.playlists.is_empty() {
                 empty_state(
                     ui,
-                    "No public playlists or albums",
-                    "This creator has no public playlists or albums.",
+                    s.prof_no_playlists_title,
+                    s.prof_no_playlists_sub,
                 );
             } else {
                 ScrollArea::vertical()
@@ -616,7 +634,14 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = gap;
                                 for pl in chunk {
-                                    let c = playlist_card(ui, pl, card_w, props.artwork, props.accent);
+                                    let c = playlist_card(
+                                        ui,
+                                        pl,
+                                        card_w,
+                                        props.artwork,
+                                        props.accent,
+                                        props.lang,
+                                    );
                                     if c.open {
                                         action.open_playlist = Some(pl.clone());
                                     }
@@ -638,14 +663,15 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
                 props.likes,
                 props.likes_has_more,
                 props.likes_busy,
-                "No public liked tracks",
-                "This creator's likes are empty or private.",
+                s.prof_no_likes_title,
+                s.prof_no_likes_sub,
                 props.current_track_id,
                 props.is_playing,
                 props.compact_rows,
                 props.artwork,
                 props.accent,
                 props.time,
+                props.lang,
                 &mut action,
                 true,
             ) {
@@ -672,9 +698,11 @@ fn render_profile_track_list(
     artwork: &mut ArtworkCache,
     accent: Color32,
     time: f64,
+    lang: Language,
     action: &mut ProfileViewAction,
     show_more_btn: bool,
 ) -> bool {
+    let s = tr(lang);
     let mut want_more = false;
     if tracks.is_empty() {
         if busy {
@@ -706,6 +734,7 @@ fn render_profile_track_list(
                     artwork,
                     accent,
                     time,
+                    lang,
                 );
                 if r.play {
                     action.play_track_in_list = Some((i, tracks.to_vec()));
@@ -725,7 +754,7 @@ fn render_profile_track_list(
                 ui.vertical_centered(|ui| {
                     if pill_button(
                         ui,
-                        if busy { "Loading..." } else { "Load More" },
+                        if busy { s.loading } else { s.load_more },
                         false,
                         accent,
                     )

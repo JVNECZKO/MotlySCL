@@ -11,8 +11,10 @@ use egui::{
 
 use crate::artwork::ArtworkCache;
 use crate::config::AppConfig;
+use crate::i18n::{tracks_count, tr, Language};
 use crate::models::{
-    NavTab, Playlist, ProfileTab, SearchMode, SettingsTab, StreamQuality, Track, User, UserProfile,
+    LoginBrowserTab, NavTab, Playlist, ProfileTab, SearchMode, SettingsTab, StreamQuality, Track,
+    User, UserProfile,
 };
 use crate::ui::icons::{paint_lucide, LUCIDE_REFRESH, LUCIDE_SEARCH, LUCIDE_USER, LUCIDE_X};
 use crate::ui::now_playing::{render_now_playing, NowPlayingAction, NowPlayingProps};
@@ -33,6 +35,8 @@ use crate::ui::widgets::{
 pub struct MainViewProps<'a> {
     pub active_tab: NavTab,
     pub settings_tab: &'a mut SettingsTab,
+    pub browser_tab: &'a mut LoginBrowserTab,
+    pub show_token: &'a mut bool,
     pub now_playing_open: bool,
     pub config: &'a mut AppConfig,
     pub artwork: &'a mut ArtworkCache,
@@ -41,6 +45,7 @@ pub struct MainViewProps<'a> {
     pub auth_busy: bool,
     pub auth_error: Option<&'a str>,
     pub oauth_waiting_url: Option<&'a str>,
+    pub oauth_waiting_host: Option<&'a str>,
     pub has_session_auth: bool,
     pub output_devices: &'a [String],
     pub cache_bytes: u64,
@@ -165,6 +170,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                         time: props.time,
                         slide_t: props.now_playing_t,
                         frameless: props.frameless,
+                        lang: props.config.language,
                     },
                 );
                 return;
@@ -192,6 +198,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                 props.user,
                 props.accent,
                 props.time,
+                props.config.language,
                 &mut action,
             );
 
@@ -243,6 +250,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
             let mut body = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
             let current_id = props.current_track.map(|t| t.id);
             let compact = props.config.compact_rows;
+            let lang = props.config.language;
 
             if props.profile_view_open {
                 action.profile = render_profile_view(
@@ -270,6 +278,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                         artwork: props.artwork,
                         accent: props.accent,
                         time: props.time,
+                        lang,
                     },
                 );
             } else {
@@ -289,6 +298,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                         props.artwork,
                         props.accent,
                         props.time,
+                        lang,
                         &mut action,
                     ),
                     NavTab::Likes => render_likes_tab(
@@ -305,6 +315,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                         props.artwork,
                         props.accent,
                         props.time,
+                        lang,
                         &mut action,
                     ),
                     NavTab::Playlists => render_playlists_tab(
@@ -320,6 +331,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                         props.artwork,
                         props.accent,
                         props.time,
+                        lang,
                         &mut action,
                     ),
                     NavTab::Queue => render_queue_tab(
@@ -331,6 +343,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                         props.artwork,
                         props.accent,
                         props.time,
+                        lang,
                         &mut action,
                     ),
                     NavTab::Settings => {
@@ -338,6 +351,8 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                             &mut body,
                             SettingsViewProps {
                                 active_tab: props.settings_tab,
+                                browser_tab: props.browser_tab,
+                                show_token: props.show_token,
                                 config: props.config,
                                 output_devices: props.output_devices,
                                 cache_bytes: props.cache_bytes,
@@ -347,6 +362,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                                 auth_busy: props.auth_busy,
                                 auth_error: props.auth_error,
                                 oauth_waiting_url: props.oauth_waiting_url,
+                                oauth_waiting_host: props.oauth_waiting_host,
                                 has_session_auth: props.has_session_auth,
                                 cfg_path: props.cfg_path,
                                 cache_path: props.cache_path,
@@ -372,8 +388,10 @@ fn render_top_bar(
     user: Option<&User>,
     accent: Color32,
     time: f64,
+    lang: Language,
     action: &mut MainViewAction,
 ) {
+    let s = tr(lang);
     let pill_w = (rect.width() - 56.0).clamp(180.0, 480.0);
     let pill_rect = Rect::from_min_size(rect.min, vec2(pill_w, 36.0));
     let pill_r = 18.0;
@@ -420,7 +438,7 @@ fn render_top_bar(
             .frame(false)
             .font(regular(13.5))
             .hint_text(
-                egui::RichText::new("Search tracks, artists, remixes...")
+                egui::RichText::new(s.search_placeholder)
                     .font(regular(13.5))
                     .color(TEXT_MUTED),
             ),
@@ -454,7 +472,7 @@ fn render_top_bar(
         let xresp = ui
             .interact(xr, Id::new("motly_search_clear"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Clear search");
+            .on_hover_text(s.search_clear);
         if xresp.hovered() {
             ui.painter().circle_filled(xr.center(), 11.0, glass(0.12));
         }
@@ -476,9 +494,9 @@ fn render_top_bar(
     let av_center = pos2(rect.right() - 18.0, pill_rect.center().y);
     let av_rect = Rect::from_center_size(av_center, Vec2::splat(34.0));
     let tip = match user {
-        Some(u) if u.is_go_plus => format!("{} (Go+) · Account Settings", u.username),
-        Some(u) => format!("{} · Account Settings", u.username),
-        None => "Sign in with oauth_token".to_string(),
+        Some(u) if u.is_go_plus => format!("{} (Go+) · {}", u.username, s.account_settings_suffix),
+        Some(u) => format!("{} · {}", u.username, s.account_settings_suffix),
+        None => s.account_signin_tip.to_string(),
     };
     let av_resp = ui
         .interact(av_rect, Id::new("motly_top_account"), Sense::click())
@@ -541,10 +559,12 @@ fn render_search_tab(
     artwork: &mut ArtworkCache,
     accent: Color32,
     time: f64,
+    lang: Language,
     action: &mut MainViewAction,
 ) {
+    let s = tr(lang);
     ui.horizontal(|ui| {
-        if chip_toggle(ui, "Tracks", *mode == SearchMode::Tracks, accent).clicked()
+        if chip_toggle(ui, s.search_tab_tracks, *mode == SearchMode::Tracks, accent).clicked()
             && *mode != SearchMode::Tracks
         {
             *mode = SearchMode::Tracks;
@@ -552,7 +572,7 @@ fn render_search_tab(
         }
         if chip_toggle(
             ui,
-            "Artists & Users",
+            s.search_tab_users,
             *mode == SearchMode::Users,
             accent,
         )
@@ -581,15 +601,15 @@ fn render_search_tab(
             } else {
                 empty_state(
                     ui,
-                    "Find Artists & Creators",
-                    "Search by artist handle or display name, then click a profile card to explore their tracks.",
+                    s.search_users_empty_title,
+                    s.search_users_empty_sub,
                 );
             }
             return;
         }
 
         ui.label(
-            egui::RichText::new(format!("Artists & Users  ·  {}", user_results.len()))
+            egui::RichText::new(format!("{}  ·  {}", s.search_users_label, user_results.len()))
                 .font(bold(20.0))
                 .color(TEXT_PRIMARY),
         );
@@ -608,7 +628,7 @@ fn render_search_tab(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for u in chunk {
-                            if user_card(ui, u, card_w, artwork, accent) {
+                            if user_card(ui, u, card_w, artwork, accent, lang) {
                                 action.open_artist = Some(u.id);
                             }
                         }
@@ -620,7 +640,7 @@ fn render_search_tab(
                     ui.vertical_centered(|ui| {
                         if pill_button(
                             ui,
-                            if busy { "Loading..." } else { "Load More" },
+                            if busy { s.loading } else { s.load_more },
                             false,
                             accent,
                         )
@@ -646,8 +666,8 @@ fn render_search_tab(
         } else {
             empty_state(
                 ui,
-                "Search SoundCloud",
-                "Press Enter or Ctrl+F to find tracks, artists, and DJ sets.",
+                s.search_empty_title,
+                s.search_empty_sub,
             );
         }
         return;
@@ -655,12 +675,12 @@ fn render_search_tab(
 
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new(format!("Search Results  ·  {}", results.len()))
+            egui::RichText::new(format!("{}  ·  {}", s.search_results_label, results.len()))
                 .font(bold(20.0))
                 .color(TEXT_PRIMARY),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if pill_button(ui, "Play All", true, accent).clicked() {
+            if pill_button(ui, s.play_all, true, accent).clicked() {
                 action.play_track_in_list = Some((0, results.to_vec()));
             }
         });
@@ -684,6 +704,7 @@ fn render_search_tab(
                     artwork,
                     accent,
                     time,
+                    lang,
                 );
                 if r.play {
                     action.play_track_in_list = Some((i, results.to_vec()));
@@ -703,7 +724,7 @@ fn render_search_tab(
                 ui.vertical_centered(|ui| {
                     if pill_button(
                         ui,
-                        if busy { "Loading..." } else { "Load More" },
+                        if busy { s.loading } else { s.load_more },
                         false,
                         accent,
                     )
@@ -733,21 +754,23 @@ fn render_likes_tab(
     artwork: &mut ArtworkCache,
     accent: Color32,
     time: f64,
+    lang: Language,
     action: &mut MainViewAction,
 ) {
+    let s = tr(lang);
     if user.is_none() {
         empty_state(
             ui,
-            "Sign in to access Liked Tracks",
-            "Authorize with one click in your browser or configure Account Settings.",
+            s.likes_signin_title,
+            s.likes_signin_sub,
         );
         ui.add_space(14.0);
         ui.vertical_centered(|ui| {
             ui.horizontal(|ui| {
-                if pill_button(ui, "Sign in with SoundCloud", true, accent).clicked() {
+                if pill_button(ui, s.signin_with_soundcloud, true, accent).clicked() {
                     action.start_browser_oauth = true;
                 }
-                if pill_button(ui, "Account Settings", false, accent).clicked() {
+                if pill_button(ui, s.account_settings_btn, false, accent).clicked() {
                     action.open_account_settings = true;
                 }
             });
@@ -757,13 +780,13 @@ fn render_likes_tab(
 
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("Liked Tracks")
+            egui::RichText::new(s.likes_title)
                 .font(bold(22.0))
                 .color(TEXT_PRIMARY),
         );
         ui.add_space(8.0);
         ui.label(
-            egui::RichText::new(format!("{} tracks", tracks.len()))
+            egui::RichText::new(tracks_count(lang, tracks.len()))
                 .font(regular(13.0))
                 .color(TEXT_MUTED),
         );
@@ -771,7 +794,7 @@ fn render_likes_tab(
             let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
             let rresp = rresp
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Refresh liked tracks");
+                .on_hover_text(s.likes_refresh_tip);
             ui.painter().circle_filled(
                 rr.center(),
                 15.0,
@@ -783,10 +806,10 @@ fn render_likes_tab(
             }
 
             if !tracks.is_empty() {
-                if pill_button(ui, "Shuffle", false, accent).clicked() {
+                if pill_button(ui, s.shuffle_btn, false, accent).clicked() {
                     action.play_shuffled_list = Some(tracks.to_vec());
                 }
-                if pill_button(ui, "Play", true, accent).clicked() {
+                if pill_button(ui, s.play_btn, true, accent).clicked() {
                     action.play_track_in_list = Some((0, tracks.to_vec()));
                 }
             }
@@ -833,7 +856,7 @@ fn render_likes_tab(
             .frame(false)
             .font(regular(13.0))
             .hint_text(
-                egui::RichText::new("Filter liked tracks...")
+                egui::RichText::new(s.likes_filter_hint)
                     .font(regular(13.0))
                     .color(TEXT_MUTED),
             ),
@@ -868,8 +891,8 @@ fn render_likes_tab(
         } else {
             empty_state(
                 ui,
-                "No matching liked tracks",
-                "Try clearing the filter or refreshing your library.",
+                s.likes_empty_match_title,
+                s.likes_empty_match_sub,
             );
         }
         return;
@@ -892,6 +915,7 @@ fn render_likes_tab(
                     artwork,
                     accent,
                     time,
+                    lang,
                 );
                 if r.play {
                     let list: Vec<Track> = visible.iter().map(|(_, t)| (*t).clone()).collect();
@@ -912,7 +936,7 @@ fn render_likes_tab(
                 ui.vertical_centered(|ui| {
                     if pill_button(
                         ui,
-                        if busy { "Loading..." } else { "Load More Likes" },
+                        if busy { s.loading } else { s.load_more_likes },
                         false,
                         accent,
                     )
@@ -941,21 +965,23 @@ fn render_playlists_tab(
     artwork: &mut ArtworkCache,
     accent: Color32,
     time: f64,
+    lang: Language,
     action: &mut MainViewAction,
 ) {
+    let s = tr(lang);
     if user.is_none() {
         empty_state(
             ui,
-            "Sign in to browse Playlists",
-            "Authorize with one click in your browser or configure Account Settings.",
+            s.playlists_signin_title,
+            s.playlists_signin_sub,
         );
         ui.add_space(14.0);
         ui.vertical_centered(|ui| {
             ui.horizontal(|ui| {
-                if pill_button(ui, "Sign in with SoundCloud", true, accent).clicked() {
+                if pill_button(ui, s.signin_with_soundcloud, true, accent).clicked() {
                     action.start_browser_oauth = true;
                 }
-                if pill_button(ui, "Account Settings", false, accent).clicked() {
+                if pill_button(ui, s.account_settings_btn, false, accent).clicked() {
                     action.open_account_settings = true;
                 }
             });
@@ -966,7 +992,7 @@ fn render_playlists_tab(
     if let Some(pl) = selected {
         let d = render_playlist_detail(
             ui,
-            "Playlists",
+            s.playlists_title,
             pl,
             busy,
             current_id,
@@ -975,6 +1001,7 @@ fn render_playlists_tab(
             artwork,
             accent,
             time,
+            lang,
         );
         if d.back {
             action.close_playlist = true;
@@ -1002,7 +1029,7 @@ fn render_playlists_tab(
     // ── Playlists Responsive Card Grid ───────────────────────────────────────
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("Playlists")
+            egui::RichText::new(s.playlists_title)
                 .font(bold(22.0))
                 .color(TEXT_PRIMARY),
         );
@@ -1010,7 +1037,7 @@ fn render_playlists_tab(
             let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
             let rresp = rresp
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Refresh playlists");
+                .on_hover_text(s.playlists_refresh_tip);
             ui.painter().circle_filled(
                 rr.center(),
                 15.0,
@@ -1039,8 +1066,8 @@ fn render_playlists_tab(
         } else {
             empty_state(
                 ui,
-                "No playlists found",
-                "Create or like playlists on SoundCloud, then refresh.",
+                s.playlists_empty_title,
+                s.playlists_empty_sub,
             );
         }
         return;
@@ -1059,7 +1086,7 @@ fn render_playlists_tab(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for pl in chunk {
-                        let c = playlist_card(ui, pl, card_w, artwork, accent);
+                        let c = playlist_card(ui, pl, card_w, artwork, accent, lang);
                         if c.open {
                             action.open_playlist = Some(pl.id);
                         }
@@ -1084,26 +1111,28 @@ fn render_queue_tab(
     artwork: &mut ArtworkCache,
     accent: Color32,
     time: f64,
+    lang: Language,
     action: &mut MainViewAction,
 ) {
+    let s = tr(lang);
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("Queue")
+            egui::RichText::new(s.queue_title)
                 .font(bold(22.0))
                 .color(TEXT_PRIMARY),
         );
         ui.add_space(8.0);
         ui.label(
-            egui::RichText::new(format!("{} tracks", queue.len()))
+            egui::RichText::new(tracks_count(lang, queue.len()))
                 .font(regular(13.0))
                 .color(TEXT_MUTED),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if !queue.is_empty() {
-                if pill_button(ui, "Clear", false, accent).clicked() {
+                if pill_button(ui, s.clear_btn, false, accent).clicked() {
                     action.clear_queue = true;
                 }
-                if pill_button(ui, "Shuffle", false, accent).clicked() {
+                if pill_button(ui, s.shuffle_btn, false, accent).clicked() {
                     action.shuffle_queue = true;
                 }
             }
@@ -1114,8 +1143,8 @@ fn render_queue_tab(
     if queue.is_empty() {
         empty_state(
             ui,
-            "Your queue is empty",
-            "Play any track from Search, Liked Tracks, or Playlists to populate the queue.",
+            s.queue_empty_title,
+            s.queue_empty_sub,
         );
         return;
     }
@@ -1137,6 +1166,7 @@ fn render_queue_tab(
                     artwork,
                     accent,
                     time,
+                    lang,
                 );
                 if r.play {
                     action.play_queue_index = Some(i);

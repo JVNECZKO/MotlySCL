@@ -198,6 +198,9 @@ fn load_system_fonts(ctx: &egui::Context) {
         &[
             r"C:\Windows\Fonts\segoeui.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttc",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         ],
     );
@@ -207,6 +210,8 @@ fn load_system_fonts(ctx: &egui::Context) {
         &[
             r"C:\Windows\Fonts\seguisb.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         ],
     );
@@ -221,6 +226,8 @@ fn load_system_fonts(ctx: &egui::Context) {
             &[
                 r"C:\Windows\Fonts\segoeuib.ttf",
                 "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             ],
         );
 

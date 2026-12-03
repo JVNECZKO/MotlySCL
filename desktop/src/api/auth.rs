@@ -3,7 +3,7 @@ use reqwest::{Client, Method};
 use serde::Deserialize;
 
 use crate::api::catalog::normalize_nfc;
-use crate::api::{SoundCloudClient, SCNATIVE_API_HOSTS, SC_API_V2, SC_BASE_URL};
+use crate::api::{SoundCloudClient, SC_API_V2, SC_BASE_URL};
 use crate::models::User;
 
 #[derive(Debug, Deserialize)]
@@ -25,6 +25,116 @@ struct MeDto {
     permalink_url: Option<String>,
     #[serde(default)]
     subscriptions: Vec<MeSubscriptionDto>,
+    consumer_subscription: Option<MeSubscriptionDto>,
+    #[serde(default)]
+    consumer_subscriptions: Vec<MeSubscriptionDto>,
+}
+
+fn detect_go_plus_product(prod_id: &str, prod_name: &str) -> (bool, Option<String>) {
+    let id_trimmed = prod_id.trim();
+    let id_lower = id_trimmed.to_ascii_lowercase();
+    let name_trimmed = prod_name.trim();
+    let name_lower = name_trimmed.to_ascii_lowercase();
+
+    if id_lower == "consumer-high-tier"
+        || id_lower.contains("high-tier")
+        || id_lower.contains("high_tier")
+    {
+        let label = if !name_trimmed.is_empty() && name_trimmed != id_trimmed {
+            name_trimmed.to_string()
+        } else {
+            "SoundCloud Go+".to_string()
+        };
+        return (true, Some(label));
+    }
+
+    if id_lower == "consumer-mid-tier"
+        || id_lower.contains("mid-tier")
+        || id_lower.contains("mid_tier")
+    {
+        let label = if !name_trimmed.is_empty() && name_trimmed != id_trimmed {
+            name_trimmed.to_string()
+        } else {
+            "SoundCloud Go".to_string()
+        };
+        return (false, Some(label));
+    }
+
+    let go_plus = id_lower.contains("high")
+        || id_lower.contains("go+")
+        || id_lower.contains("go")
+        || id_lower.contains("pro")
+        || name_lower.contains("go+");
+    let label = if !name_trimmed.is_empty() {
+        Some(name_trimmed.to_string())
+    } else if !id_trimmed.is_empty() {
+        Some(id_trimmed.to_string())
+    } else {
+        None
+    };
+    (go_plus, label)
+}
+
+fn collect_product_dto(
+    prod: &MeProductDto,
+    is_go_plus: &mut bool,
+    plan_name: &mut Option<String>,
+) {
+    let prod_id = prod.id.as_deref().unwrap_or("");
+    let prod_name = prod.name.as_deref().unwrap_or("");
+    let (go_plus, label) = detect_go_plus_product(prod_id, prod_name);
+    if go_plus {
+        *is_go_plus = true;
+        if let Some(lbl) = label {
+            *plan_name = Some(lbl);
+        }
+    } else if plan_name.is_none() {
+        *plan_name = label;
+    }
+}
+
+fn collect_product_value(
+    prod: &serde_json::Value,
+    is_go_plus: &mut bool,
+    plan_name: &mut Option<String>,
+) {
+    let prod_id = prod.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let prod_name = prod.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let (go_plus, label) = detect_go_plus_product(prod_id, prod_name);
+    if go_plus {
+        *is_go_plus = true;
+        if let Some(lbl) = label {
+            *plan_name = Some(lbl);
+        }
+    } else if plan_name.is_none() {
+        *plan_name = label;
+    }
+}
+
+fn me_dto_to_user(me: MeDto) -> User {
+    let mut plan_name: Option<String> = None;
+    let mut is_go_plus = false;
+
+    for sub in me
+        .consumer_subscription
+        .iter()
+        .chain(me.consumer_subscriptions.iter())
+        .chain(me.subscriptions.iter())
+    {
+        if let Some(prod) = &sub.product {
+            collect_product_dto(prod, &mut is_go_plus, &mut plan_name);
+        }
+    }
+
+    User {
+        id: me.id,
+        urn: Some(format!("soundcloud:users:{}", me.id)),
+        username: normalize_nfc(&me.username),
+        avatar_url: me.avatar_url,
+        permalink_url: me.permalink_url,
+        subscription_plan: plan_name,
+        is_go_plus,
+    }
 }
 
 /// Pulls SoundCloud's public web `client_id` from `window.__sc_hydration` HTML.
@@ -116,28 +226,17 @@ pub(crate) fn map_scnative_me(val: &serde_json::Value) -> Result<User, String> {
             l.contains("go+") || l.contains("pro") || l.contains("high") || l.contains("next")
         });
     let mut subscription_plan = plan_raw;
-    if let Some(subs) = val.get("subscriptions").and_then(|v| v.as_array()) {
-        for sub in subs {
-            if let Some(prod) = sub.get("product") {
-                let id_l = prod
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                let name = prod
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| prod.get("id").and_then(|v| v.as_str()))
-                    .unwrap_or("");
-                if id_l.contains("high")
-                    || id_l.contains("go")
-                    || id_l.contains("pro")
-                    || name.to_lowercase().contains("go+")
-                {
-                    is_go_plus = true;
-                }
-                if subscription_plan.is_none() && !name.is_empty() {
-                    subscription_plan = Some(name.to_string());
+    if let Some(prod) = val
+        .get("consumer_subscription")
+        .and_then(|sub| sub.get("product"))
+    {
+        collect_product_value(prod, &mut is_go_plus, &mut subscription_plan);
+    }
+    for key in ["consumer_subscriptions", "subscriptions"] {
+        if let Some(subs) = val.get(key).and_then(|v| v.as_array()) {
+            for sub in subs {
+                if let Some(prod) = sub.get("product") {
+                    collect_product_value(prod, &mut is_go_plus, &mut subscription_plan);
                 }
             }
         }
@@ -173,45 +272,12 @@ impl SoundCloudClient {
             let me: MeDto = self.api_request_json(Method::GET, &url).await?;
 
             self.set_user_id(Some(me.id)).await;
-
-            let mut plan_name: Option<String> = None;
-            let mut is_go_plus = false;
-            for sub in &me.subscriptions {
-                if let Some(prod) = &sub.product {
-                    let id_lower = prod.id.as_deref().unwrap_or("").to_lowercase();
-                    let name_str = prod
-                        .name
-                        .as_deref()
-                        .or(prod.id.as_deref())
-                        .unwrap_or("")
-                        .to_string();
-                    if id_lower.contains("high")
-                        || id_lower.contains("go")
-                        || id_lower.contains("pro")
-                        || name_str.to_lowercase().contains("go+")
-                    {
-                        is_go_plus = true;
-                    }
-                    if plan_name.is_none() && !name_str.is_empty() {
-                        plan_name = Some(name_str);
-                    }
-                }
-            }
-
-            return Ok(User {
-                id: me.id,
-                urn: Some(format!("soundcloud:users:{}", me.id)),
-                username: normalize_nfc(&me.username),
-                avatar_url: me.avatar_url,
-                permalink_url: me.permalink_url,
-                subscription_plan: plan_name,
-                is_go_plus,
-            });
+            return Ok(me_dto_to_user(me));
         }
 
         if let Some(sid) = self.current_session_id().await {
             let mut last_err = "OAuth session expired".to_string();
-            for &host in SCNATIVE_API_HOSTS {
+            for &host in self.active_oauth_hosts().await {
                 match crate::api::oauth_login::fetch_scnative_me(&self.http, host, &sid).await {
                     Ok(user) => {
                         self.set_user_id(Some(user.id)).await;
@@ -251,6 +317,33 @@ mod tests {
         assert_eq!(
             extract_client_id_from_js(js).as_deref(),
             Some("Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4")
+        );
+    }
+
+    #[test]
+    fn detects_go_plus_from_consumer_subscription() {
+        let raw = r#"{
+            "id": 77,
+            "username": "go_listener",
+            "subscriptions": [],
+            "consumer_subscription": {
+                "product": { "id": "consumer-high-tier" }
+            }
+        }"#;
+        let dto: MeDto = serde_json::from_str(raw).expect("MeDto");
+        let direct_user = me_dto_to_user(dto);
+        assert!(direct_user.is_go_plus);
+        assert_eq!(
+            direct_user.subscription_plan.as_deref(),
+            Some("SoundCloud Go+")
+        );
+
+        let val: serde_json::Value = serde_json::from_str(raw).expect("Value");
+        let oauth_user = map_scnative_me(&val).expect("map_scnative_me");
+        assert!(oauth_user.is_go_plus);
+        assert_eq!(
+            oauth_user.subscription_plan.as_deref(),
+            Some("SoundCloud Go+")
         );
     }
 }

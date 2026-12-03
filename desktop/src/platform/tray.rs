@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use crossbeam_channel::Sender;
 
 use crate::audio::headless::BgAction;
+use crate::i18n::Language;
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub enum TrayAction {
 #[cfg(target_os = "windows")]
 mod win {
     use super::*;
+    use crate::i18n::tr;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::Win32::Foundation::HWND;
@@ -34,12 +36,16 @@ mod win {
         tray: TrayIcon,
         item_toggle: MenuItem,
         item_play: MenuItem,
+        item_next: MenuItem,
+        item_prev: MenuItem,
+        item_quit: MenuItem,
         hwnd: isize,
         hidden: Arc<AtomicBool>,
         quit_flag: Arc<AtomicBool>,
         bg_tx: Arc<Mutex<Option<Sender<BgAction>>>>,
         last_tooltip: Mutex<String>,
         last_playing: AtomicBool,
+        lang: Mutex<Language>,
     }
 
     impl TrayController {
@@ -59,12 +65,13 @@ mod win {
             );
             let icon = Icon::from_rgba(resized.into_raw(), 32, 32).ok()?;
 
+            let init_s = tr(Language::English);
             let menu = Menu::new();
-            let item_toggle = MenuItem::new("Hide MotlySCL", true, None);
-            let item_play = MenuItem::new("Play / Pause", true, None);
-            let item_next = MenuItem::new("Next Track", true, None);
-            let item_prev = MenuItem::new("Previous Track", true, None);
-            let item_quit = MenuItem::new("Quit", true, None);
+            let item_toggle = MenuItem::new(init_s.tray_hide, true, None);
+            let item_play = MenuItem::new(init_s.tray_play_pause, true, None);
+            let item_next = MenuItem::new(init_s.tray_next, true, None);
+            let item_prev = MenuItem::new(init_s.tray_prev, true, None);
+            let item_quit = MenuItem::new(init_s.tray_quit, true, None);
 
             let id_toggle = item_toggle.id().clone();
             let id_play = item_play.id().clone();
@@ -171,12 +178,16 @@ mod win {
                 tray,
                 item_toggle,
                 item_play,
+                item_next,
+                item_prev,
+                item_quit,
                 hwnd,
                 hidden,
                 quit_flag,
                 bg_tx,
                 last_tooltip: Mutex::new("MotlySCL".to_string()),
                 last_playing: AtomicBool::new(false),
+                lang: Mutex::new(Language::English),
             })
         }
 
@@ -184,18 +195,34 @@ mod win {
             *self.bg_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         }
 
+        pub fn set_language(&self, lang: Language) {
+            *self.lang.lock().unwrap_or_else(|e| e.into_inner()) = lang;
+            let s = tr(lang);
+            let is_hidden = self.hidden.load(Ordering::Acquire);
+            self.item_toggle
+                .set_text(if is_hidden { s.tray_show } else { s.tray_hide });
+            let playing = self.last_playing.load(Ordering::Relaxed);
+            self.item_play
+                .set_text(if playing { s.tray_pause } else { s.tray_play });
+            self.item_next.set_text(s.tray_next);
+            self.item_prev.set_text(s.tray_prev);
+            self.item_quit.set_text(s.tray_quit);
+        }
+
         /// Hides the window cleanly WITHOUT calling `SetProcessWorkingSetSize(-1, -1)`
         /// (which previously evicted resident pages to 2.9 MB and caused constant page-fault CPU churn).
         pub fn hide_now(&self) {
             self.hidden.store(true, Ordering::Release);
-            self.item_toggle.set_text("Show MotlySCL");
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.item_toggle.set_text(tr(lang).tray_show);
             unsafe {
                 ShowWindow(self.hwnd as HWND, SW_HIDE);
             }
         }
 
         pub fn mark_shown(&self) {
-            self.item_toggle.set_text("Hide MotlySCL");
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.item_toggle.set_text(tr(lang).tray_hide);
         }
 
         pub fn quit_requested(&self) -> bool {
@@ -205,8 +232,10 @@ mod win {
         pub fn update_now_playing(&self, track: Option<(&str, &str)>, playing: bool) {
             let prev_playing = self.last_playing.swap(playing, Ordering::Relaxed);
             if prev_playing != playing {
+                let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+                let s = tr(lang);
                 self.item_play
-                    .set_text(if playing { "Pause" } else { "Play" });
+                    .set_text(if playing { s.tray_pause } else { s.tray_play });
             }
             let next_tip = match track {
                 Some((title, artist)) if !artist.is_empty() => {
@@ -273,6 +302,8 @@ mod stub {
         }
 
         pub fn attach_headless_tx(&self, _tx: Sender<BgAction>) {}
+
+        pub fn set_language(&self, _lang: Language) {}
 
         pub fn hide_now(&self) {
             self.hidden.store(true, Ordering::Release);

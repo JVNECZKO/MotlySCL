@@ -38,6 +38,7 @@ pub(crate) struct RawTrackDto {
     pub track_authorization: Option<String>,
     pub policy: Option<String>,
     pub monetization_model: Option<String>,
+    pub access: Option<String>,
     #[serde(default)]
     pub user_favorite: bool,
     pub publisher_metadata: Option<RawPublisherMetaDto>,
@@ -64,9 +65,24 @@ struct TrackLikesResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum PagedTrackEntryDto {
+    Wrapped { track: RawTrackDto },
+    Direct(RawTrackDto),
+}
+
+impl PagedTrackEntryDto {
+    fn into_raw(self) -> RawTrackDto {
+        match self {
+            Self::Wrapped { track } | Self::Direct(track) => track,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct PagedTrackPageResponse {
     #[serde(default)]
-    collection: Vec<RawTrackDto>,
+    collection: Vec<PagedTrackEntryDto>,
     #[serde(default)]
     page: usize,
     #[serde(default)]
@@ -74,9 +90,24 @@ struct PagedTrackPageResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum PagedPlaylistEntryDto {
+    Wrapped { playlist: RawPlaylistDto },
+    Direct(RawPlaylistDto),
+}
+
+impl PagedPlaylistEntryDto {
+    fn into_raw(self) -> RawPlaylistDto {
+        match self {
+            Self::Wrapped { playlist } | Self::Direct(playlist) => playlist,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct PagedPlaylistPageResponse {
     #[serde(default)]
-    collection: Vec<RawPlaylistDto>,
+    collection: Vec<PagedPlaylistEntryDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -171,7 +202,8 @@ pub(crate) fn map_raw_track(raw: RawTrackDto, force_liked: bool) -> Option<Track
         || matches!(
             raw.monetization_model.as_deref(),
             Some("SUB_HIGH_TIER" | "SUB_MID_TIER")
-        );
+        )
+        || matches!(raw.access.as_deref(), Some("preview" | "blocked"));
 
     Some(Track {
         id: raw.id,
@@ -242,6 +274,77 @@ pub(crate) fn map_playlists_from_dtos(items: Vec<(RawPlaylistDto, bool)>) -> Vec
 }
 
 impl SoundCloudClient {
+    fn needs_hydration(track: &Track) -> bool {
+        track.duration_ms == 0
+            || (track.is_go_plus && track.duration_ms <= 30_500)
+            || (29_500..=30_500).contains(&track.duration_ms)
+    }
+
+    fn apply_hydrated_track(target: &mut Track, hydrated: &Track) {
+        if hydrated.duration_ms > target.duration_ms {
+            target.duration_ms = hydrated.duration_ms;
+        }
+        if !hydrated.artist.is_empty() && hydrated.artist != "Unknown Artist" {
+            target.artist = hydrated.artist.clone();
+        }
+        if target.artist_id.is_none() {
+            target.artist_id = hydrated.artist_id;
+            target.artist_urn = hydrated.artist_urn.clone();
+        }
+        if target.artwork_url.is_none() {
+            target.artwork_url = hydrated.artwork_url.clone();
+        }
+        if target.permalink_url.is_none() {
+            target.permalink_url = hydrated.permalink_url.clone();
+        }
+        if target.track_authorization.is_none() {
+            target.track_authorization = hydrated.track_authorization.clone();
+        }
+        target.is_go_plus |= hydrated.is_go_plus;
+    }
+
+    /// Enriches unhydrated OAuth catalog entries (which often report a 30s preview duration
+    /// without `full_duration` or `publisher_metadata`) via SoundCloud `api-v2/tracks?ids=`.
+    pub(crate) async fn hydrate_stub_or_preview_tracks(&self, tracks: &mut [Track]) {
+        let mut seen = HashSet::new();
+        let ids: Vec<u64> = tracks
+            .iter()
+            .filter(|t| Self::needs_hydration(t) && seen.insert(t.id))
+            .map(|t| t.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+
+        let mut hydrated_map: HashMap<u64, Track> = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(50) {
+            let ids_csv = chunk
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let batch_url =
+                format!("{SC_API_V2}/tracks?ids={ids_csv}&access=playable,preview,blocked");
+            if let Ok(items) = self
+                .api_request_json::<Vec<RawTrackDto>>(Method::GET, &batch_url)
+                .await
+            {
+                for raw in items {
+                    let id = raw.id;
+                    if let Some(track) = map_raw_track(raw, false) {
+                        hydrated_map.insert(id, track);
+                    }
+                }
+            }
+        }
+
+        for t in tracks.iter_mut() {
+            if let Some(h) = hydrated_map.get(&t.id) {
+                Self::apply_hydrated_track(t, h);
+            }
+        }
+    }
+
     pub async fn search_tracks(
         &self,
         query: &str,
@@ -254,7 +357,7 @@ impl SoundCloudClient {
         }
         let encoded_q = urlencoding::encode(trimmed);
         let url = format!(
-            "{SC_API_V2}/search/tracks?q={encoded_q}&limit={limit}&offset={offset}&linked_partitioning=1"
+            "{SC_API_V2}/search/tracks?q={encoded_q}&limit={limit}&offset={offset}&access=playable,preview,blocked&linked_partitioning=1"
         );
         let resp: SearchTracksResponse = self.api_request_json(Method::GET, &url).await?;
         let has_more = resp.next_href.is_some();
@@ -279,11 +382,12 @@ impl SoundCloudClient {
             let path = format!("/me/likes/tracks?limit=50&page={page}");
             let resp: PagedTrackPageResponse =
                 self.scnative_request_json(Method::GET, &path, None).await?;
-            let tracks = resp
+            let mut tracks: Vec<Track> = resp
                 .collection
                 .into_iter()
-                .filter_map(|t| map_raw_track(t, true))
+                .filter_map(|item| map_raw_track(item.into_raw(), true))
                 .collect();
+            self.hydrate_stub_or_preview_tracks(&mut tracks).await;
             let next = resp
                 .has_more
                 .then(|| format!("scnative_page:{}", resp.page + 1));
@@ -292,7 +396,9 @@ impl SoundCloudClient {
 
         let url = match next_href {
             Some(next) if !next.is_empty() => next.to_string(),
-            _ => format!("{SC_API_V2}/users/{user_id}/track_likes?limit=50&linked_partitioning=1"),
+            _ => format!(
+                "{SC_API_V2}/users/{user_id}/track_likes?limit=50&access=playable,preview,blocked&linked_partitioning=1"
+            ),
         };
         let resp: TrackLikesResponse = self.api_request_json(Method::GET, &url).await?;
         let tracks = resp
@@ -338,13 +444,19 @@ impl SoundCloudClient {
             );
             let mut items = Vec::new();
             if let Ok(r) = own {
-                items.extend(r.collection.into_iter().map(|p| (p, false)));
+                items.extend(r.collection.into_iter().map(|p| (p.into_raw(), false)));
             }
             if let Ok(r) = liked {
-                items.extend(r.collection.into_iter().map(|p| (p, false)));
+                items.extend(r.collection.into_iter().map(|p| (p.into_raw(), false)));
             }
             if !items.is_empty() {
-                return Ok(map_playlists_from_dtos(items));
+                let mut pls = map_playlists_from_dtos(items);
+                for pl in &mut pls {
+                    if !pl.tracks.is_empty() && pl.tracks.len() <= 50 {
+                        self.hydrate_stub_or_preview_tracks(&mut pl.tracks).await;
+                    }
+                }
+                return Ok(pls);
             }
         }
 
@@ -372,7 +484,7 @@ impl SoundCloudClient {
     /// Loads a playlist and batch-hydrates SoundCloud stub tracks (`/tracks?ids=...`)
     /// because api-v2 only includes full metadata for the first ~5 tracks.
     pub async fn fetch_playlist_tracks(&self, playlist_id: u64) -> Result<Vec<Track>, String> {
-        let url = format!("{SC_API_V2}/playlists/{playlist_id}?representation=full");
+        let url = format!("{SC_API_V2}/playlists/{playlist_id}?representation=full&access=playable,preview,blocked");
         let raw: RawPlaylistDto = self.api_request_json(Method::GET, &url).await?;
 
         let ordered_ids: Vec<u64> = raw.tracks.iter().map(|t| t.id).collect();
@@ -394,7 +506,7 @@ impl SoundCloudClient {
                 .map(u64::to_string)
                 .collect::<Vec<_>>()
                 .join(",");
-            let batch_url = format!("{SC_API_V2}/tracks?ids={ids_csv}");
+            let batch_url = format!("{SC_API_V2}/tracks?ids={ids_csv}&access=playable,preview,blocked");
             if let Ok(hydrated) = self
                 .api_request_json::<Vec<RawTrackDto>>(Method::GET, &batch_url)
                 .await
@@ -440,5 +552,48 @@ mod tests {
     fn normalize_nfc_composes_vietnamese_diacritics() {
         let nfd = "  Gỡ choa\u{0301}ng ca\u{0301} đâ\u{0300}u - NGHE\u{0300}O THÌ  ";
         assert_eq!(normalize_nfc(nfd), "Gỡ choáng cá đầu - NGHÈO THÌ");
+    }
+
+    #[test]
+    fn paged_oauth_dtos_deserialize_direct_and_wrapped_entries() {
+        let tracks_json = r#"{
+            "collection": [
+                {"id": 1, "title": "Direct Track"},
+                {"created_at": "2026-01-01", "track": {"id": 2, "title": "Wrapped Track"}}
+            ],
+            "page": 0,
+            "has_more": true
+        }"#;
+        let parsed_tracks: PagedTrackPageResponse =
+            serde_json::from_str(tracks_json).expect("paged tracks");
+        assert_eq!(parsed_tracks.collection.len(), 2);
+        let mut items = parsed_tracks.collection.into_iter();
+        assert_eq!(items.next().unwrap().into_raw().id, 1);
+        assert_eq!(items.next().unwrap().into_raw().id, 2);
+
+        let pls_json = r#"{
+            "collection": [
+                {"id": 10, "title": "Direct Playlist"},
+                {"created_at": "2026-01-01", "playlist": {"id": 20, "title": "Wrapped Playlist"}}
+            ]
+        }"#;
+        let parsed_pls: PagedPlaylistPageResponse =
+            serde_json::from_str(pls_json).expect("paged playlists");
+        assert_eq!(parsed_pls.collection.len(), 2);
+    }
+
+    #[test]
+    fn oauth_preview_and_blocked_access_flags_mark_track_as_go_plus() {
+        let preview_dto: RawTrackDto = serde_json::from_str(
+            r#"{"id": 91, "title": "Go+ Song", "duration": 30000, "access": "preview"}"#,
+        )
+        .expect("preview track");
+        let blocked_dto: RawTrackDto = serde_json::from_str(
+            r#"{"id": 92, "title": "Blocked Song", "duration": 30000, "access": "blocked"}"#,
+        )
+        .expect("blocked track");
+
+        assert!(map_raw_track(preview_dto, false).unwrap().is_go_plus);
+        assert!(map_raw_track(blocked_dto, false).unwrap().is_go_plus);
     }
 }

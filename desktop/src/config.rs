@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Language;
+
 const DEFAULT_VOLUME: f32 = 0.75;
 const DEFAULT_CACHE_LIMIT_MB: u64 = 250;
 
@@ -30,12 +32,16 @@ impl BackdropStyle {
         Self::SolidDark,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Kawarp => "Animated Cover Blur",
-            Self::StaticCover => "Static Cover Blur",
-            Self::AmbientGlow => "Ambient Color Glow",
-            Self::SolidDark => "Solid Dark",
+    pub fn label(self, lang: Language) -> &'static str {
+        match (lang, self) {
+            (Language::English, Self::Kawarp) => "Animated Cover Blur",
+            (Language::English, Self::StaticCover) => "Static Cover Blur",
+            (Language::English, Self::AmbientGlow) => "Ambient Color Glow",
+            (Language::English, Self::SolidDark) => "Solid Dark",
+            (Language::Vietnamese, Self::Kawarp) => "Nền chuyển động ảnh bìa",
+            (Language::Vietnamese, Self::StaticCover) => "Nền ảnh bìa mờ tĩnh",
+            (Language::Vietnamese, Self::AmbientGlow) => "Ánh sáng màu tỏa nhẹ",
+            (Language::Vietnamese, Self::SolidDark) => "Nền tối đơn giản",
         }
     }
 }
@@ -64,14 +70,20 @@ impl AccentMode {
         Self::Sky,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Dynamic => "Dynamic (Cover)",
-            Self::SoundCloudOrange => "SoundCloud Orange",
-            Self::Crimson => "Crimson",
-            Self::Violet => "Violet",
-            Self::Emerald => "Emerald",
-            Self::Sky => "Sky Blue",
+    pub fn label(self, lang: Language) -> &'static str {
+        match (lang, self) {
+            (Language::English, Self::Dynamic) => "Dynamic (Cover)",
+            (Language::English, Self::SoundCloudOrange) => "SoundCloud Orange",
+            (Language::English, Self::Crimson) => "Crimson",
+            (Language::English, Self::Violet) => "Violet",
+            (Language::English, Self::Emerald) => "Emerald",
+            (Language::English, Self::Sky) => "Sky Blue",
+            (Language::Vietnamese, Self::Dynamic) => "Tự động (Ảnh bìa)",
+            (Language::Vietnamese, Self::SoundCloudOrange) => "Cam SoundCloud",
+            (Language::Vietnamese, Self::Crimson) => "Đỏ thẫm",
+            (Language::Vietnamese, Self::Violet) => "Tím",
+            (Language::Vietnamese, Self::Emerald) => "Xanh ngọc",
+            (Language::Vietnamese, Self::Sky) => "Xanh da trời",
         }
     }
 
@@ -106,6 +118,8 @@ pub struct AppConfig {
     pub oauth_token: Option<String>,
     #[serde(default)]
     pub oauth_session_id: Option<String>,
+    #[serde(default)]
+    pub oauth_api_host: Option<String>,
     pub client_id: Option<String>,
     pub volume: f32,
     pub prefer_hq: bool,
@@ -122,7 +136,9 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub eq_no_clip: bool,
 
-    // Appearance
+    // Appearance & Language
+    #[serde(default)]
+    pub language: Language,
     pub backdrop_style: BackdropStyle,
     #[serde(default = "default_one")]
     pub bg_brightness: f32,
@@ -142,6 +158,7 @@ impl Default for AppConfig {
         Self {
             oauth_token: None,
             oauth_session_id: None,
+            oauth_api_host: None,
             client_id: None,
             volume: DEFAULT_VOLUME,
             prefer_hq: true,
@@ -152,6 +169,7 @@ impl Default for AppConfig {
             eq_enabled: false,
             eq_gains: [0.0; 10],
             eq_no_clip: true,
+            language: Language::default(),
             backdrop_style: BackdropStyle::Kawarp,
             bg_brightness: 1.0,
             accent_mode: AccentMode::Dynamic,
@@ -160,6 +178,18 @@ impl Default for AppConfig {
             close_to_tray: true,
             sidebar_collapsed: false,
         }
+    }
+}
+
+/// Validates and canonicalizes a persisted OAuth gateway host against our strict allowlist
+/// so `x-session-id` credentials can never be steered to an untrusted third-party host.
+pub fn normalize_oauth_api_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/').to_ascii_lowercase();
+    match trimmed.as_str() {
+        "https://motlysuana.org" => Some("https://motlysuana.org".to_string()),
+        "https://api.scdinternal.site" => Some("https://api.scdinternal.site".to_string()),
+        "https://api.scnative.space" => Some("https://api.scnative.space".to_string()),
+        _ => None,
     }
 }
 
@@ -273,6 +303,10 @@ impl AppConfig {
             .take()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty() && s != "undefined" && s != "null");
+        cfg.oauth_api_host = cfg
+            .oauth_api_host
+            .as_deref()
+            .and_then(normalize_oauth_api_host);
         cfg.volume = cfg.volume.clamp(0.0, 1.0);
         cfg.playback_speed = cfg.playback_speed.clamp(0.5, 2.0);
         cfg.bg_brightness = cfg.bg_brightness.clamp(0.4, 1.6);
@@ -403,6 +437,48 @@ mod tests {
         assert!(loaded.close_to_tray);
         assert!(loaded.eq_no_clip);
         assert_eq!(loaded.backdrop_style, BackdropStyle::Kawarp);
+        assert_eq!(loaded.language, Language::English);
+        assert_eq!(loaded.oauth_api_host, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_oauth_api_host_allows_only_known_gateways() {
+        assert_eq!(
+            normalize_oauth_api_host("  https://motlysuana.org/  ").as_deref(),
+            Some("https://motlysuana.org")
+        );
+        assert_eq!(
+            normalize_oauth_api_host("HTTPS://API.SCDINTERNAL.SITE/").as_deref(),
+            Some("https://api.scdinternal.site")
+        );
+        assert_eq!(
+            normalize_oauth_api_host("https://api.scnative.space").as_deref(),
+            Some("https://api.scnative.space")
+        );
+        assert_eq!(normalize_oauth_api_host("http://motlysuana.org"), None);
+        assert_eq!(normalize_oauth_api_host("https://evil.example.com"), None);
+    }
+
+    #[test]
+    fn config_persists_language_and_oauth_api_host_atomically() {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("motly_cfg_i18n_{}_{}", std::process::id(), seq));
+        let path = dir.join("config.json");
+
+        let cfg = AppConfig {
+            oauth_session_id: Some("sid_motly_1".to_string()),
+            oauth_api_host: Some("https://motlysuana.org".to_string()),
+            language: Language::Vietnamese,
+            ..AppConfig::default()
+        };
+        cfg.save_to(&path).expect("save_to must succeed");
+
+        let loaded = AppConfig::load_from(&path);
+        assert_eq!(loaded.oauth_session_id.as_deref(), Some("sid_motly_1"));
+        assert_eq!(loaded.oauth_api_host.as_deref(), Some("https://motlysuana.org"));
+        assert_eq!(loaded.language, Language::Vietnamese);
 
         let _ = fs::remove_dir_all(&dir);
     }

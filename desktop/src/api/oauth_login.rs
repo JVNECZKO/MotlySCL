@@ -11,32 +11,53 @@ use reqwest::{Client, Method};
 use serde::Deserialize;
 
 use crate::api::auth::map_scnative_me;
-use crate::api::SCNATIVE_API_HOSTS;
+use crate::api::{FALLBACK_OAUTH_API_HOSTS, MOTLY_AUTH_API_HOST};
 use crate::models::{AppEvent, User};
 
 const OAUTH_POLL_INTERVAL_MS: u64 = 800;
 const OAUTH_TIMEOUT_SECS: u64 = 180;
+const PRIMARY_WITH_FALLBACK_HOSTS: &[&str] = &[
+    MOTLY_AUTH_API_HOST,
+    "https://api.scdinternal.site",
+    "https://api.scnative.space",
+];
+
+/// Controls whether browser OAuth starts with `motlysuana.org` (+ auto-fallback)
+/// or skips straight to legacy backup OAuth servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OAuthLoginMode {
+    PrimaryWithFallback,
+    FallbackOnly,
+}
+
+pub fn login_candidate_hosts(mode: OAuthLoginMode) -> &'static [&'static str] {
+    match mode {
+        OAuthLoginMode::PrimaryWithFallback => PRIMARY_WITH_FALLBACK_HOSTS,
+        OAuthLoginMode::FallbackOnly => FALLBACK_OAUTH_API_HOSTS,
+    }
+}
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct StartLoginResponse {
     url: String,
+    #[serde(alias = "loginRequestId", alias = "login_request_id")]
     login_request_id: String,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct LoginStatusResponse {
     status: String,
+    #[serde(alias = "session_id", alias = "sessionId")]
     session_id: Option<String>,
     error: Option<String>,
 }
 
 /// Runs the one-click SoundCloud browser OAuth flow:
-/// fetches an authorize URL, opens the user's browser so they can click "Allow",
-/// and polls for completion before resolving `/me`.
+/// fetches an authorize URL (trying `motlysuana.org` first unless `FallbackOnly`),
+/// opens the user's browser so they can click "Allow", and polls for completion before `/me`.
 pub async fn run_browser_oauth_flow(
     http: Client,
+    mode: OAuthLoginMode,
     cancel: Arc<AtomicBool>,
     flow_gen: u64,
     event_tx: CbSender<AppEvent>,
@@ -45,18 +66,21 @@ pub async fn run_browser_oauth_flow(
     let mut started: Option<(&'static str, StartLoginResponse)> = None;
     let mut last_err = "Could not reach OAuth login endpoint".to_string();
 
-    for &host in SCNATIVE_API_HOSTS {
+    for &host in login_candidate_hosts(mode) {
         if cancel.load(Ordering::Acquire) {
             return;
         }
         let endpoint = format!("{host}/auth/login");
         match http.get(&endpoint).timeout(Duration::from_secs(8)).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(parsed) = resp.json::<StartLoginResponse>().await {
+            Ok(resp) if resp.status().is_success() => match resp.json::<StartLoginResponse>().await {
+                Ok(parsed) => {
                     started = Some((host, parsed));
                     break;
                 }
-            }
+                Err(e) => {
+                    last_err = format!("Login endpoint JSON decode error: {e}");
+                }
+            },
             Ok(resp) => {
                 last_err = format!("Login endpoint returned HTTP {}", resp.status());
             }
@@ -75,6 +99,7 @@ pub async fn run_browser_oauth_flow(
     let _ = webbrowser::open(&login.url);
     let _ = event_tx.send(AppEvent::OAuthLoginUrlReady {
         auth_url: login.url,
+        api_host: active_host.to_string(),
         flow_gen,
     });
     wake();
@@ -125,6 +150,7 @@ pub async fn run_browser_oauth_flow(
                     Ok(user) => {
                         let _ = event_tx.send(AppEvent::OAuthSessionCompleted {
                             session_id,
+                            api_host: active_host.to_string(),
                             user,
                             flow_gen,
                         });
@@ -275,5 +301,44 @@ mod tests {
             scan_bytes_for_oauth_token(&fake_sqlite).as_deref(),
             Some("2-298612-102030-ValidToken9999")
         );
+    }
+
+    #[test]
+    fn oauth_dtos_parse_both_motly_snake_case_and_legacy_camel_case() {
+        let start: StartLoginResponse = serde_json::from_str(
+            r#"{"url":"https://secure.soundcloud.com/authorize?state=s1","loginRequestId":"s1"}"#,
+        )
+        .expect("StartLoginResponse camelCase");
+        assert_eq!(start.login_request_id, "s1");
+
+        let start_snake: StartLoginResponse = serde_json::from_str(
+            r#"{"url":"https://secure.soundcloud.com/authorize?state=s2","login_request_id":"s2"}"#,
+        )
+        .expect("StartLoginResponse snake_case");
+        assert_eq!(start_snake.login_request_id, "s2");
+
+        let motly_status: LoginStatusResponse = serde_json::from_str(
+            r#"{"status":"completed","session_id":"motly_sid_123"}"#,
+        )
+        .expect("motly-auth-api snake_case session_id");
+        assert_eq!(motly_status.status, "completed");
+        assert_eq!(motly_status.session_id.as_deref(), Some("motly_sid_123"));
+
+        let legacy_status: LoginStatusResponse = serde_json::from_str(
+            r#"{"status":"completed","sessionId":"legacy_sid_456"}"#,
+        )
+        .expect("legacy camelCase sessionId");
+        assert_eq!(legacy_status.session_id.as_deref(), Some("legacy_sid_456"));
+    }
+
+    #[test]
+    fn login_candidate_hosts_prioritizes_motly_primary_and_supports_manual_fallback() {
+        let primary = login_candidate_hosts(OAuthLoginMode::PrimaryWithFallback);
+        assert_eq!(primary[0], MOTLY_AUTH_API_HOST);
+        assert!(primary.len() >= 3);
+
+        let fallback = login_candidate_hosts(OAuthLoginMode::FallbackOnly);
+        assert_eq!(fallback, FALLBACK_OAUTH_API_HOSTS);
+        assert!(!fallback.contains(&MOTLY_AUTH_API_HOST));
     }
 }

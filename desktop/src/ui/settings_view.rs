@@ -12,18 +12,22 @@ use egui::{
 
 use crate::audio::eq::{preset_name, response_db, BANDS, BAND_LABELS, MAX_DB, PRESETS};
 use crate::config::{AccentMode, AppConfig, BackdropStyle};
-use crate::models::{SettingsTab, User};
+use crate::i18n::{
+    brightness_label, cache_folder_label, cache_used_label, eq_preset_label, playback_speed_label,
+    tr, Language,
+};
+use crate::models::{LoginBrowserTab, SettingsTab, User};
 use crate::ui::icons::{paint_brand_mark, paint_lucide, LUCIDE_REFRESH, LUCIDE_SPEAKER};
+use crate::ui::login_view::{render_account_login_card, LoginViewProps};
 use crate::ui::theme::{
-    bold, glass, lerp_color, regular, semibold, with_alpha, ACCENT, ERROR_RED, GREEN_GO,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    bold, glass, regular, semibold, with_alpha, ACCENT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::widgets::{
-    chip_toggle, paint_liquid_glass_card, paint_spinner, pill_button, toggle_switch,
-};
+use crate::ui::widgets::{chip_toggle, paint_liquid_glass_card, pill_button, toggle_switch};
 
 pub struct SettingsViewProps<'a> {
     pub active_tab: &'a mut SettingsTab,
+    pub browser_tab: &'a mut LoginBrowserTab,
+    pub show_token: &'a mut bool,
     pub config: &'a mut AppConfig,
     pub output_devices: &'a [String],
     pub cache_bytes: u64,
@@ -33,6 +37,7 @@ pub struct SettingsViewProps<'a> {
     pub auth_busy: bool,
     pub auth_error: Option<&'a str>,
     pub oauth_waiting_url: Option<&'a str>,
+    pub oauth_waiting_host: Option<&'a str>,
     pub has_session_auth: bool,
     pub cfg_path: &'a str,
     pub cache_path: &'a str,
@@ -44,6 +49,7 @@ pub struct SettingsViewProps<'a> {
 #[derive(Default)]
 pub struct SettingsAction {
     pub config_changed: bool,
+    pub language_changed: bool,
     pub eq_changed: bool,
     pub speed_changed: Option<f32>,
     pub output_device_changed: Option<Option<String>>,
@@ -51,6 +57,7 @@ pub struct SettingsAction {
     pub clear_cache: bool,
     pub refresh_cache_stats: bool,
     pub start_browser_oauth: bool,
+    pub start_browser_oauth_fallback: bool,
     pub cancel_browser_oauth: bool,
     pub import_browser_cookie: bool,
     pub sign_in_token: Option<String>,
@@ -63,25 +70,46 @@ pub struct SettingsAction {
 
 pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> SettingsAction {
     let mut action = SettingsAction::default();
+    let lang = props.config.language;
+    let s = tr(lang);
 
     ui.add_space(8.0);
-    ui.label(
-        egui::RichText::new("Settings")
-            .font(bold(24.0))
-            .color(TEXT_PRIMARY),
-    );
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(s.settings_title)
+                .font(bold(24.0))
+                .color(TEXT_PRIMARY),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for option in [Language::Vietnamese, Language::English] {
+                if chip_toggle(
+                    ui,
+                    option.native_name(),
+                    props.config.language == option,
+                    props.accent,
+                )
+                .clicked()
+                    && props.config.language != option
+                {
+                    props.config.language = option;
+                    action.config_changed = true;
+                    action.language_changed = true;
+                }
+            }
+        });
+    });
     ui.add_space(12.0);
 
     // ── Section Tabs ─────────────────────────────────────────────────────────
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let tabs = [
-            (SettingsTab::Audio, "Audio"),
-            (SettingsTab::Equalizer, "Equalizer"),
-            (SettingsTab::Appearance, "Appearance"),
-            (SettingsTab::Storage, "Storage & Cache"),
-            (SettingsTab::Account, "Account & General"),
-            (SettingsTab::About, "About"),
+            (SettingsTab::Audio, s.tab_audio),
+            (SettingsTab::Equalizer, s.tab_equalizer),
+            (SettingsTab::Appearance, s.tab_appearance),
+            (SettingsTab::Storage, s.tab_storage),
+            (SettingsTab::Account, s.tab_account),
+            (SettingsTab::About, s.tab_about),
         ];
         for (tab, label) in tabs {
             if chip_toggle(ui, label, *props.active_tab == tab, props.accent).clicked() {
@@ -127,17 +155,21 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
                     ui,
                     &mut action,
                     props.config,
+                    props.browser_tab,
+                    props.show_token,
                     props.user,
                     props.token_input,
                     props.auth_busy,
                     props.auth_error,
                     props.oauth_waiting_url,
+                    props.oauth_waiting_host,
                     props.has_session_auth,
                     props.accent,
                     props.time,
                 ),
                 SettingsTab::About => render_about_tab(
                     ui,
+                    props.config.language,
                     props.cfg_path,
                     props.cache_path,
                     props.crash_log_path,
@@ -187,24 +219,27 @@ fn render_audio_tab(
     output_devices: &[String],
     accent: Color32,
 ) {
+    let lang = config.language;
+    let s = tr(lang);
+
     // ── Output Device ────────────────────────────────────────────────────────
     section_card(
         ui,
-        "Audio Output Device",
-        "Switch soundcards or headphones live without restarting playback.",
+        s.audio_device_title,
+        s.audio_device_sub,
         |ui| {
             ui.horizontal(|ui| {
                 let current_label = config
                     .output_device
                     .as_deref()
-                    .unwrap_or("System Default");
+                    .unwrap_or(s.system_default);
 
                 egui::ComboBox::from_id_salt("motly_output_device_combo")
                     .width((ui.available_width() - 48.0).clamp(200.0, 420.0))
                     .selected_text(current_label)
                     .show_ui(ui, |ui| {
                         let is_def = config.output_device.is_none();
-                        if ui.selectable_label(is_def, "System Default").clicked() && !is_def {
+                        if ui.selectable_label(is_def, s.system_default).clicked() && !is_def {
                             config.output_device = None;
                             action.output_device_changed = Some(None);
                             action.config_changed = true;
@@ -222,7 +257,7 @@ fn render_audio_tab(
                 let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
                 let resp = resp
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Rescan audio output devices");
+                    .on_hover_text(s.rescan_devices_tip);
                 ui.painter().circle_filled(
                     r.center(),
                     15.0,
@@ -240,7 +275,7 @@ fn render_audio_tab(
                     let (ir, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                     paint_lucide(ui.ctx(), ui.painter(), LUCIDE_SPEAKER, ir.center(), 14.0, TEXT_MUTED);
                     ui.label(
-                        egui::RichText::new("Using active OS default audio endpoint.")
+                        egui::RichText::new(s.default_endpoint_note)
                             .font(regular(12.0))
                             .color(TEXT_MUTED),
                     );
@@ -252,22 +287,20 @@ fn render_audio_tab(
     // ── Streaming Quality & Playback Speed ───────────────────────────────────
     section_card(
         ui,
-        "Streaming Quality & Speed",
-        "Control SoundCloud Go+ 256kbps AAC preference and real-time playback rate.",
+        s.stream_quality_title,
+        s.stream_quality_sub,
         |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Prefer SoundCloud Go+ HQ (256kbps AAC)")
+                        egui::RichText::new(s.prefer_hq_title)
                             .font(semibold(13.5))
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
-                        egui::RichText::new(
-                            "Requests high-bitrate AAC streams whenever your account supports them.",
-                        )
-                        .font(regular(12.0))
-                        .color(TEXT_SECONDARY),
+                        egui::RichText::new(s.prefer_hq_sub)
+                            .font(regular(12.0))
+                            .color(TEXT_SECONDARY),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -281,16 +314,17 @@ fn render_audio_tab(
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Go+ DRM Fallback Stream (AAC / M4A)")
+                        egui::RichText::new(s.drm_fallback_title)
                             .font(semibold(13.5))
                             .color(TEXT_PRIMARY),
                     );
-                    ui.label(
-                        egui::RichText::new(
-                            "Automatically resolves compatible Go+ CDN or duration-matched fallback audio when tracks use Widevine/PlayReady CENC.",
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(s.drm_fallback_sub)
+                                .font(regular(12.0))
+                                .color(TEXT_SECONDARY),
                         )
-                        .font(regular(12.0))
-                        .color(TEXT_SECONDARY),
+                        .wrap(),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -303,7 +337,7 @@ fn render_audio_tab(
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(format!("Playback Speed: {:.2}×", config.playback_speed))
+                    egui::RichText::new(playback_speed_label(lang, config.playback_speed))
                         .font(semibold(13.5))
                         .color(TEXT_PRIMARY),
                 );
@@ -343,15 +377,18 @@ fn render_equalizer_tab(
     config: &mut AppConfig,
     accent: Color32,
 ) {
+    let lang = config.language;
+    let s = tr(lang);
+
     // ── 10-Band Graphic Equalizer ────────────────────────────────────────────
     section_card(
         ui,
-        "10-Band Graphic Equalizer",
-        "Pure-Rust RBJ biquad filter bank applied live with zero restart and click-free gliding.",
+        s.eq_title,
+        s.eq_sub,
         |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Enable Equalizer")
+                    egui::RichText::new(s.eq_enable)
                         .font(semibold(13.5))
                         .color(TEXT_PRIMARY),
                 );
@@ -361,7 +398,7 @@ fn render_equalizer_tab(
                 }
                 ui.add_space(20.0);
                 ui.label(
-                    egui::RichText::new("Auto-Headroom (Anti-Clip)")
+                    egui::RichText::new(s.eq_anti_clip)
                         .font(regular(13.0))
                         .color(TEXT_SECONDARY),
                 );
@@ -378,7 +415,7 @@ fn render_equalizer_tab(
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 for (name, preset_gains) in PRESETS {
                     let selected = cur_preset == Some(name);
-                    if chip_toggle(ui, name, selected, accent).clicked() {
+                    if chip_toggle(ui, eq_preset_label(lang, name), selected, accent).clicked() {
                         config.eq_gains = preset_gains;
                         if name != "Flat" {
                             config.eq_enabled = true;
@@ -535,16 +572,39 @@ fn render_appearance_tab(
     config: &mut AppConfig,
     accent: Color32,
 ) {
+    let lang = config.language;
+    let s = tr(lang);
+
+    section_card(ui, s.lang_card_title, s.lang_card_sub, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for option in Language::ALL {
+                if chip_toggle(ui, option.native_name(), config.language == option, accent).clicked()
+                    && config.language != option
+                {
+                    config.language = option;
+                    action.config_changed = true;
+                    action.language_changed = true;
+                }
+            }
+        });
+    });
+
     section_card(
         ui,
-        "Backdrop Style",
-        "Choose between GPU Kawarp blurred cover art or ultra-low-power static themes.",
+        s.backdrop_title,
+        s.backdrop_sub,
         |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 for style in BackdropStyle::ALL {
-                    if chip_toggle(ui, style.label(), config.backdrop_style == style, accent)
-                        .clicked()
+                    if chip_toggle(
+                        ui,
+                        style.label(lang),
+                        config.backdrop_style == style,
+                        accent,
+                    )
+                    .clicked()
                     {
                         config.backdrop_style = style;
                         action.config_changed = true;
@@ -554,21 +614,21 @@ fn render_appearance_tab(
 
             ui.add_space(14.0);
             ui.label(
-                egui::RichText::new(format!(
-                    "Backdrop Brightness: {}%",
-                    (config.bg_brightness * 100.0).round() as i32
+                egui::RichText::new(brightness_label(
+                    lang,
+                    (config.bg_brightness * 100.0).round() as i32,
                 ))
                 .font(semibold(13.0))
                 .color(TEXT_PRIMARY),
             );
             ui.add_space(4.0);
             ui.style_mut().spacing.slider_width = (ui.available_width() - 8.0).max(160.0);
-            let s = ui.add(
+            let slider = ui.add(
                 egui::Slider::new(&mut config.bg_brightness, 0.4..=1.6)
                     .step_by(0.05)
                     .show_value(false),
             );
-            if s.drag_stopped() || s.clicked() {
+            if slider.drag_stopped() || slider.clicked() {
                 action.config_changed = true;
             }
         },
@@ -576,8 +636,8 @@ fn render_appearance_tab(
 
     section_card(
         ui,
-        "Accent Color",
-        "Automatically adapt to the active track cover or pin a fixed accent color.",
+        s.accent_title,
+        s.accent_sub,
         |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -586,8 +646,13 @@ fn render_appearance_tab(
                         .fixed_rgb()
                         .map(|[r, g, b]| Color32::from_rgb(r, g, b))
                         .unwrap_or(accent);
-                    if chip_toggle(ui, mode.label(), config.accent_mode == mode, swatch_col)
-                        .clicked()
+                    if chip_toggle(
+                        ui,
+                        mode.label(lang),
+                        config.accent_mode == mode,
+                        swatch_col,
+                    )
+                    .clicked()
                     {
                         config.accent_mode = mode;
                         action.config_changed = true;
@@ -599,18 +664,18 @@ fn render_appearance_tab(
 
     section_card(
         ui,
-        "Interface Density & Window Chrome",
-        "Tune track list compactness and custom frameless window header.",
+        s.density_title,
+        s.density_sub,
         |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Compact Track Rows")
+                        egui::RichText::new(s.compact_rows_title)
                             .font(semibold(13.5))
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
-                        egui::RichText::new("Fit more tracks on screen with tighter 48px row height.")
+                        egui::RichText::new(s.compact_rows_sub)
                             .font(regular(12.0))
                             .color(TEXT_SECONDARY),
                     );
@@ -626,16 +691,17 @@ fn render_appearance_tab(
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Frameless Integrated Titlebar")
+                        egui::RichText::new(s.frameless_title)
                             .font(semibold(13.5))
                             .color(TEXT_PRIMARY),
                     );
-                    ui.label(
-                        egui::RichText::new(
-                            "Replaces the OS titlebar with integrated window controls (takes effect on next launch).",
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(s.frameless_sub)
+                                .font(regular(12.0))
+                                .color(TEXT_SECONDARY),
                         )
-                        .font(regular(12.0))
-                        .color(TEXT_SECONDARY),
+                        .wrap(),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -657,27 +723,29 @@ fn render_storage_tab(
     cache_path: &str,
     accent: Color32,
 ) {
+    let lang = config.language;
+    let s = tr(lang);
     let mb = cache_bytes as f64 / (1024.0 * 1024.0);
     section_card(
         ui,
-        "Streaming Audio Disk Cache",
-        "Tracks stream through disk cache so RAM stays flat without buffering full audio files.",
+        s.cache_title,
+        s.cache_sub,
         |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new(format!("{mb:.1} MB used  ·  {cache_tracks} cached tracks"))
+                        egui::RichText::new(cache_used_label(lang, mb, cache_tracks))
                             .font(semibold(15.0))
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
-                        egui::RichText::new(format!("Folder: {cache_path}"))
+                        egui::RichText::new(cache_folder_label(lang, cache_path))
                             .font(regular(12.0))
                             .color(TEXT_MUTED),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if pill_button(ui, "Clear Cache", false, accent).clicked() {
+                    if pill_button(ui, s.clear_cache_btn, false, accent).clicked() {
                         action.clear_cache = true;
                     }
                 });
@@ -685,7 +753,7 @@ fn render_storage_tab(
 
             ui.add_space(14.0);
             ui.label(
-                egui::RichText::new("Maximum Disk Cache Limit (LRU)")
+                egui::RichText::new(s.cache_limit_title)
                     .font(semibold(13.0))
                     .color(TEXT_PRIMARY),
             );
@@ -714,217 +782,57 @@ fn render_account_tab(
     ui: &mut Ui,
     action: &mut SettingsAction,
     config: &mut AppConfig,
+    browser_tab: &mut LoginBrowserTab,
+    show_token: &mut bool,
     user: Option<&User>,
     token_input: &mut String,
     auth_busy: bool,
     auth_error: Option<&str>,
     oauth_waiting_url: Option<&str>,
+    oauth_waiting_host: Option<&str>,
     has_session_auth: bool,
     accent: Color32,
     time: f64,
 ) {
-    section_card(
+    let lang = config.language;
+    let s = tr(lang);
+
+    render_account_login_card(
         ui,
-        "SoundCloud Account",
-        "Sign in with 1-click SoundCloud browser authorization (Allow API), auto-import Firefox cookies, or paste your oauth_token directly.",
-        |ui| {
-            if let Some(u) = user {
-                ui.horizontal(|ui| {
-                    let (av, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
-                    ui.painter().circle_filled(
-                        av.center(),
-                        22.0,
-                        lerp_color(accent, Color32::BLACK, 0.35),
-                    );
-                    let init = u
-                        .username
-                        .chars()
-                        .next()
-                        .unwrap_or('S')
-                        .to_uppercase()
-                        .to_string();
-                    ui.painter().text(
-                        av.center(),
-                        Align2::CENTER_CENTER,
-                        init,
-                        bold(18.0),
-                        Color32::WHITE,
-                    );
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new(&u.username)
-                                .font(semibold(15.5))
-                                .color(TEXT_PRIMARY),
-                        );
-                        let plan = u
-                            .subscription_plan
-                            .as_deref()
-                            .unwrap_or(if u.is_go_plus {
-                                "SoundCloud Go+"
-                            } else {
-                                "Standard Account"
-                            });
-                        let mode_tag = if config.oauth_token.is_some() {
-                            "Direct api-v2"
-                        } else if has_session_auth {
-                            "Browser OAuth Allow"
-                        } else {
-                            "Signed In"
-                        };
-                        ui.label(
-                            egui::RichText::new(format!("{plan}  ·  {mode_tag}"))
-                                .font(regular(12.5))
-                                .color(if u.is_go_plus { GREEN_GO } else { TEXT_SECONDARY }),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if pill_button(ui, "Sign Out", false, accent).clicked() {
-                            action.logout = true;
-                        }
-                        if pill_button(ui, "Sync Library", true, accent).clicked() {
-                            action.refresh_library = true;
-                        }
-                        if pill_button(ui, "View Profile", false, accent).clicked() {
-                            action.view_my_profile = Some(u.id);
-                        }
-                    });
-                });
-            } else {
-                // 1. One-click OAuth Allow Login (soundcloud_mod style)
-                ui.horizontal(|ui| {
-                    if let Some(auth_url) = oauth_waiting_url {
-                        let (sr, _) = ui.allocate_exact_size(egui::Vec2::splat(24.0), Sense::hover());
-                        paint_spinner(ui.painter(), sr.center(), 9.0, time, accent);
-                        ui.label(
-                            egui::RichText::new("Waiting for SoundCloud Allow confirmation in your browser...")
-                                .font(semibold(13.0))
-                                .color(TEXT_PRIMARY),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if pill_button(ui, "Cancel", false, accent).clicked() {
-                                action.cancel_browser_oauth = true;
-                            }
-                            if pill_button(ui, "Copy Link", false, accent).clicked() {
-                                action.copy_text = Some(auth_url.to_string());
-                            }
-                            if pill_button(ui, "Open Link", true, accent).clicked() {
-                                action.open_external_url = Some(auth_url.to_string());
-                            }
-                        });
-                    } else {
-                        if pill_button(
-                            ui,
-                            if auth_busy {
-                                "Connecting..."
-                            } else {
-                                "Sign in with SoundCloud (Browser Allow)"
-                            },
-                            true,
-                            accent,
-                        )
-                        .clicked()
-                            && !auth_busy
-                        {
-                            action.start_browser_oauth = true;
-                        }
-
-                        if pill_button(ui, "Auto-Import Firefox Cookie", false, accent).clicked()
-                            && !auth_busy
-                        {
-                            action.import_browser_cookie = true;
-                        }
-                    }
-                });
-
-                ui.add_space(12.0);
-                ui.label(
-                    egui::RichText::new(
-                        "Or paste oauth_token, Cookie header, cURL command, or JSON (F12 -> Cookies -> oauth_token):",
-                    )
-                    .font(regular(12.0))
-                    .color(TEXT_SECONDARY),
-                );
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let box_w = (ui.available_width() - 108.0).max(180.0);
-                    let (tr, tclick) = ui.allocate_exact_size(vec2(box_w, 34.0), Sense::click());
-                    let tclick = tclick.on_hover_cursor(CursorIcon::Text);
-                    let tid = Id::new("motly_oauth_input");
-                    let t_foc = ui.ctx().memory(|m| m.has_focus(tid));
-                    ui.painter().rect_filled(
-                        tr,
-                        CornerRadius::same(8),
-                        glass(if t_foc { 0.11 } else { 0.065 }),
-                    );
-                    ui.painter().rect_stroke(
-                        tr,
-                        CornerRadius::same(8),
-                        Stroke::new(
-                            1.0_f32,
-                            if t_foc { with_alpha(accent, 0.72) } else { glass(0.10) },
-                        ),
-                        StrokeKind::Inside,
-                    );
-                    let t_inner = tr.shrink2(vec2(10.0, 5.0));
-                    let edit = ui.put(
-                        t_inner,
-                        egui::TextEdit::singleline(token_input)
-                            .id(tid)
-                            .frame(false)
-                            .password(true)
-                            .font(regular(13.0))
-                            .hint_text(
-                                egui::RichText::new("2-xxxxxx-xxxxxxxx-xxxxxxxxxxxxxx")
-                                    .font(regular(13.0))
-                                    .color(TEXT_MUTED),
-                            ),
-                    );
-                    if tclick.clicked() {
-                        edit.request_focus();
-                    }
-                    let submit = pill_button(
-                        ui,
-                        if auth_busy { "Verifying..." } else { "Sign In" },
-                        false,
-                        accent,
-                    )
-                    .clicked()
-                        || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                    if submit && !auth_busy && !token_input.trim().is_empty() {
-                        action.sign_in_token = Some(token_input.clone());
-                    }
-                });
-                if let Some(err) = auth_error {
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(err)
-                            .font(regular(12.5))
-                            .color(ERROR_RED),
-                    );
-                }
-            }
+        action,
+        LoginViewProps {
+            config,
+            lang,
+            browser_tab,
+            show_token,
+            user,
+            token_input,
+            auth_busy,
+            auth_error,
+            oauth_waiting_url,
+            oauth_waiting_host,
+            has_session_auth,
+            accent,
+            time,
         },
     );
 
     section_card(
         ui,
-        "System Tray & Window Behavior",
-        "Keep music playing in the background at near-zero CPU when closing the window.",
+        s.tray_card_title,
+        s.tray_card_sub,
         |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("Minimize to System Tray on Close")
+                        egui::RichText::new(s.close_to_tray_title)
                             .font(semibold(13.5))
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
-                        egui::RichText::new(
-                            "Clicking the close button hides MotlySCL to the system tray instead of exiting.",
-                        )
-                        .font(regular(12.0))
-                        .color(TEXT_SECONDARY),
+                        egui::RichText::new(s.close_to_tray_sub)
+                            .font(regular(12.0))
+                            .color(TEXT_SECONDARY),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -939,11 +847,13 @@ fn render_account_tab(
 
 fn render_about_tab(
     ui: &mut Ui,
+    lang: Language,
     cfg_path: &str,
     cache_path: &str,
     crash_log_path: &str,
     accent: Color32,
 ) {
+    let s = tr(lang);
     section_card(ui, "", "", |ui| {
         ui.horizontal(|ui| {
             let (mr, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
@@ -958,45 +868,39 @@ fn render_about_tab(
                         .color(TEXT_PRIMARY),
                 );
                 ui.label(
-                    egui::RichText::new(
-                        "Ultra-lightweight pure Native Rust SoundCloud client for Windows with Go+ HQ support.",
-                    )
-                    .font(regular(13.0))
-                    .color(TEXT_SECONDARY),
+                    egui::RichText::new(s.about_desc)
+                        .font(regular(13.0))
+                        .color(TEXT_SECONDARY),
                 );
             });
         });
         ui.add_space(12.0);
         ui.label(
-            egui::RichText::new(
-                "Engine: winit + glutin + egui_glow (OpenGL) + rodio/symphonia + rustls (zero Electron, zero WebView2).",
-            )
-            .font(regular(12.5))
-            .color(TEXT_SECONDARY),
+            egui::RichText::new(s.about_engine)
+                .font(regular(12.5))
+                .color(TEXT_SECONDARY),
         );
         ui.add_space(8.0);
         ui.label(
-            egui::RichText::new(format!("Config file: {cfg_path}"))
+            egui::RichText::new(format!("{} {cfg_path}", s.about_config_prefix))
                 .font(regular(12.0))
                 .color(TEXT_MUTED),
         );
         ui.label(
-            egui::RichText::new(format!("Audio cache: {cache_path}"))
+            egui::RichText::new(format!("{} {cache_path}", s.about_cache_prefix))
                 .font(regular(12.0))
                 .color(TEXT_MUTED),
         );
         ui.label(
-            egui::RichText::new(format!("Crash log:   {crash_log_path}"))
+            egui::RichText::new(format!("{}   {crash_log_path}", s.about_crash_prefix))
                 .font(regular(12.0))
                 .color(TEXT_MUTED),
         );
         ui.add_space(10.0);
         ui.label(
-            egui::RichText::new(
-                "Open Source under MIT License. Core API & auth logic adapted from LazerProOk1/soundcloud_mod (MIT License).",
-            )
-            .font(regular(12.0))
-            .color(TEXT_MUTED),
+            egui::RichText::new(s.about_license)
+                .font(regular(12.0))
+                .color(TEXT_MUTED),
         );
     });
 }

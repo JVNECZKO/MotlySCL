@@ -1,3 +1,4 @@
+use crate::i18n::Language;
 use serde::{Deserialize, Serialize};
 
 /// Authenticated SoundCloud user profile.
@@ -71,6 +72,15 @@ pub struct Playlist {
     pub tracks: Vec<Track>,
 }
 
+/// Browser guidance tabs inside Settings -> Account Login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoginBrowserTab {
+    #[default]
+    ChromiumAndAll,
+    FirefoxFamily,
+    ManualToken,
+}
+
 /// Search target filter inside the Search page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SearchMode {
@@ -129,11 +139,14 @@ impl RepeatMode {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Repeat: Off",
-            Self::All => "Repeat: All",
-            Self::One => "Repeat: One",
+    pub fn label(self, lang: Language) -> &'static str {
+        match (lang, self) {
+            (Language::English, Self::Off) => "Repeat: Off",
+            (Language::English, Self::All) => "Repeat: All",
+            (Language::English, Self::One) => "Repeat: One",
+            (Language::Vietnamese, Self::Off) => "Lặp: Tắt",
+            (Language::Vietnamese, Self::All) => "Lặp: Tất cả",
+            (Language::Vietnamese, Self::One) => "Lặp: Một bài",
         }
     }
 }
@@ -190,10 +203,12 @@ pub enum AppEvent {
     AuthFailed(String),
     OAuthLoginUrlReady {
         auth_url: String,
+        api_host: String,
         flow_gen: u64,
     },
     OAuthSessionCompleted {
         session_id: String,
+        api_host: String,
         user: User,
         flow_gen: u64,
     },

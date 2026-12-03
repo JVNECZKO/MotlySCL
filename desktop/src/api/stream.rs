@@ -7,7 +7,10 @@ use reqwest::{Client, Method, StatusCode};
 use serde::Deserialize;
 use url::Url;
 
-use crate::api::drm_fallback::{stream_go_plus_fallback, FallbackTrackMeta};
+use crate::api::catalog::{normalize_nfc, RawPublisherMetaDto, RawUserDto};
+use crate::api::drm_fallback::{
+    stream_go_plus_fallback, try_stream_oauth_endpoint, FallbackTrackMeta,
+};
 use crate::api::hls_crypto::{
     decrypt_aes128_cbc_pkcs7, parse_ext_x_key, resolve_master_m3u8_variant, segment_iv,
     unwrap_mpeg_ts_audio, HlsKeyDirective,
@@ -17,12 +20,14 @@ use crate::models::StreamQuality;
 
 const HLS_PREFETCH_SEGMENTS: usize = 2;
 const SEGMENT_RETRY_DELAY_MS: u64 = 200;
+const MIN_FULL_MP3_PREVIEW_THRESHOLD_BYTES: u64 = 560_000;
 
 /// Receives streaming download bytes sequentially so audio can be written directly
 /// to disk with zero whole-track RAM buffering.
 pub trait StreamSink: Send + Sync {
     fn on_start(&self, total_bytes: u64);
     fn on_stream_origin(&self, _start_secs: f64, _complete_from_zero: bool) {}
+    fn on_resolved_duration(&self, _duration_secs: f64) {}
     fn on_reset(&self);
     fn on_chunk(&self, bytes: &[u8]) -> Result<(), String>;
 }
@@ -48,8 +53,15 @@ struct TrackMedia {
 
 #[derive(Debug, Deserialize)]
 struct ResolvedTrackDto {
+    title: Option<String>,
+    duration: Option<u64>,
+    full_duration: Option<u64>,
+    policy: Option<String>,
+    monetization_model: Option<String>,
     media: Option<TrackMedia>,
     track_authorization: Option<String>,
+    publisher_metadata: Option<RawPublisherMetaDto>,
+    user: Option<RawUserDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,14 +80,35 @@ pub struct HlsSegment {
 #[derive(Debug, Clone)]
 pub struct HlsPlaylist {
     pub init_url: Option<String>,
+    pub init_key: HlsKeyDirective,
     pub media_sequence: u64,
     pub segments: Vec<HlsSegment>,
+}
+
+impl HlsPlaylist {
+    pub fn total_duration_secs(&self) -> f64 {
+        self.segments.iter().map(|s| s.duration_secs).sum()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct OffsetStreamOutcome {
     pub quality: StreamQuality,
     pub is_complete_from_zero: bool,
+    pub resolved_duration_secs: Option<f64>,
+}
+
+/// Detects SoundCloud 30-second snippet / preview URLs so they never masquerade as full streams.
+pub fn is_preview_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("/preview/")
+        || lower.contains("/0/30/")
+        || lower.contains("cf-preview-media.sndcdn.com")
+        || lower.contains("preview_mp3")
+}
+
+pub fn is_progressive_protocol(proto: &str) -> bool {
+    matches!(proto, "progressive" | "http")
 }
 
 /// Checks whether initial bytes match a supported unencrypted audio container / frame sync
@@ -123,7 +156,7 @@ fn transcoding_priority(t: &Transcoding, prefer_hq: bool, prefer_hls_for_seek: b
         .as_ref()
         .and_then(|f| f.protocol.as_deref())
         .unwrap_or("");
-    let is_progressive = proto == "progressive";
+    let is_progressive = is_progressive_protocol(proto);
     let is_aes = proto == "encrypted-hls" || t.url.contains("/encrypted-hls");
 
     let quality_rank = if prefer_hq {
@@ -238,6 +271,7 @@ fn quality_for_transcoding(t: &Transcoding) -> StreamQuality {
 pub fn parse_m3u8_timed(content: &str, base_url: &str) -> HlsPlaylist {
     let base = Url::parse(base_url).unwrap_or_else(|_| Url::parse("https://localhost").unwrap());
     let mut init_url = None;
+    let mut init_key = HlsKeyDirective::None;
     let mut media_sequence = 0u64;
     let mut current_key = HlsKeyDirective::None;
     let mut segments = Vec::new();
@@ -260,6 +294,7 @@ pub fn parse_m3u8_timed(content: &str, base_url: &str) -> HlsPlaylist {
             let rest = &line[start + 16..];
             if let Some(end) = rest.find('"') {
                 init_url = Some(resolve_url(&rest[..end], &base));
+                init_key = current_key.clone();
             }
             continue;
         }
@@ -287,6 +322,7 @@ pub fn parse_m3u8_timed(content: &str, base_url: &str) -> HlsPlaylist {
 
     HlsPlaylist {
         init_url,
+        init_key,
         media_sequence,
         segments,
     }
@@ -405,11 +441,27 @@ async fn fetch_segment_with_retry(client: &Client, url: &str) -> Result<Vec<u8>,
 }
 
 async fn fetch_hls_aes_key(sc: &SoundCloudClient, key_url: &str) -> Result<[u8; 16], String> {
-    let mut req = sc.http.get(key_url);
-    let is_sc_host = Url::parse(key_url)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.ends_with("soundcloud.com")))
-        .unwrap_or(false);
+    let parsed = Url::parse(key_url).ok();
+    let host = parsed
+        .as_ref()
+        .and_then(|u| u.host_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let mut target = key_url.to_string();
+    if host == "api-v2.soundcloud.com" && !target.contains("client_id=") {
+        if let Ok(cid) = sc.get_or_fetch_client_id().await {
+            let sep = if target.contains('?') { '&' } else { '?' };
+            target.push_str(&format!("{sep}client_id={cid}"));
+        }
+    }
+
+    let is_sc_host = host.ends_with("soundcloud.com") || host.ends_with("soundcloud.cloud");
+    let mut req = if is_sc_host {
+        sc.http.get(&target)
+    } else {
+        sc.media_http.get(&target)
+    };
     if is_sc_host {
         if let Some(tok) = sc.oauth_token_value().await {
             req = req.header(AUTHORIZATION, format!("OAuth {tok}"));
@@ -446,6 +498,9 @@ pub async fn stream_progressive_from_offset(
     duration_hint_secs: f64,
     sink: &dyn StreamSink,
 ) -> Result<(f64, bool), String> {
+    if is_preview_url(url) {
+        return Err("Rejected 30s preview stream URL".to_string());
+    }
     let mut allow_byte_range = start_offset_secs > 0.5 && duration_hint_secs > 1.0;
 
     if allow_byte_range {
@@ -528,7 +583,26 @@ pub async fn stream_progressive_from_offset(
 
     if !allow_byte_range {
         let resp = send_media_ok(client, url).await?;
+        let final_url = resp.url().to_string();
+        if is_preview_url(&final_url) {
+            return Err("Rejected 30s preview redirect URL".to_string());
+        }
+        let ct = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_mpeg = ct.contains("mpeg") || ct.contains("mp3") || final_url.contains(".mp3");
         let total = resp.content_length().unwrap_or(0);
+        if start_offset_secs <= 0.5
+            && duration_hint_secs >= 50.0
+            && is_mpeg
+            && total > 0
+            && total < MIN_FULL_MP3_PREVIEW_THRESHOLD_BYTES
+        {
+            return Err("Rejected 30s preview progressive stream".to_string());
+        }
         sink.on_reset();
         sink.on_stream_origin(0.0, true);
         sink.on_start(total);
@@ -557,6 +631,13 @@ pub async fn stream_progressive_from_offset(
         if total > 0 && received < total {
             return Err(format!("Truncated progressive stream: {received}/{total}"));
         }
+        if start_offset_secs <= 0.5
+            && duration_hint_secs >= 50.0
+            && is_mpeg
+            && received < MIN_FULL_MP3_PREVIEW_THRESHOLD_BYTES
+        {
+            return Err("Rejected 30s preview progressive body".to_string());
+        }
         return Ok((0.0, true));
     }
 
@@ -567,14 +648,22 @@ pub async fn stream_hls_from_offset(
     sc: &SoundCloudClient,
     m3u8_url: &str,
     start_offset_secs: f64,
+    expected_duration_secs: f64,
     sink: &dyn StreamSink,
-) -> Result<(f64, bool), String> {
+) -> Result<(f64, bool, Option<f64>), String> {
+    if is_preview_url(m3u8_url) {
+        return Err("Rejected 30s preview HLS URL".to_string());
+    }
+
     let mut playlist_url = m3u8_url.to_string();
-    let m3u8_bytes = fetch_segment_with_retry(&sc.http, &playlist_url).await?;
+    let m3u8_bytes = fetch_segment_with_retry(&sc.media_http, &playlist_url).await?;
     let mut m3u8_text = String::from_utf8_lossy(&m3u8_bytes).into_owned();
 
     if let Some(variant_url) = resolve_master_m3u8_variant(&m3u8_text, &playlist_url) {
-        let variant_bytes = fetch_segment_with_retry(&sc.http, &variant_url).await?;
+        if is_preview_url(&variant_url) {
+            return Err("Rejected 30s preview HLS variant".to_string());
+        }
+        let variant_bytes = fetch_segment_with_retry(&sc.media_http, &variant_url).await?;
         playlist_url = variant_url;
         m3u8_text = String::from_utf8_lossy(&variant_bytes).into_owned();
     }
@@ -584,12 +673,27 @@ pub async fn stream_hls_from_offset(
         return Err("No HLS segments found in playlist".to_string());
     }
 
+    let total_dur = playlist.total_duration_secs();
+    if expected_duration_secs >= 50.0 && total_dur > 0.0 && total_dur <= 34.0 {
+        return Err("Rejected 30s preview HLS playlist".to_string());
+    }
+
     let (start_idx, actual_start_secs) =
         find_hls_segment_index(&playlist.segments, start_offset_secs);
     let is_complete = start_idx == 0;
 
     // Validate encryption method up front so Widevine/FairPlay CENC falls back immediately.
     let mut key_cache: HashMap<String, [u8; 16]> = HashMap::new();
+    match &playlist.init_key {
+        HlsKeyDirective::UnsupportedDrm(m) => {
+            return Err(format!("Unsupported HLS init DRM method: {m}"));
+        }
+        HlsKeyDirective::Aes128 { uri, .. } if !key_cache.contains_key(uri) => {
+            let key = fetch_hls_aes_key(sc, uri).await?;
+            key_cache.insert(uri.clone(), key);
+        }
+        _ => {}
+    }
     for seg in &playlist.segments[start_idx..] {
         match &seg.key {
             HlsKeyDirective::UnsupportedDrm(m) => {
@@ -604,12 +708,22 @@ pub async fn stream_hls_from_offset(
     }
 
     sink.on_reset();
+    if total_dur > 1.0 {
+        sink.on_resolved_duration(total_dur);
+    }
     sink.on_stream_origin(actual_start_secs, is_complete);
     sink.on_start(0);
 
     let mut emitted_audio_header = false;
     if let Some(ref init) = playlist.init_url {
-        let init_data = fetch_segment_with_retry(&sc.http, init).await?;
+        let mut init_data = fetch_segment_with_retry(&sc.media_http, init).await?;
+        if let HlsKeyDirective::Aes128 { uri, iv } = &playlist.init_key {
+            let key = key_cache
+                .get(uri)
+                .ok_or_else(|| "Missing AES-128 init key".to_string())?;
+            let computed_iv = segment_iv(*iv, playlist.media_sequence, 0);
+            init_data = decrypt_aes128_cbc_pkcs7(&init_data, key, &computed_iv)?;
+        }
         if !is_streamable_audio_prefix(&init_data) {
             return Err("HLS init segment is encrypted or invalid".to_string());
         }
@@ -617,7 +731,7 @@ pub async fn stream_hls_from_offset(
         sink.on_chunk(&init_data)?;
     } else if !is_complete {
         // Check whether segment 0 contains Ogg Opus headers needed when jumping mid-stream.
-        let mut seg0 = fetch_segment_with_retry(&sc.http, &playlist.segments[0].url).await?;
+        let mut seg0 = fetch_segment_with_retry(&sc.media_http, &playlist.segments[0].url).await?;
         if let HlsKeyDirective::Aes128 { uri, iv } = &playlist.segments[0].key {
             let key = if let Some(k) = key_cache.get(uri) {
                 *k
@@ -649,7 +763,7 @@ pub async fn stream_hls_from_offset(
 
     let fill_window = |inflight: &mut Vec<SegmentFetchTask>, next_idx: &mut usize| {
         while *next_idx < total_segs && inflight.len() < HLS_PREFETCH_SEGMENTS {
-            let c = sc.http.clone();
+            let c = sc.media_http.clone();
             let u = playlist.segments[*next_idx].url.clone();
             let idx = *next_idx;
             inflight.push((
@@ -708,7 +822,8 @@ pub async fn stream_hls_from_offset(
         fill_window(&mut inflight, &mut next_idx);
     }
 
-    Ok((actual_start_secs, is_complete))
+    let resolved_dur = (total_dur > 1.0).then_some(total_dur);
+    Ok((actual_start_secs, is_complete, resolved_dur))
 }
 
 impl SoundCloudClient {
@@ -779,17 +894,104 @@ impl SoundCloudClient {
         enable_drm_fallback: bool,
         sink: &dyn StreamSink,
     ) -> Result<OffsetStreamOutcome, String> {
-        let track_url = format!("{SC_API_V2}/tracks/{}", meta.track_id);
+        let has_oauth_session =
+            !self.has_direct_token().await && self.current_session_id().await.is_some();
+        let mut tried_oauth = false;
+
+        // When signed in solely via OAuth gateway (`motlysuana.org` or fallback) and the track duration
+        // is already known full-length (> 34s), try the authenticated gateway first before anonymous api-v2.
+        // If duration is <= 34s (could be an unhydrated 30s Go+ stub), inspect api-v2 first to recover full_duration.
+        if has_oauth_session && duration_hint_secs > 34.0 {
+            tried_oauth = true;
+            if let Some(outcome) = try_stream_oauth_endpoint(
+                self,
+                meta.track_id,
+                prefer_hq,
+                start_offset_secs,
+                duration_hint_secs,
+                sink,
+            )
+            .await
+            {
+                return Ok(outcome);
+            }
+        }
+
+        let track_url = format!(
+            "{SC_API_V2}/tracks/{}?access=playable,preview,blocked",
+            meta.track_id
+        );
         let track_res: Result<ResolvedTrackDto, String> =
             self.api_request_json(Method::GET, &track_url).await;
 
         let mut last_err = "All transcodings failed".to_string();
+        let mut enriched_meta = meta.clone();
+        let mut effective_duration_secs = duration_hint_secs;
+        let mut track_is_snipped_or_go_plus = false;
 
         if let Ok(track) = track_res {
+            if let Some(fd) = track.full_duration.filter(|&d| d > 0) {
+                let full_secs = fd as f64 / 1000.0;
+                effective_duration_secs = full_secs.max(duration_hint_secs);
+                sink.on_resolved_duration(effective_duration_secs);
+            } else if effective_duration_secs <= 1.0 {
+                if let Some(d) = track.duration.filter(|&d| d > 0) {
+                    effective_duration_secs = d as f64 / 1000.0;
+                }
+            }
+
+            if let Some(title) = track
+                .title
+                .as_deref()
+                .map(normalize_nfc)
+                .filter(|s| !s.is_empty())
+            {
+                enriched_meta.title = title;
+            }
+            let pub_artist = track
+                .publisher_metadata
+                .as_ref()
+                .and_then(|p| p.artist.as_deref())
+                .map(normalize_nfc)
+                .filter(|s| !s.is_empty());
+            let uploader = track
+                .user
+                .as_ref()
+                .and_then(|u| u.username.as_deref())
+                .map(normalize_nfc)
+                .filter(|s| !s.is_empty());
+            if let Some(best_artist) = pub_artist.or_else(|| {
+                if enriched_meta.artist.trim().is_empty() {
+                    uploader
+                } else {
+                    None
+                }
+            }) {
+                enriched_meta.artist = best_artist;
+            }
+
             let transcodings = track
                 .media
                 .and_then(|m| m.transcodings)
                 .unwrap_or_default();
+
+            let all_locked_or_snipped = !transcodings.is_empty()
+                && transcodings.iter().all(|t| {
+                    let proto = t
+                        .format
+                        .as_ref()
+                        .and_then(|f| f.protocol.as_deref())
+                        .unwrap_or("");
+                    t.snipped.unwrap_or(false)
+                        || t.url.contains("/preview")
+                        || is_hardware_drm_protocol(proto, &t.url)
+                });
+            track_is_snipped_or_go_plus = matches!(track.policy.as_deref(), Some("SNIP"))
+                || matches!(
+                    track.monetization_model.as_deref(),
+                    Some("SUB_HIGH_TIER" | "SUB_MID_TIER")
+                )
+                || all_locked_or_snipped;
 
             let seeking_mid = start_offset_secs > 0.5;
             let ranked = rank_transcodings_inner(&transcodings, prefer_hq, seeking_mid);
@@ -803,25 +1005,44 @@ impl SoundCloudClient {
                         continue;
                     }
                 };
-                let is_progressive =
-                    t.format.as_ref().and_then(|f| f.protocol.as_deref()) == Some("progressive");
+                if is_preview_url(&media_url) {
+                    last_err = "Skipped 30s preview transcoding".to_string();
+                    continue;
+                }
+                let proto = t
+                    .format
+                    .as_ref()
+                    .and_then(|f| f.protocol.as_deref())
+                    .unwrap_or("");
+                let is_progressive = is_progressive_protocol(proto);
                 let res = if is_progressive {
                     stream_progressive_from_offset(
-                        &self.http,
+                        &self.media_http,
                         &media_url,
                         start_offset_secs,
-                        duration_hint_secs,
+                        effective_duration_secs,
                         sink,
                     )
                     .await
+                    .map(|(s, c)| (s, c, None))
                 } else {
-                    stream_hls_from_offset(self, &media_url, start_offset_secs, sink).await
+                    stream_hls_from_offset(
+                        self,
+                        &media_url,
+                        start_offset_secs,
+                        effective_duration_secs,
+                        sink,
+                    )
+                    .await
                 };
                 match res {
-                    Ok((_actual_start_secs, is_complete_from_zero)) => {
+                    Ok((_actual_start_secs, is_complete_from_zero, hls_dur)) => {
+                        let resolved_duration_secs = hls_dur
+                            .or_else(|| (effective_duration_secs > 1.0).then_some(effective_duration_secs));
                         return Ok(OffsetStreamOutcome {
                             quality: quality_for_transcoding(t),
                             is_complete_from_zero,
+                            resolved_duration_secs,
                         });
                     }
                     Err(e) => last_err = e,
@@ -832,21 +1053,27 @@ impl SoundCloudClient {
         }
 
         // Direct api-v2 transcodings were DRM-protected, snipped, or failed -> invoke Go+ fallback.
-        if let Ok(outcome) = stream_go_plus_fallback(
+        match stream_go_plus_fallback(
             self,
-            meta,
+            &enriched_meta,
             prefer_hq,
             start_offset_secs,
-            duration_hint_secs,
+            effective_duration_secs,
+            track_is_snipped_or_go_plus,
+            tried_oauth,
             sink,
             enable_drm_fallback,
         )
         .await
         {
-            return Ok(outcome);
+            Ok(mut outcome) => {
+                if outcome.resolved_duration_secs.is_none() && effective_duration_secs > 1.0 {
+                    outcome.resolved_duration_secs = Some(effective_duration_secs);
+                }
+                Ok(outcome)
+            }
+            Err(fb_err) => Err(format!("{last_err} ({fb_err})")),
         }
-
-        Err(last_err)
     }
 }
 
@@ -995,5 +1222,35 @@ seg2.m4s
             build_transcoding_target("https://api-v2.soundcloud.com/media/1?foo=1", "cid", None),
             "https://api-v2.soundcloud.com/media/1?foo=1&client_id=cid"
         );
+    }
+
+    #[test]
+    fn detects_preview_urls_and_encrypted_init_key() {
+        assert!(is_preview_url(
+            "https://cf-preview-media.sndcdn.com/preview/0/30/abc.128.mp3"
+        ));
+        assert!(is_preview_url(
+            "https://cf-hls-media.sndcdn.com/playlist/0/30/abc/playlist.m3u8"
+        ));
+        assert!(!is_preview_url(
+            "https://playback.media-streaming.soundcloud.cloud/xyz/aac_160k/playlist.m3u8"
+        ));
+        assert!(is_progressive_protocol("progressive"));
+        assert!(is_progressive_protocol("http"));
+        assert!(!is_progressive_protocol("hls"));
+
+        let m3u8 = "\
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-KEY:METHOD=AES-128,URI=\"https://api-v2.soundcloud.com/key/1\",IV=0x01
+#EXT-X-MAP:URI=\"https://cf-hls-media.sndcdn.com/init.mp4\"
+#EXTINF:10.0,
+seg0.m4s
+#EXTINF:12.5,
+seg1.m4s
+";
+        let pl = parse_m3u8_timed(m3u8, "https://cf-hls-media.sndcdn.com/playlist.m3u8");
+        assert!(matches!(pl.init_key, HlsKeyDirective::Aes128 { .. }));
+        assert!((pl.total_duration_secs() - 22.5).abs() < 1e-6);
     }
 }

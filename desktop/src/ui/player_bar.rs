@@ -12,6 +12,7 @@ use egui::{
 
 use crate::artwork::ArtworkCache;
 use crate::audio::PlaybackSnapshot;
+use crate::i18n::{tr, view_artist_profile_tip, Language};
 use crate::models::{RepeatMode, StreamQuality, Track};
 use crate::ui::icons::{
     paint_heart, paint_lucide, paint_pause, paint_play, paint_repeat_one, LUCIDE_CHEVRON_DOWN,
@@ -45,6 +46,7 @@ pub struct PlayerBarProps<'a> {
     pub accent: Color32,
     pub dominant_tint: Color32,
     pub time: f64,
+    pub lang: Language,
 }
 
 #[derive(Default)]
@@ -66,6 +68,7 @@ pub struct PlayerBarAction {
 
 pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> PlayerBarAction {
     let mut action = PlayerBarAction::default();
+    let s = tr(props.lang);
 
     let frame = egui::Frame::NONE
         .fill(Color32::TRANSPARENT)
@@ -211,9 +214,9 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 .interact(play_rect, Id::new("motly_play_btn"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text(if props.snap.is_playing {
-                    "Pause (Space)"
+                    s.pause_space_tip
                 } else {
-                    "Play (Space)"
+                    s.play_space_tip
                 });
             let play_sc = spring_scale(
                 ctx,
@@ -261,7 +264,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 34.0,
                 19.0,
                 "motly_prev",
-                "Previous (Ctrl+Left)",
+                s.prev_tip,
                 false,
                 props.accent,
                 |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_SKIP_BACK, pt, sz, col),
@@ -274,7 +277,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 34.0,
                 19.0,
                 "motly_next",
-                "Next (Ctrl+Right)",
+                s.next_tip,
                 false,
                 props.accent,
                 |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_SKIP_FORWARD, pt, sz, col),
@@ -287,7 +290,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 32.0,
                 16.5,
                 "motly_shuffle",
-                "Shuffle",
+                s.shuffle_tip,
                 props.shuffle,
                 props.accent,
                 |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_SHUFFLE, pt, sz, col),
@@ -302,7 +305,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 32.0,
                 16.5,
                 "motly_repeat",
-                props.repeat.label(),
+                props.repeat.label(props.lang),
                 rep_active,
                 props.accent,
                 |c, p, pt, sz, col| {
@@ -324,9 +327,9 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     .interact(art_rect, Id::new("motly_bar_art"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .on_hover_text(if props.now_playing_open {
-                        "Close Now Playing"
+                        s.close_now_playing_tip
                     } else {
-                        "Open Now Playing"
+                        s.now_playing_tip
                     });
                 let ah = ease_out_cubic(anim_bool(
                     ctx,
@@ -381,7 +384,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                             Sense::click(),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(format!("View {} profile", track.artist));
+                        .on_hover_text(view_artist_profile_tip(props.lang, &track.artist));
                     if aresp.hovered() {
                         ui.painter().line_segment(
                             [
@@ -417,7 +420,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     let hresp = ui
                         .interact(heart_r, Id::new("motly_bar_like"), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(if track.liked { "Unlike" } else { "Like" });
+                        .on_hover_text(if track.liked { s.unlike_tip } else { s.like_tip });
                     let hh = ease_out_cubic(anim_bool(
                         ctx,
                         Id::new("motly_bar_like_h"),
@@ -448,7 +451,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 ui.painter().text(
                     pos2(row.left() + 6.0, cy),
                     Align2::LEFT_CENTER,
-                    "Ready to play SoundCloud",
+                    s.ready_to_play,
                     regular(13.0),
                     TEXT_MUTED,
                 );
@@ -464,9 +467,9 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 17.5,
                 "motly_bar_np_btn",
                 if props.now_playing_open {
-                    "Close Now Playing"
+                    s.close_now_playing_tip
                 } else {
-                    "Now Playing"
+                    s.now_playing_tip
                 },
                 props.now_playing_open,
                 props.accent,
@@ -546,7 +549,11 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 30.0,
                 16.5,
                 "motly_mute",
-                if *props.volume <= 0.001 { "Unmute" } else { "Mute" },
+                if *props.volume <= 0.001 {
+                    s.unmute_tip
+                } else {
+                    s.mute_tip
+                },
                 false,
                 props.accent,
                 |c, p, pt, sz, col| paint_lucide(c, p, vol_path, pt, sz, col),
@@ -568,7 +575,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 30.0,
                 16.5,
                 "motly_bar_queue",
-                "Queue",
+                s.nav_queue,
                 props.queue_open,
                 props.accent,
                 |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_QUEUE, pt, sz, col),
@@ -583,7 +590,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 30.0,
                 16.0,
                 "motly_bar_eq",
-                "Audio, Equalizer & Speed",
+                s.audio_eq_speed_tip,
                 props.eq_or_speed_active,
                 props.accent,
                 |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_SLIDERS, pt, sz, col),

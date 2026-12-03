@@ -6,6 +6,7 @@
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, ScrollArea, Sense, Ui, Vec2};
 
 use crate::artwork::ArtworkCache;
+use crate::i18n::{tr, view_artist_profile_tip, Language};
 use crate::models::{StreamQuality, Track};
 use crate::ui::icons::{
     paint_heart, paint_lucide, LUCIDE_CHEVRON_DOWN, LUCIDE_COPY, LUCIDE_SHUFFLE, LUCIDE_TRASH,
@@ -31,6 +32,7 @@ pub struct NowPlayingProps<'a> {
     pub time: f64,
     pub slide_t: f32,
     pub frameless: bool,
+    pub lang: Language,
 }
 
 #[derive(Default)]
@@ -47,6 +49,7 @@ pub struct NowPlayingAction {
 
 pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlayingAction {
     let mut action = NowPlayingAction::default();
+    let s = tr(props.lang);
     let slide_offset = (1.0 - props.slide_t.clamp(0.0, 1.0)) * 30.0;
     let area = ui.max_rect().translate(vec2(0.0, slide_offset));
 
@@ -69,7 +72,7 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
     let close_resp = ui
         .interact(close_rect, Id::new("motly_np_close"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Close Now Playing (Esc)");
+        .on_hover_text(s.close_now_playing_esc_tip);
     let ch = anim_bool(ui.ctx(), close_resp.id.with("h"), close_resp.hovered(), 0.14);
     ui.painter()
         .circle_filled(close_rect.center(), 17.0, glass(0.08 + 0.08 * ch));
@@ -87,7 +90,7 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
     ui.painter().text(
         pos2(close_rect.right() + 12.0, close_rect.center().y),
         Align2::LEFT_CENTER,
-        "NOW PLAYING",
+        s.now_playing_upper,
         semibold(11.5),
         TEXT_MUTED,
     );
@@ -96,7 +99,7 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
         ui.add_space(120.0);
         ui.vertical_centered(|ui| {
             ui.label(
-                egui::RichText::new("Nothing playing yet")
+                egui::RichText::new(s.nothing_playing)
                     .font(semibold(18.0))
                     .color(TEXT_PRIMARY),
             );
@@ -158,7 +161,7 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                     .sense(Sense::click()),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(format!("View {} profile", track.artist));
+                .on_hover_text(view_artist_profile_tip(props.lang, &track.artist));
             if resp.hovered() {
                 ui.painter().line_segment(
                     [
@@ -206,7 +209,11 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
             let (lr, lresp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
             let lresp = lresp
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(if track.liked { "Unlike track" } else { "Like track" });
+                .on_hover_text(if track.liked {
+                    s.unlike_track_tip
+                } else {
+                    s.like_track_tip
+                });
             let lh = anim_bool(ui.ctx(), lresp.id.with("h"), lresp.hovered(), 0.14);
             ui.painter()
                 .circle_filled(lr.center(), 17.0, glass(0.08 + 0.08 * lh));
@@ -231,7 +238,7 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                 let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
                 let cresp = cresp
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Copy SoundCloud link");
+                    .on_hover_text(s.copy_sc_link_tip);
                 let ch = anim_bool(ui.ctx(), cresp.id.with("h"), cresp.hovered(), 0.14);
                 ui.painter()
                     .circle_filled(cr.center(), 17.0, glass(0.08 + 0.08 * ch));
@@ -262,24 +269,24 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
         let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
         rui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new(format!("Up Next  ·  {}", props.queue.len()))
+                egui::RichText::new(format!("{}  ·  {}", s.up_next, props.queue.len()))
                     .font(semibold(14.5))
                     .color(TEXT_PRIMARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (tr, tresp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                let (tr_r, tresp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
                 let tresp = tresp
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Clear queue");
+                    .on_hover_text(s.clear_queue_tip);
                 let th = anim_bool(ui.ctx(), tresp.id.with("h"), tresp.hovered(), 0.12);
                 if th > 0.01 {
-                    ui.painter().circle_filled(tr.center(), 14.0, glass(0.10 * th));
+                    ui.painter().circle_filled(tr_r.center(), 14.0, glass(0.10 * th));
                 }
                 paint_lucide(
                     ui.ctx(),
                     ui.painter(),
                     LUCIDE_TRASH,
-                    tr.center(),
+                    tr_r.center(),
                     14.5,
                     lerp_color(TEXT_SECONDARY, Color32::WHITE, th),
                 );
@@ -291,7 +298,7 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                 let (sr, sresp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
                 let sresp = sresp
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Shuffle upcoming");
+                    .on_hover_text(s.shuffle_upcoming_tip);
                 let sh = anim_bool(ui.ctx(), sresp.id.with("h"), sresp.hovered(), 0.12);
                 if sh > 0.01 {
                     ui.painter().circle_filled(sr.center(), 14.0, glass(0.10 * sh));
@@ -329,6 +336,7 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                         props.artwork,
                         props.accent,
                         props.time,
+                        props.lang,
                     );
                     if r.play {
                         action.play_queue_index = Some(i);

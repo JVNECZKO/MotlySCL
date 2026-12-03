@@ -91,6 +91,15 @@ pub fn advance_song_position(
     (cur_song_secs + delta_wall * f64::from(speed.max(0.01))).max(0.0)
 }
 
+/// Detects cached 30-second preview snippets masquerading as full tracks when the full length is known.
+pub fn is_poisoned_preview_cache(
+    fallback_duration_secs: f64,
+    decoded_duration_secs: Option<f64>,
+) -> bool {
+    fallback_duration_secs >= 50.0
+        && decoded_duration_secs.is_some_and(|d| d > 0.0 && d <= 34.0)
+}
+
 /// Lists available OS audio output device names for the Settings device selector.
 pub fn list_output_devices() -> Vec<String> {
     let host = cpal::default_host();
@@ -703,35 +712,42 @@ impl AudioEngine {
                 }
                 match res {
                     Ok((player, decoded_dur, _)) => {
-                        let dur = decoded_dur.unwrap_or(fallback_duration).max(fallback_duration);
-                        let quality = engine.cache.read_quality(req.track_id);
-                        engine.commit_player(
-                            generation,
-                            player,
-                            ActiveSource {
-                                track_id: req.track_id,
-                                title: req.title,
-                                artist: req.artist,
-                                cached_path: Some(cached),
-                                duration_secs: dur,
-                                base_offset_secs: 0.0,
-                                last_wall_pos_secs: 0.0,
-                                prefer_hq: req.prefer_hq,
-                                cache_limit_mb: req.cache_limit_mb,
-                                enable_drm_fallback: req.enable_drm_fallback,
-                                client: Some(client),
-                                live: None,
-                            },
-                            0.0,
-                        );
-                        let _ = engine
-                            .event_tx
-                            .send(AppEvent::TrackLoadReady { generation, quality });
-                        (engine.repaint_notify)();
-                        return;
+                        if is_poisoned_preview_cache(fallback_duration, decoded_dur) {
+                            player.stop();
+                            let _ = std::fs::remove_file(&cached);
+                            let _ = std::fs::remove_file(engine.cache.quality_path(req.track_id));
+                        } else {
+                            let dur = decoded_dur.unwrap_or(fallback_duration).max(fallback_duration);
+                            let quality = engine.cache.read_quality(req.track_id);
+                            engine.commit_player(
+                                generation,
+                                player,
+                                ActiveSource {
+                                    track_id: req.track_id,
+                                    title: req.title,
+                                    artist: req.artist,
+                                    cached_path: Some(cached),
+                                    duration_secs: dur,
+                                    base_offset_secs: 0.0,
+                                    last_wall_pos_secs: 0.0,
+                                    prefer_hq: req.prefer_hq,
+                                    cache_limit_mb: req.cache_limit_mb,
+                                    enable_drm_fallback: req.enable_drm_fallback,
+                                    client: Some(client),
+                                    live: None,
+                                },
+                                0.0,
+                            );
+                            let _ = engine
+                                .event_tx
+                                .send(AppEvent::TrackLoadReady { generation, quality });
+                            (engine.repaint_notify)();
+                            return;
+                        }
                     }
                     Err(_) => {
                         let _ = std::fs::remove_file(&cached);
+                        let _ = std::fs::remove_file(engine.cache.quality_path(req.track_id));
                     }
                 }
             }
@@ -1035,7 +1051,10 @@ impl AudioEngine {
 
                         match built {
                             Ok((player, decoded_dur, _)) => {
-                                let dur = fallback_duration.max(decoded_dur.unwrap_or(0.0));
+                                let live_dur = live_ref.resolved_duration_secs().unwrap_or(0.0);
+                                let dur = fallback_duration
+                                    .max(decoded_dur.unwrap_or(0.0))
+                                    .max(live_dur);
                                 self.commit_player(
                                     generation,
                                     player,
@@ -1090,10 +1109,17 @@ impl AudioEngine {
                 }
 
                 if stream_started {
+                    let resolved_dur = outcome
+                        .resolved_duration_secs
+                        .unwrap_or(0.0)
+                        .max(live_ref.resolved_duration_secs().unwrap_or(0.0));
                     if let Some(ref mut act) = *lock_unpoisoned(&self.active) {
                         if act.track_id == track_id {
                             if outcome.is_complete_from_zero {
                                 act.cached_path = Some(final_path.clone());
+                            }
+                            if resolved_dur > act.duration_secs {
+                                act.duration_secs = resolved_dur;
                             }
                             act.live = None;
                         }
@@ -1148,7 +1174,11 @@ impl AudioEngine {
 
                     match built {
                         Ok((player, decoded_dur, _)) => {
-                            let dur = decoded_dur.unwrap_or(fallback_duration).max(fallback_duration);
+                            let dur = decoded_dur
+                                .unwrap_or(fallback_duration)
+                                .max(fallback_duration)
+                                .max(outcome.resolved_duration_secs.unwrap_or(0.0))
+                                .max(live_ref.resolved_duration_secs().unwrap_or(0.0));
                             self.commit_player(
                                 generation,
                                 player,
@@ -1306,5 +1336,13 @@ mod tests {
 
         let flat = advance_song_position(45.0, 10.0, 9.8, 1.0);
         assert!((flat - 45.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn poisoned_preview_cache_detection_protects_fmp4_and_genuine_short_tracks() {
+        assert!(is_poisoned_preview_cache(201.6, Some(30.02)));
+        assert!(!is_poisoned_preview_cache(201.6, None));
+        assert!(!is_poisoned_preview_cache(28.0, Some(28.0)));
+        assert!(!is_poisoned_preview_cache(201.6, Some(201.6)));
     }
 }

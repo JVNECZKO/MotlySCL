@@ -194,7 +194,7 @@ impl SoundCloudClient {
     }
 
     pub async fn fetch_user_top_tracks(&self, user_id: u64) -> Result<Vec<Track>, String> {
-        let url = format!("{SC_API_V2}/users/{user_id}/toptracks?limit=30");
+        let url = format!("{SC_API_V2}/users/{user_id}/toptracks?limit=30&access=playable,preview,blocked");
         let resp: UserTracksResponse = self.api_request_json(Method::GET, &url).await?;
         Ok(resp
             .collection
@@ -251,7 +251,7 @@ impl SoundCloudClient {
     ) -> Result<(Vec<Track>, Option<String>), String> {
         let url = match next_href {
             Some(next) if !next.is_empty() => next.to_string(),
-            _ => format!("{SC_API_V2}/users/{user_id}/track_likes?limit=40&linked_partitioning=1"),
+            _ => format!("{SC_API_V2}/users/{user_id}/track_likes?limit=40&access=playable,preview,blocked&linked_partitioning=1"),
         };
         let resp: UserLikesResponse = self.api_request_json(Method::GET, &url).await?;
         let tracks = resp

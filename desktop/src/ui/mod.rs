@@ -2,6 +2,7 @@ pub mod backdrop;
 #[cfg(feature = "demo-capture")]
 pub mod demo;
 pub mod icons;
+pub mod login_view;
 pub mod main_view;
 pub mod now_playing;
 pub mod player_bar;
@@ -21,17 +22,23 @@ use crossbeam_channel::{Receiver, Sender};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
-use crate::api::oauth_login::{import_firefox_oauth_token, run_browser_oauth_flow};
-use crate::api::SoundCloudClient;
+use crate::api::oauth_login::{
+    import_firefox_oauth_token, run_browser_oauth_flow, OAuthLoginMode,
+};
+use crate::api::{SoundCloudClient, MOTLY_AUTH_API_HOST};
 use crate::artwork::{ArtworkCache, ArtworkPalette};
 use crate::audio::{
     list_output_devices, AudioEngine, EqParams, HeadlessController, MediaAction, MediaController,
     PlayTrackRequest,
 };
 use crate::config::{extract_smart_token, normalize_oauth_token, AppConfig, BackdropStyle};
+use crate::i18n::{
+    added_to_queue_toast, audio_output_toast, cleared_cache_toast, playback_failed_toast,
+    signed_in_oauth_toast, signed_in_toast, tr,
+};
 use crate::models::{
-    AppEvent, NavTab, Playlist, ProfileTab, RepeatMode, SearchMode, SettingsTab, StreamQuality,
-    Toast, ToastKind, Track, User, UserProfile,
+    AppEvent, LoginBrowserTab, NavTab, Playlist, ProfileTab, RepeatMode, SearchMode, SettingsTab,
+    StreamQuality, Toast, ToastKind, Track, User, UserProfile,
 };
 use crate::platform::{NativeApp, TrayAction, TrayController};
 use crate::ui::backdrop::DynamicBackdrop;
@@ -73,12 +80,15 @@ pub struct MotlyApp {
 
     active_tab: NavTab,
     settings_tab: SettingsTab,
+    login_browser_tab: LoginBrowserTab,
+    show_token_plain: bool,
     now_playing_open: bool,
     user: Option<User>,
     token_input: String,
     auth_busy: bool,
     auth_error: Option<String>,
     oauth_waiting_url: Option<String>,
+    oauth_waiting_host: Option<String>,
     oauth_cancel: Arc<AtomicBool>,
     oauth_flow_gen: u64,
     has_session_auth: bool,
@@ -187,7 +197,12 @@ impl MotlyApp {
         let client = SoundCloudClient::new(config.oauth_token.clone(), config.client_id.clone())
             .expect("HTTP client creation");
         if let Some(ref sid) = config.oauth_session_id {
-            rt.block_on(client.set_oauth_session_id(Some(sid.clone())));
+            let host = config.oauth_api_host.clone();
+            let sid_owned = sid.clone();
+            rt.block_on(async {
+                client.set_oauth_api_host(host).await;
+                client.set_oauth_session_id(Some(sid_owned)).await;
+            });
         }
         let audio = AudioEngine::new(
             rt.clone(),
@@ -204,6 +219,9 @@ impl MotlyApp {
         let artwork = ArtworkCache::new(rt.clone(), client.http_client(), window_hidden.clone());
         let media = MediaController::start(hwnd_ptr, media_tx, window_hidden.clone(), wake_ui.clone());
         let tray = TrayController::init(hwnd_isize, tray_tx, window_hidden.clone(), wake_tray);
+        if let Some(ref t) = tray {
+            t.set_language(config.language);
+        }
 
         let headless = HeadlessController::spawn(
             rt.clone(),
@@ -257,12 +275,15 @@ impl MotlyApp {
                 NavTab::Search
             },
             settings_tab: SettingsTab::Audio,
+            login_browser_tab: LoginBrowserTab::default(),
+            show_token_plain: false,
             now_playing_open: false,
             user: None,
             token_input: String::new(),
             auth_busy: false,
             auth_error: None,
             oauth_waiting_url: None,
+            oauth_waiting_host: None,
             oauth_cancel: Arc::new(AtomicBool::new(false)),
             oauth_flow_gen: 0,
             has_session_auth,
@@ -429,7 +450,7 @@ impl MotlyApp {
         });
     }
 
-    fn start_browser_oauth(&mut self, ctx: &egui::Context) {
+    fn start_browser_oauth(&mut self, ctx: &egui::Context, mode: OAuthLoginMode) {
         self.oauth_cancel.store(true, Ordering::Release);
         let cancel = Arc::new(AtomicBool::new(false));
         self.oauth_cancel = cancel.clone();
@@ -439,18 +460,20 @@ impl MotlyApp {
         self.auth_busy = true;
         self.auth_error = None;
         self.oauth_waiting_url = None;
+        self.oauth_waiting_host = None;
 
         let http = self.client.http_client();
         let tx = self.event_tx.clone();
         let wake = self.wake_ui_closure();
         self.rt.spawn(async move {
-            run_browser_oauth_flow(http, cancel, flow_gen, tx, wake).await;
+            run_browser_oauth_flow(http, mode, cancel, flow_gen, tx, wake).await;
         });
-        self.show_toast(
-            ctx,
-            ToastKind::Info,
-            "Opening SoundCloud sign-in page in your browser...",
-        );
+        let s = tr(self.config.language);
+        let msg = match mode {
+            OAuthLoginMode::PrimaryWithFallback => s.toast_opening_browser,
+            OAuthLoginMode::FallbackOnly => s.toast_opening_backup_browser,
+        };
+        self.show_toast(ctx, ToastKind::Info, msg);
     }
 
     fn cancel_browser_oauth(&mut self, ctx: &egui::Context) {
@@ -458,43 +481,39 @@ impl MotlyApp {
         self.oauth_flow_gen += 1;
         self.auth_busy = false;
         self.oauth_waiting_url = None;
-        self.show_toast(ctx, ToastKind::Info, "Browser sign-in cancelled");
+        self.oauth_waiting_host = None;
+        let msg = tr(self.config.language).toast_oauth_cancelled;
+        self.show_toast(ctx, ToastKind::Info, msg);
     }
 
     fn import_browser_cookie(&mut self, ctx: &egui::Context) {
+        let s = tr(self.config.language);
         if let Some(tok) = import_firefox_oauth_token() {
             self.sign_in_with_token(&tok);
-            self.show_toast(
-                ctx,
-                ToastKind::Info,
-                "Imported Firefox / Zen session cookie, verifying...",
-            );
+            self.show_toast(ctx, ToastKind::Info, s.toast_cookie_imported);
         } else {
-            self.show_toast(
-                ctx,
-                ToastKind::Info,
-                "No SoundCloud cookie found in Firefox/Zen profiles — use Browser Allow login instead.",
-            );
+            self.show_toast(ctx, ToastKind::Info, s.toast_cookie_not_found);
         }
     }
 
     fn sign_in_with_token(&mut self, raw: &str) {
+        let s = tr(self.config.language);
         let Some(token) = extract_smart_token(raw).or_else(|| normalize_oauth_token(raw)) else {
-            self.auth_error = Some(
-                "Invalid token format. Paste oauth_token, Cookie header, cURL, or use Browser Allow sign-in."
-                    .to_string(),
-            );
+            self.auth_error = Some(s.err_invalid_token.to_string());
             return;
         };
         self.oauth_cancel.store(true, Ordering::Release);
         self.oauth_waiting_url = None;
+        self.oauth_waiting_host = None;
         self.config.oauth_token = Some(token.clone());
         self.config.oauth_session_id = None;
+        self.config.oauth_api_host = None;
         self.has_session_auth = false;
         self.save_config();
         let client = self.client.clone();
         self.rt.block_on(async {
             client.set_oauth_session_id(None).await;
+            client.set_oauth_api_host(None).await;
             client.set_oauth_token(Some(token)).await;
         });
         self.token_input.clear();
@@ -505,10 +524,13 @@ impl MotlyApp {
         self.oauth_cancel.store(true, Ordering::Release);
         self.oauth_flow_gen += 1;
         self.oauth_waiting_url = None;
+        self.oauth_waiting_host = None;
         self.auth_busy = false;
         self.user = None;
+        self.show_token_plain = false;
+        let prev_sid = self.config.oauth_session_id.take();
+        let prev_host = self.config.oauth_api_host.take();
         self.config.oauth_token = None;
-        self.config.oauth_session_id = None;
         self.has_session_auth = false;
         self.save_config();
         self.likes_tracks.clear();
@@ -521,8 +543,16 @@ impl MotlyApp {
         self.rt.block_on(async {
             client.set_oauth_token(None).await;
             client.set_oauth_session_id(None).await;
+            client.set_oauth_api_host(None).await;
         });
-        self.show_toast(ctx, ToastKind::Info, "Signed out");
+        if let Some(sid) = prev_sid {
+            let http = self.client.http_client();
+            self.rt.spawn(async move {
+                SoundCloudClient::logout_remote_session(http, sid, prev_host).await;
+            });
+        }
+        let msg = tr(self.config.language).toast_signed_out;
+        self.show_toast(ctx, ToastKind::Info, msg);
     }
 
     fn trigger_search(&mut self, query: String, append: bool) {
@@ -719,7 +749,8 @@ impl MotlyApp {
             self.profile_view_open = false;
             self.active_tab = NavTab::Settings;
             self.settings_tab = SettingsTab::Account;
-            self.show_toast(ctx, ToastKind::Info, "Sign in to follow creators");
+            let msg = tr(self.config.language).toast_signin_to_follow;
+            self.show_toast(ctx, ToastKind::Info, msg);
             return;
         };
         if self.profile_follow_busy {
@@ -958,7 +989,8 @@ impl MotlyApp {
             self.active_tab = NavTab::Settings;
             self.settings_tab = SettingsTab::Account;
             self.now_playing_open = false;
-            self.show_toast(ctx, ToastKind::Info, "Sign in with oauth_token to like tracks");
+            let msg = tr(self.config.language).toast_signin_to_like;
+            self.show_toast(ctx, ToastKind::Info, msg);
             return;
         };
         self.apply_like_state(track_id, now_liked);
@@ -1025,7 +1057,7 @@ impl MotlyApp {
                             self.save_config();
                         }
                     }
-                    let welcome = format!("Signed in as {}", user.username);
+                    let welcome = signed_in_toast(self.config.language, &user.username);
                     self.user = Some(user);
                     self.show_toast(ctx, ToastKind::Success, welcome);
                     self.trigger_likes(false);
@@ -1034,29 +1066,48 @@ impl MotlyApp {
                 AppEvent::AuthFailed(err) => {
                     self.auth_busy = false;
                     self.oauth_waiting_url = None;
+                    self.oauth_waiting_host = None;
                     self.auth_error = Some(err.clone());
                     self.show_toast(ctx, ToastKind::Error, err);
                 }
-                AppEvent::OAuthLoginUrlReady { auth_url, flow_gen } => {
+                AppEvent::OAuthLoginUrlReady {
+                    auth_url,
+                    api_host,
+                    flow_gen,
+                } => {
                     if flow_gen == self.oauth_flow_gen {
                         self.oauth_waiting_url = Some(auth_url);
+                        self.oauth_waiting_host = Some(api_host);
                     }
                 }
                 AppEvent::OAuthSessionCompleted {
                     session_id,
+                    api_host,
                     user,
                     flow_gen,
                 } => {
                     if flow_gen == self.oauth_flow_gen {
                         self.auth_busy = false;
                         self.oauth_waiting_url = None;
+                        self.oauth_waiting_host = None;
                         self.auth_error = None;
                         self.has_session_auth = true;
+                        self.config.oauth_token = None;
                         self.config.oauth_session_id = Some(session_id.clone());
+                        self.config.oauth_api_host = Some(api_host.clone());
                         self.save_config();
                         let client = self.client.clone();
-                        self.rt.block_on(client.set_oauth_session_id(Some(session_id)));
-                        let welcome = format!("Signed in via SoundCloud as {}", user.username);
+                        let host_owned = api_host.clone();
+                        self.rt.block_on(async {
+                            client.set_oauth_token(None).await;
+                            client.set_oauth_api_host(Some(host_owned)).await;
+                            client.set_oauth_session_id(Some(session_id)).await;
+                        });
+                        let welcome = signed_in_oauth_toast(
+                            self.config.language,
+                            &user.username,
+                            api_host == MOTLY_AUTH_API_HOST,
+                        );
                         self.user = Some(user);
                         self.show_toast(ctx, ToastKind::Success, welcome);
                         self.trigger_likes(false);
@@ -1262,7 +1313,8 @@ impl MotlyApp {
                 AppEvent::TrackLoadFailed { generation, error } => {
                     if generation == self.active_load_gen {
                         self.is_buffering = false;
-                        self.show_toast(ctx, ToastKind::Error, format!("Playback failed: {error}"));
+                        let msg = playback_failed_toast(self.config.language, &error);
+                        self.show_toast(ctx, ToastKind::Error, msg);
                     }
                 }
                 AppEvent::AudioEnded => {
@@ -1567,6 +1619,7 @@ impl NativeApp for MotlyApp {
                 accent: self.accent_color,
                 dominant_tint: self.dominant_tint,
                 time: now,
+                lang: self.config.language,
             },
         );
 
@@ -1583,13 +1636,15 @@ impl NativeApp for MotlyApp {
             self.shuffle = !self.shuffle;
             if self.shuffle {
                 self.shuffle_upcoming_queue();
-                self.show_toast(ctx, ToastKind::Info, "Queue shuffled");
+                let msg = tr(self.config.language).toast_queue_shuffled;
+                self.show_toast(ctx, ToastKind::Info, msg);
             }
         }
         if bar_action.cycle_repeat {
             self.repeat = self.repeat.next();
             self.sync_headless();
-            self.show_toast(ctx, ToastKind::Info, self.repeat.label());
+            let lbl = self.repeat.label(self.config.language);
+            self.show_toast(ctx, ToastKind::Info, lbl);
         }
         if let Some(secs) = bar_action.seek_secs {
             self.seek_to(secs, snap.is_playing);
@@ -1639,6 +1694,7 @@ impl NativeApp for MotlyApp {
                     dominant_tint: self.dominant_tint,
                     opacity_mul: 1.0 - now_playing_t,
                     frameless: self.frameless,
+                    lang: self.config.language,
                 },
             );
             if let Some(tab) = side_action.tab_clicked {
@@ -1676,6 +1732,8 @@ impl NativeApp for MotlyApp {
             MainViewProps {
                 active_tab: self.active_tab,
                 settings_tab: &mut self.settings_tab,
+                browser_tab: &mut self.login_browser_tab,
+                show_token: &mut self.show_token_plain,
                 now_playing_open: self.now_playing_open,
                 config: &mut self.config,
                 artwork: &mut self.artwork,
@@ -1684,6 +1742,7 @@ impl NativeApp for MotlyApp {
                 auth_busy: self.auth_busy,
                 auth_error: self.auth_error.as_deref(),
                 oauth_waiting_url: self.oauth_waiting_url.as_deref(),
+                oauth_waiting_host: self.oauth_waiting_host.as_deref(),
                 has_session_auth: self.has_session_auth,
                 output_devices: &self.output_devices,
                 cache_bytes: self.cache_bytes,
@@ -1798,7 +1857,8 @@ impl NativeApp for MotlyApp {
         if main_action.shuffle_queue || main_action.now_playing.shuffle_queue {
             self.shuffle = true;
             self.shuffle_upcoming_queue();
-            self.show_toast(ctx, ToastKind::Info, "Queue shuffled");
+            let msg = tr(self.config.language).toast_queue_shuffled;
+            self.show_toast(ctx, ToastKind::Info, msg);
         }
         if main_action.clear_queue || main_action.now_playing.clear_queue {
             self.audio.stop();
@@ -1812,7 +1872,8 @@ impl NativeApp for MotlyApp {
             let title = track.title.clone();
             self.queue.push(track);
             self.sync_headless();
-            self.show_toast(ctx, ToastKind::Info, format!("Added '{title}' to queue"));
+            let msg = added_to_queue_toast(self.config.language, &title);
+            self.show_toast(ctx, ToastKind::Info, msg);
         }
         if let Some((tid, liked)) = main_action
             .toggle_like
@@ -1862,7 +1923,8 @@ impl NativeApp for MotlyApp {
             self.profile_view_open = false;
             self.active_tab = NavTab::Settings;
             self.settings_tab = SettingsTab::Account;
-            self.start_browser_oauth(ctx);
+            self.login_browser_tab = LoginBrowserTab::ChromiumAndAll;
+            self.start_browser_oauth(ctx, OAuthLoginMode::PrimaryWithFallback);
         }
         if let Some(aid) = main_action
             .open_artist
@@ -1921,7 +1983,8 @@ impl NativeApp for MotlyApp {
         }
         if let Some(url) = main_action.now_playing.copy_link {
             ctx.copy_text(url);
-            self.show_toast(ctx, ToastKind::Success, "Track link copied");
+            let msg = tr(self.config.language).toast_track_link_copied;
+            self.show_toast(ctx, ToastKind::Success, msg);
         }
 
         // Handle Settings actions
@@ -1937,9 +2000,13 @@ impl NativeApp for MotlyApp {
             self.audio.set_speed(spd);
         }
         if let Some(dev) = st.output_device_changed {
-            let label = dev.as_deref().unwrap_or("System Default").to_string();
+            let label = dev
+                .as_deref()
+                .unwrap_or(tr(self.config.language).system_default)
+                .to_string();
             self.audio.set_output_device(dev);
-            self.show_toast(ctx, ToastKind::Info, format!("Audio output: {label}"));
+            let msg = audio_output_toast(self.config.language, &label);
+            self.show_toast(ctx, ToastKind::Info, msg);
         }
         if st.refresh_devices {
             self.output_devices = list_output_devices();
@@ -1950,11 +2017,8 @@ impl NativeApp for MotlyApp {
                     let (b, c) = self.audio.cache_stats();
                     self.cache_bytes = b;
                     self.cache_tracks = c;
-                    self.show_toast(
-                        ctx,
-                        ToastKind::Success,
-                        format!("Cleared {n} cached audio files"),
-                    );
+                    let msg = cleared_cache_toast(self.config.language, n);
+                    self.show_toast(ctx, ToastKind::Success, msg);
                 }
                 Err(e) => self.show_toast(ctx, ToastKind::Error, e),
             }
@@ -1965,7 +2029,10 @@ impl NativeApp for MotlyApp {
             self.cache_tracks = c;
         }
         if st.start_browser_oauth {
-            self.start_browser_oauth(ctx);
+            self.start_browser_oauth(ctx, OAuthLoginMode::PrimaryWithFallback);
+        }
+        if st.start_browser_oauth_fallback {
+            self.start_browser_oauth(ctx, OAuthLoginMode::FallbackOnly);
         }
         if st.cancel_browser_oauth {
             self.cancel_browser_oauth(ctx);
@@ -1978,7 +2045,8 @@ impl NativeApp for MotlyApp {
         }
         if let Some(text) = st.copy_text {
             ctx.copy_text(text);
-            self.show_toast(ctx, ToastKind::Success, "Link copied to clipboard");
+            let msg = tr(self.config.language).toast_link_copied;
+            self.show_toast(ctx, ToastKind::Success, msg);
         }
         if let Some(uid) = st.view_my_profile {
             self.open_profile(uid, false);
@@ -1992,7 +2060,13 @@ impl NativeApp for MotlyApp {
         if st.refresh_library {
             self.trigger_likes(false);
             self.trigger_playlists();
-            self.show_toast(ctx, ToastKind::Info, "Syncing SoundCloud library...");
+            let msg = tr(self.config.language).toast_syncing_library;
+            self.show_toast(ctx, ToastKind::Info, msg);
+        }
+        if st.language_changed {
+            if let Some(ref tray) = self.tray {
+                tray.set_language(self.config.language);
+            }
         }
         if st.config_changed {
             self.save_config();
@@ -2000,7 +2074,7 @@ impl NativeApp for MotlyApp {
         }
 
         // ── 5. Frameless Window Controls + Toast Overlay ─────────────────────
-        render_window_controls(ctx, self.frameless);
+        render_window_controls(ctx, self.frameless, self.config.language);
         let toast_active = self.render_toast(ctx, now);
 
         // ── 6. Ultra-Low-CPU Frame Pacing ────────────────────────────────────
