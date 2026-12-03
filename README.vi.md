@@ -17,6 +17,10 @@
 </p>
 
 <p>
+  <a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives" /></a>
+</p>
+
+<p>
   <sub>
     <a href="https://github.com/topics/rust"><code>#rust</code></a> ·
     <a href="https://github.com/topics/soundcloud"><code>#soundcloud</code></a> ·
