@@ -46,6 +46,8 @@ jobs:
         run: |
           mkdir -p release-dist
           cp desktop/target/x86_64-pc-windows-msvc/release/motly-scl.exe release-dist/motly-scl.exe
+          cp THIRD_PARTY_NOTICES.md release-dist/THIRD_PARTY_NOTICES.md
+          cp LICENSE release-dist/LICENSE
           (cd release-dist && sha256sum motly-scl.exe > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Publish GitHub Release
@@ -56,5 +58,7 @@ jobs:
           gh release create "${{ inputs.tag }}" \
             release-dist/motly-scl.exe \
             release-dist/SHA256SUMS.txt \
+            release-dist/THIRD_PARTY_NOTICES.md \
+            release-dist/LICENSE \
             --title "MotlySCL ${{ inputs.tag }}" \
             --generate-notes

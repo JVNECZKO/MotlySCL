@@ -208,8 +208,16 @@ Tệp thực thi đầu ra: `desktop/target/x86_64-pc-windows-gnu/release/motly-
 
 ---
 
+## Miễn trừ trách nhiệm & Nhãn hiệu
+
+**MotlySCL** (cùng cổng xác thực tùy chọn [`motly-auth-api`](https://github.com/motly-suana/motly-auth-api) / `motlysuana.org`) là **dự án mã nguồn mở độc lập, không chính thức**. Dự án **không liên kết, không trực thuộc, không được tài trợ, chứng thực hay bảo trợ bởi SoundCloud Global Limited & Co. KG** ("SoundCloud").
+
+Mọi nhãn hiệu, logo, tên thương mại và tên sản phẩm — bao gồm **SoundCloud** và **SoundCloud Go+** — đều thuộc quyền sở hữu của các chủ sở hữu tương ứng và chỉ được dùng để chỉ định khả năng tương thích dịch vụ. MotlySCL chỉ truy cập các luồng âm thanh, bản nghe thử chính thức và tính năng tài khoản mà hệ thống SoundCloud cho phép đối với phiên hiện tại; người dùng tự chịu trách nhiệm tuân thủ Điều khoản Sử dụng của SoundCloud.
+
+---
+
 ## Giấy phép
 
 MotlySCL (`Copyright (C) 2026 Motlysuana`) được phát hành theo **[Giấy phép Công cộng GNU phiên bản 3 (GPLv3)](LICENSE)**.
 
-Phần logic API SoundCloud nền tảng, xác thực và cảm hứng thiết kế kế thừa từ [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) được giữ nguyên thông báo bản quyền theo **[Giấy phép MIT gốc của tác giả cũ](THIRD_PARTY_NOTICES.md)**. Để xem chính sách bảo mật và kênh báo cáo lỗ hổng riêng tư, hãy xem **[Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md)**.
+Phần logic API SoundCloud nền tảng, xác thực và thiết kế kế thừa từ [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) cùng toàn bộ thông báo bản quyền và giấy phép của các crate Rust mã nguồn mở đóng gói kèm (`egui`, `winit`, `rodio`, `symphonia`, `rustls`, `reqwest`, `tokio`, v.v.) được tổng hợp đầy đủ tại **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)** (tạo qua `cargo-about`). Để xem chính sách bảo mật và kênh báo cáo lỗ hổng riêng tư, hãy xem **[Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md)**.

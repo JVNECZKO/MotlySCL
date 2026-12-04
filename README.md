@@ -208,8 +208,16 @@ Output binary: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
 
 ---
 
+## Disclaimer
+
+**MotlySCL** (and the optional OAuth gateway [`motly-auth-api`](https://github.com/motly-suana/motly-auth-api) / `motlysuana.org`) is an **independent, unofficial open-source project**. It is **not affiliated with, associated with, endorsed, sponsored, or certified by SoundCloud Global Limited & Co. KG** ("SoundCloud").
+
+All product names, logos, and trademarks — including **SoundCloud** and **SoundCloud Go+** — remain the property of their respective owners and are used strictly to identify service compatibility. MotlySCL only accesses audio streams, official previews, and account endpoints permitted by SoundCloud for your active session; users are solely responsible for complying with SoundCloud's Terms of Use.
+
+---
+
 ## License
 
 MotlySCL (`Copyright (C) 2026 Motlysuana`) is released under the **[GNU General Public License v3.0 (GPLv3)](LICENSE)**.
 
-Core SoundCloud API, authentication, and design foundations adapted from [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) remain attributed under their original **[MIT License](THIRD_PARTY_NOTICES.md)** notice. For security disclosures and threat-model details, see **[Security Policy (`SECURITY.md`)](SECURITY.md)**.
+Core SoundCloud API, authentication, and design foundations adapted from [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) as well as all bundled open-source Rust dependencies (`egui`, `winit`, `rodio`, `symphonia`, `rustls`, `reqwest`, `tokio`, etc.) are attributed with full copyright and license notices in **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)** (generated via `cargo-about`). For security disclosures and threat-model details, see **[Security Policy (`SECURITY.md`)](SECURITY.md)**.

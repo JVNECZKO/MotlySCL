@@ -4,6 +4,8 @@
 
 MotlySCL takes security, credential isolation, and network transparency seriously across both the native Rust desktop client (`MotlySCL`) and its optional open-source Go OAuth 2.1 gateway (`motlysuana.org` / `motly-auth-api`).
 
+> **Disclaimer:** MotlySCL is an independent open-source project and is **not affiliated with, endorsed, sponsored, or certified by SoundCloud Global Limited & Co. KG**. "SoundCloud" is used solely to describe service compatibility (see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for all bundled dependency notices).
+
 ---
 
 ## Supported Versions
