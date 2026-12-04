@@ -7,14 +7,11 @@ use reqwest::{Client, Method, StatusCode};
 use serde::Deserialize;
 use url::Url;
 
-use crate::api::catalog::{normalize_nfc, RawPublisherMetaDto, RawUserDto};
-use crate::api::drm_fallback::{
-    stream_go_plus_fallback, try_stream_oauth_endpoint, FallbackTrackMeta,
-};
 use crate::api::hls_crypto::{
     decrypt_aes128_cbc_pkcs7, parse_ext_x_key, resolve_master_m3u8_variant, segment_iv,
     unwrap_mpeg_ts_audio, HlsKeyDirective,
 };
+use crate::api::oauth_stream::try_stream_oauth_endpoint;
 use crate::api::{SoundCloudClient, SC_API_V2};
 use crate::models::StreamQuality;
 
@@ -53,15 +50,12 @@ struct TrackMedia {
 
 #[derive(Debug, Deserialize)]
 struct ResolvedTrackDto {
-    title: Option<String>,
     duration: Option<u64>,
     full_duration: Option<u64>,
     policy: Option<String>,
     monetization_model: Option<String>,
     media: Option<TrackMedia>,
     track_authorization: Option<String>,
-    publisher_metadata: Option<RawPublisherMetaDto>,
-    user: Option<RawUserDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -883,29 +877,27 @@ impl SoundCloudClient {
 
     /// Resolves a track's highest-quality available stream from `start_offset_secs`
     /// (`0.0` for full download, or mid-track HLS segment / HTTP byte-range for instant seek),
-    /// automatically falling back to `scnative` / `yt-dlp` on DRM-locked Go+ tracks.
-    #[allow(clippy::too_many_arguments)]
+    /// using direct SoundCloud `api-v2` transcodings and the user's OAuth gateway session.
     pub async fn stream_track_from_offset(
         &self,
-        meta: &FallbackTrackMeta,
+        track_id: u64,
         prefer_hq: bool,
         start_offset_secs: f64,
         duration_hint_secs: f64,
-        enable_drm_fallback: bool,
         sink: &dyn StreamSink,
     ) -> Result<OffsetStreamOutcome, String> {
         let has_oauth_session =
             !self.has_direct_token().await && self.current_session_id().await.is_some();
         let mut tried_oauth = false;
 
-        // When signed in solely via OAuth gateway (`motlysuana.org` or fallback) and the track duration
+        // When signed in solely via OAuth gateway (`motlysuana.org` or backup) and the track duration
         // is already known full-length (> 34s), try the authenticated gateway first before anonymous api-v2.
         // If duration is <= 34s (could be an unhydrated 30s Go+ stub), inspect api-v2 first to recover full_duration.
         if has_oauth_session && duration_hint_secs > 34.0 {
             tried_oauth = true;
             if let Some(outcome) = try_stream_oauth_endpoint(
                 self,
-                meta.track_id,
+                track_id,
                 prefer_hq,
                 start_offset_secs,
                 duration_hint_secs,
@@ -919,13 +911,12 @@ impl SoundCloudClient {
 
         let track_url = format!(
             "{SC_API_V2}/tracks/{}?access=playable,preview,blocked",
-            meta.track_id
+            track_id
         );
         let track_res: Result<ResolvedTrackDto, String> =
             self.api_request_json(Method::GET, &track_url).await;
 
         let mut last_err = "All transcodings failed".to_string();
-        let mut enriched_meta = meta.clone();
         let mut effective_duration_secs = duration_hint_secs;
         let mut track_is_snipped_or_go_plus = false;
 
@@ -938,36 +929,6 @@ impl SoundCloudClient {
                 if let Some(d) = track.duration.filter(|&d| d > 0) {
                     effective_duration_secs = d as f64 / 1000.0;
                 }
-            }
-
-            if let Some(title) = track
-                .title
-                .as_deref()
-                .map(normalize_nfc)
-                .filter(|s| !s.is_empty())
-            {
-                enriched_meta.title = title;
-            }
-            let pub_artist = track
-                .publisher_metadata
-                .as_ref()
-                .and_then(|p| p.artist.as_deref())
-                .map(normalize_nfc)
-                .filter(|s| !s.is_empty());
-            let uploader = track
-                .user
-                .as_ref()
-                .and_then(|u| u.username.as_deref())
-                .map(normalize_nfc)
-                .filter(|s| !s.is_empty());
-            if let Some(best_artist) = pub_artist.or_else(|| {
-                if enriched_meta.artist.trim().is_empty() {
-                    uploader
-                } else {
-                    None
-                }
-            }) {
-                enriched_meta.artist = best_artist;
             }
 
             let transcodings = track
@@ -1052,27 +1013,30 @@ impl SoundCloudClient {
             last_err = e;
         }
 
-        // Direct api-v2 transcodings were DRM-protected, snipped, or failed -> invoke Go+ fallback.
-        match stream_go_plus_fallback(
-            self,
-            &enriched_meta,
-            prefer_hq,
-            start_offset_secs,
-            effective_duration_secs,
-            track_is_snipped_or_go_plus,
-            tried_oauth,
-            sink,
-            enable_drm_fallback,
-        )
-        .await
-        {
-            Ok(mut outcome) => {
+        if !tried_oauth {
+            if let Some(mut outcome) = try_stream_oauth_endpoint(
+                self,
+                track_id,
+                prefer_hq,
+                start_offset_secs,
+                effective_duration_secs,
+                sink,
+            )
+            .await
+            {
                 if outcome.resolved_duration_secs.is_none() && effective_duration_secs > 1.0 {
                     outcome.resolved_duration_secs = Some(effective_duration_secs);
                 }
-                Ok(outcome)
+                return Ok(outcome);
             }
-            Err(fb_err) => Err(format!("{last_err} ({fb_err})")),
+        }
+
+        if track_is_snipped_or_go_plus {
+            Err(format!(
+                "{last_err} (Track requires an active SoundCloud Go+ subscription or uses Widevine/PlayReady DRM not supported by native playback)"
+            ))
+        } else {
+            Err(last_err)
         }
     }
 }

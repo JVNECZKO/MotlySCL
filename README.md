@@ -45,12 +45,12 @@
 
 ## Benchmarks & Footprint
 
-| | **MotlySCL (`v1.6.0`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
+| | **MotlySCL (`v1.7.0`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **5.2 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Active Playback)** | **35.2 MB** (`0%` CPU) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
-| **Windows Download** | **8.64 MiB** (single `.exe`) | Browser required | Full runtime installer |
-| **Installed Disk Size** | **~8.64 MiB** (Portable) | Browser installation + cache | Runtime + bundled web assets |
+| **Windows Download** | **8.52 MiB** (single `.exe`) | Browser required | Full runtime installer |
+| **Installed Disk Size** | **~8.52 MiB** (Portable) | Browser installation + cache | Runtime + bundled web assets |
 | **Runs a Web Browser Inside** | **No** (Native Rust OpenGL) | Yes | Yes |
 
 | State | Windows Task Manager Capture |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` · `0%` CPU) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB, 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU numbers above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> running portable <code>motly-scl.exe</code> (<code>v1.6.0</code>, release size <code>9,063,936</code> bytes / <code>8.64 MiB</code>).</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (captured on <code>v1.6.0</code>); the <code>v1.7.0</code> release binary measures <code>8,929,280</code> bytes / <code>8.52 MiB</code>.</sub>
 
 ---
 
@@ -133,8 +133,8 @@ MotlySCL is built to be auditable end-to-end across both the desktop client and 
   - **No token/query logging & strict headers:** Access/refresh tokens and URL query strings (OAuth `code`/`state`) are never written to access logs, responses enforce `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, outbound requests enforce strict SoundCloud host allowlists (SSRF protection), and `GET /tracks/{urn}/stream` returns an HTTP `302` directly to SoundCloud's CDN so audio bytes never transit `motlysuana.org`.
   - **Encrypted sessions & instant revocation:** OAuth tokens needed for session refresh are sealed at rest with **AES-256-GCM**, bound to an opaque random `session_id` (and strictly host-pinned so `motlysuana.org` sessions are never sent to backup hosts), and deleted server-side immediately via `POST /auth/logout` when you sign out. You can also self-host `motly-auth-api` with Docker or Fly.io.
 - **Zero-Intermediary Mode (Direct SoundCloud Only):** If you prefer not to touch any OAuth gateway at all, use **Firefox / Zen Auto-Import** or paste your `oauth_token` directly (`F12` / Smart Paste). In direct-token mode, MotlySCL connects directly to SoundCloud (`soundcloud.com`, `api-v2.soundcloud.com`, and SoundCloud CDN hosts) over `rustls` TLS and never calls `motlysuana.org`.
-- **Outbound Network Transparency:** MotlySCL includes **zero telemetry, zero crash-reporting uploaders, and zero background auto-updaters**. The only optional third-party lookup occurs when **Go+ DRM Fallback** (`Settings -> Audio`, toggleable off anytime) is enabled and a track uses Widevine/PlayReady CENC encryption (checking fallback streams / `zaycev.net` or optional `yt-dlp`).
-- **Local Token Storage (`config.json`):** For simplicity and portable USB usage right now, `config.json` stores `oauth_token` / `oauth_session_id` in user-local plaintext JSON (protected only by OS user folder permissions). Encrypting local credentials via **Windows DPAPI / Credential Manager** is queued next on the `v1.7` roadmap.
+- **Outbound Network Transparency:** MotlySCL includes **zero telemetry, zero crash-reporting uploaders, zero background auto-updaters, and zero third-party audio fallback or helper downloaders** (`v1.7.0` removed legacy third-party fallback hosts completely). Audio streaming uses only official SoundCloud endpoints (plus your selected OAuth gateway when signed in via 1-click Browser Allow).
+- **Local Token Encryption (`Windows DPAPI`):** On Windows (`v1.7.0+`), `oauth_token` and `oauth_session_id` persisted in `config.json` are automatically sealed at rest via **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`, `dpapi:v1:` format) bound to your current Windows user account, with automatic transparent migration from legacy `<= v1.6.x` plaintext configs.
 
 ---
 
@@ -143,7 +143,7 @@ MotlySCL is built to be auditable end-to-end across both the desktop client and 
 Inspired by leading native desktop music players like [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) and [`soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod):
 
 ### `v1.7` — Security, Rich Presence & Compact Mode
-- [ ] **OS Keychain / DPAPI Encryption:** Encrypt stored `oauth_token` and `oauth_session_id` via **Windows DPAPI / Credential Manager** (and `Secret Service` / Keychain on Unix targets) while keeping an explicit portable option.
+- [x] **Windows DPAPI Token Encryption (`v1.7.0`):** Encrypt stored `oauth_token` and `oauth_session_id` in `config.json` via **Windows DPAPI** (`CryptProtectData`) bound to the current Windows user, with automatic migration from legacy configs (`Secret Service` / Keychain tracked alongside Unix builds in `v1.8`).
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Live Discord track status (cover art, artist, elapsed/remaining timestamps) and opt-in playback scrobbling.
 - [ ] **Compact Mini Player & Remappable Hotkeys:** Always-on-top mini bar / hover corner pill (`Ctrl+M`) and customizable global shortcuts in Settings.
 
@@ -179,7 +179,7 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 
 ## Building from Source
 
-MotlySCL uses pure-Rust crates (`rustls-tls`, zero OpenSSL/native-tls dependencies) and supports both native Windows builds and Linux-to-Windows cross-compilation.
+MotlySCL uses pure-Rust crates (`rustls-tls`, zero OpenSSL/native-tls dependencies), commits `desktop/Cargo.lock` for reproducible dependency resolution (`--locked`), and supports both native Windows builds and Linux-to-Windows cross-compilation.
 
 ### Cross-Compile Windows `.exe` from Linux
 
@@ -188,8 +188,8 @@ sudo apt-get install -y mingw-w64
 rustup target add x86_64-pc-windows-gnu
 
 cd desktop
-cargo test
-cargo build --release --target x86_64-pc-windows-gnu
+cargo test --locked
+cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
 Output binary: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`

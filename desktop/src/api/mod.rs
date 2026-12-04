@@ -1,11 +1,10 @@
 pub mod auth;
 pub mod catalog;
-pub mod drm_fallback;
 pub mod hls_crypto;
 pub mod oauth_login;
+pub mod oauth_stream;
 pub mod stream;
 pub mod users;
-pub mod zaycev;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,10 +22,6 @@ pub const MOTLY_AUTH_API_HOST: &str = "https://motlysuana.org";
 pub const FALLBACK_OAUTH_API_HOSTS: &[&str] = &[
     "https://api.scdinternal.site",
     "https://api.scnative.space",
-];
-pub const SCNATIVE_STORAGE_HOSTS: &[&str] = &[
-    "https://storage.scnative.space",
-    "https://storage.scdinternal.site",
 ];
 pub const SC_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";

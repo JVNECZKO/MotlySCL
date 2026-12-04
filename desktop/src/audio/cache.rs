@@ -663,6 +663,8 @@ mod tests {
     use super::*;
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+    // Serialize GrowingReader tests because `WAITING_READERS` is process-wide global state.
+    static WAITING_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn temp_dir(label: &str) -> PathBuf {
         let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -677,6 +679,7 @@ mod tests {
 
     #[test]
     fn growing_reader_streams_concurrent_writes_and_seeks() {
+        let _guard = WAITING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("growing");
         let part = dir.join("stream.part");
         let guard = register_live(42, part.clone());
@@ -750,6 +753,7 @@ mod tests {
 
     #[test]
     fn growing_reader_seek_beyond_buffered_fails_fast_without_blocking() {
+        let _guard = WAITING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("fastfail");
         let part = dir.join("live.part");
         let guard = register_live(99, part.clone());
@@ -772,6 +776,7 @@ mod tests {
 
     #[test]
     fn live_download_abort_wakes_reader_immediately() {
+        let _guard = WAITING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("abort");
         let part = dir.join("abort.part");
         let guard = register_live(100, part.clone());

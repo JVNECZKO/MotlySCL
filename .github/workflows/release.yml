@@ -35,7 +35,7 @@ jobs:
 
       - name: Build Windows release binary
         working-directory: desktop
-        run: cargo build --release --target x86_64-pc-windows-gnu
+        run: cargo build --release --locked --target x86_64-pc-windows-gnu
 
       - name: Prepare release artifacts
         run: |

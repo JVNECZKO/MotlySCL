@@ -59,7 +59,6 @@ struct SharedInner {
     repeat: RepeatMode,
     prefer_hq: bool,
     cache_limit_mb: u64,
-    enable_drm_fallback: bool,
     active_load_gen: u64,
     is_buffering: bool,
     dirty: bool,
@@ -115,7 +114,6 @@ impl HeadlessController {
         repeat: RepeatMode,
         prefer_hq: bool,
         cache_limit_mb: u64,
-        enable_drm_fallback: bool,
         active_load_gen: u64,
         is_buffering: bool,
     ) {
@@ -126,7 +124,6 @@ impl HeadlessController {
         g.repeat = repeat;
         g.prefer_hq = prefer_hq;
         g.cache_limit_mb = cache_limit_mb;
-        g.enable_drm_fallback = enable_drm_fallback;
         g.active_load_gen = active_load_gen;
         g.is_buffering = is_buffering;
         g.dirty = false;
@@ -257,7 +254,7 @@ fn play_index_locked(
     audio: &AudioEngine,
     media: &MediaController,
 ) {
-    let (track, prefer_hq, cache_limit_mb, enable_drm_fallback) = {
+    let (track, prefer_hq, cache_limit_mb) = {
         let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(track) = g.queue.get(idx).cloned() else {
             return;
@@ -265,7 +262,7 @@ fn play_index_locked(
         g.queue_index = Some(idx);
         g.is_buffering = true;
         g.dirty = true;
-        (track, g.prefer_hq, g.cache_limit_mb, g.enable_drm_fallback)
+        (track, g.prefer_hq, g.cache_limit_mb)
     };
 
     media.set_metadata(&track.title, &track.artist, track.duration_ms as f64 / 1000.0);
@@ -275,12 +272,9 @@ fn play_index_locked(
         client.clone(),
         PlayTrackRequest {
             track_id: track.id,
-            title: track.title,
-            artist: track.artist,
             duration_hint_ms: track.duration_ms,
             prefer_hq,
             cache_limit_mb,
-            enable_drm_fallback,
         },
     );
 

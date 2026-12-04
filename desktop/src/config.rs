@@ -123,8 +123,6 @@ pub struct AppConfig {
     pub client_id: Option<String>,
     pub volume: f32,
     pub prefer_hq: bool,
-    #[serde(default = "default_true")]
-    pub enable_drm_fallback: bool,
     pub audio_cache_limit_mb: u64,
 
     // Audio & Equalizer
@@ -162,7 +160,6 @@ impl Default for AppConfig {
             client_id: None,
             volume: DEFAULT_VOLUME,
             prefer_hq: true,
-            enable_drm_fallback: true,
             audio_cache_limit_mb: DEFAULT_CACHE_LIMIT_MB,
             output_device: None,
             playback_speed: 1.0,
@@ -288,21 +285,66 @@ pub fn resolve_app_paths() -> (PathBuf, PathBuf) {
     )
 }
 
+fn unprotect_optional_secret<F>(
+    raw: Option<String>,
+    normalize: F,
+    needs_migration: &mut bool,
+) -> Option<String>
+where
+    F: FnOnce(&str) -> Option<String>,
+{
+    let raw = raw?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if crate::platform::secrets::is_protected_secret(trimmed) {
+        let Ok(plain) = crate::platform::secrets::unprotect_secret(trimmed) else {
+            return None;
+        };
+        normalize(&plain)
+    } else {
+        let normalized = normalize(trimmed)?;
+        if cfg!(target_os = "windows") {
+            *needs_migration = true;
+        }
+        Some(normalized)
+    }
+}
+
+fn protect_optional_secret(val: &mut Option<String>) -> Result<(), String> {
+    if let Some(plain) = val.as_deref() {
+        if !plain.is_empty() {
+            *val = Some(crate::platform::secrets::protect_secret(plain)?);
+        }
+    }
+    Ok(())
+}
+
 impl AppConfig {
     pub fn load_from(path: &Path) -> Self {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
         let mut cfg: Self = serde_json::from_str(&raw).unwrap_or_default();
-        cfg.oauth_token = cfg
-            .oauth_token
-            .as_deref()
-            .and_then(normalize_oauth_token);
-        cfg.oauth_session_id = cfg
-            .oauth_session_id
-            .take()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() && s != "undefined" && s != "null");
+        let mut needs_dpapi_migration = false;
+        cfg.oauth_token = unprotect_optional_secret(
+            cfg.oauth_token.take(),
+            normalize_oauth_token,
+            &mut needs_dpapi_migration,
+        );
+        cfg.oauth_session_id = unprotect_optional_secret(
+            cfg.oauth_session_id.take(),
+            |s| {
+                let s = s.trim();
+                if s.is_empty() || s == "undefined" || s == "null" {
+                    None
+                } else {
+                    Some(s.to_string())
+                }
+            },
+            &mut needs_dpapi_migration,
+        );
         cfg.oauth_api_host = cfg
             .oauth_api_host
             .as_deref()
@@ -313,10 +355,15 @@ impl AppConfig {
         for g in &mut cfg.eq_gains {
             *g = if g.is_finite() { g.clamp(-12.0, 12.0) } else { 0.0 };
         }
+        if needs_dpapi_migration {
+            let _ = cfg.save_to(path);
+        }
         cfg
     }
 
     /// Writes configuration atomically via `.tmp` + rename so crashes never corrupt state.
+    /// Sensitive credentials are protected via Windows DPAPI on a cloned payload so in-memory
+    /// tokens remain usable for the active session.
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -324,7 +371,11 @@ impl AppConfig {
                     .map_err(|e| format!("Failed to create config directory: {e}"))?;
             }
         }
-        let json = serde_json::to_vec_pretty(self)
+        let mut persisted = self.clone();
+        protect_optional_secret(&mut persisted.oauth_token)?;
+        protect_optional_secret(&mut persisted.oauth_session_id)?;
+
+        let json = serde_json::to_vec_pretty(&persisted)
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
 
         let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
@@ -479,6 +530,36 @@ mod tests {
         assert_eq!(loaded.oauth_session_id.as_deref(), Some("sid_motly_1"));
         assert_eq!(loaded.oauth_api_host.as_deref(), Some("https://motlysuana.org"));
         assert_eq!(loaded.language, Language::Vietnamese);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_v16_plaintext_and_corrupted_dpapi_tokens_load_gracefully() {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("motly_cfg_dpapi_{}_{}", std::process::id(), seq));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        // Legacy v1.6.0 config with plaintext credentials and removed enable_drm_fallback flag
+        fs::write(
+            &path,
+            r#"{"oauth_token":"OAuth 2-v16-plain","oauth_session_id":"sid_v16","enable_drm_fallback":true}"#,
+        )
+        .unwrap();
+        let loaded = AppConfig::load_from(&path);
+        assert_eq!(loaded.oauth_token.as_deref(), Some("2-v16-plain"));
+        assert_eq!(loaded.oauth_session_id.as_deref(), Some("sid_v16"));
+
+        // Corrupted or non-decryptable DPAPI token falls back to signed-out rather than failing
+        fs::write(
+            &path,
+            r#"{"oauth_token":"dpapi:v1:!!!","oauth_session_id":"dpapi:v1:bad"}"#,
+        )
+        .unwrap();
+        let recovered = AppConfig::load_from(&path);
+        assert_eq!(recovered.oauth_token, None);
+        assert_eq!(recovered.oauth_session_id, None);
 
         let _ = fs::remove_dir_all(&dir);
     }

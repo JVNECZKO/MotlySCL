@@ -12,8 +12,8 @@ Security fixes are backported to the latest release branch only. Always verify o
 
 | Version | Status | Notes |
 | :--- | :--- | :--- |
-| `1.6.x` | Supported | Current release (`rustls-tls`, host-pinned `motlysuana.org` OAuth sessions, AES-128-CBC HLS) |
-| `< 1.6.0` | Unsupported | Please upgrade to the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) |
+| `1.7.x` | Supported | Current release (`Windows DPAPI` token encryption, `--locked` Cargo builds, `rustls-tls`, zero third-party audio fallback hosts) |
+| `< 1.7.0` | Unsupported | Older releases without DPAPI encryption — please upgrade to the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) |
 
 ---
 
@@ -70,21 +70,19 @@ SoundCloud's OAuth 2.1 Authorization Code + PKCE grant requires `SC_CLIENT_SECRE
 | `soundcloud.com`, `api-v2.soundcloud.com`, `a-v2.sndcdn.com` | Always | Public track search, `client_id` resolution, account library, likes/playlists, artist profiles |
 | SoundCloud media & artwork CDNs (`*.sndcdn.com`, `*.soundcloud.cloud`, etc.) | Always | Audio streaming and album/avatar artwork fetching |
 | `motlysuana.org` | Only in **1-Click Browser Allow** / active OAuth session mode | OAuth 2.1 + PKCE session setup, refresh, library wrapper, `302` CDN resolution |
-| Legacy `scnative` hosts (`api.scdinternal.site`, `api.scnative.space`, `storage.scnative.space`, `storage.scdinternal.site`) | Only if you select **Use Backup Auth Server**, `motlysuana.org` fails at login, or **Go+ DRM Fallback** runs | Backup OAuth gateway (when selected/fallback) or fallback audio redirect storage |
-| `zaycev.net`, `github.com/yt-dlp/yt-dlp/releases/latest`, YouTube (`yt-dlp`) | **Optional** — only when **Go+ DRM Fallback** is enabled (`Settings -> Audio`) and a track is Widevine/PlayReady CENC-locked | Resolves duration-matched non-DRM fallback audio; disabling **Go+ DRM Fallback** prevents all calls |
+| Optional backup OAuth hosts (`api.scdinternal.site`, `api.scnative.space`) | Only if you manually click **Use Backup Auth Server** or `motlysuana.org` fails at initial login | Backup OAuth gateway (strictly isolated; `motlysuana.org` sessions never leak to backup hosts) |
+
+> **Removed in `v1.7.0`:** Legacy third-party audio fallback / helper downloader modules (`zaycev.net`, `storage.scnative.space`, `storage.scdinternal.site`, and runtime `yt-dlp` fetching) have been completely removed from the codebase. Tracks encrypted with Widevine/PlayReady CENC fail cleanly instead of querying external download sources.
 
 ---
 
-## Known Security Scope & Planned Hardening
+## Security Controls & Architecture Guarantees
 
-We document current security tradeoffs openly rather than hiding them:
-
-1. **Plaintext Local `config.json` (`v1.6.x`):**
-   - `AppConfig` (`desktop/src/config.rs`) currently saves `oauth_token`, `oauth_session_id`, and `client_id` inside `config.json` in `%APPDATA%\MotlySCL\MotlySCL\config\config.json` (or beside `motly-scl.exe` in portable mode) as plaintext JSON.
-   - Protection currently relies on OS per-user directory ACLs. **Planned in `v1.7`:** encrypting local credentials via **Windows DPAPI / Credential Manager** (and `Secret Service` / Keychain on Linux/macOS targets).
-2. **Optional Helper Binary Verification (`Go+ DRM Fallback`):**
-   - If **Go+ DRM Fallback** is left enabled and triggered for a CENC-locked track when no local `yt-dlp` binary is present, `ensure_ytdlp` (`desktop/src/api/drm_fallback.rs`) fetches `yt-dlp` from `github.com/yt-dlp/yt-dlp/releases/latest` over `rustls` HTTPS without a pinned SHA-256 checksum.
-   - **Mitigation today:** disable **Go+ DRM Fallback** under **Settings -> Audio**, or place a verified `yt-dlp` binary on disk/PATH. Checksum verification for helper downloads is slated for hardening alongside `v1.7`.
+1. **Windows DPAPI Local Credential Encryption (`desktop/src/platform/secrets.rs`, `config.rs`):**
+   - On Windows (`v1.7.0+`), `oauth_token` and `oauth_session_id` written to `config.json` are encrypted at rest using **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`, serialized as `dpapi:v1:<base64>`) bound to the current Windows user account.
+   - Plaintext buffers decrypted into memory are explicitly zeroized via volatile writes before `LocalFree`, and legacy `<= v1.6.x` plaintext configs are automatically re-saved into DPAPI format on first startup. Non-sensitive UI preferences and public `client_id` remain readable JSON, and unreadable DPAPI blobs (e.g., if `config.json` is moved to a different Windows user/PC) clear cleanly rather than crashing.
+2. **Reproducible Dependency Locking (`desktop/Cargo.lock`, `--locked`):**
+   - `desktop/Cargo.lock` is committed in git and enforced in both CI (`ci.yml`) and release builds (`release.yml`) via `--locked`.
 3. **Media Codec & Playlist Isolation:**
    - Standard SoundCloud `cbc-encrypted-hls` streams are decrypted in pure Rust (`desktop/src/api/hls_crypto.rs`). All audio decoding runs with `panic = "unwind"` wrapped in `PanicSafeSource` (`catch_unwind`) to isolate malformed media frames.
 
@@ -110,6 +108,7 @@ Get-Content .\SHA256SUMS.txt
   - Chỉ dùng khi đăng nhập 1-click **Browser Allow** (để giữ `SC_CLIENT_SECRET` phía server theo chuẩn OAuth 2.1 + PKCE). Gateway không ghi log token hay query string, trả header `Cache-Control: no-store` & `Referrer-Policy: no-referrer`, mã hóa token nghỉ bằng **AES-256-GCM**, chặn SSRF, xóa phiên ngay qua `POST /auth/logout` và trả HTTP `302` thẳng về CDN của SoundCloud.
   - Phiên của `motlysuana.org` được khóa cứng theo host (`resolve_session_hosts`) để không bao giờ gửi nhầm sang máy chủ dự phòng.
   - Muốn **không qua bất kỳ máy chủ trung gian nào**: dùng tab **Firefox / Zen Auto-Import** hoặc **Manual Token (F12)** — ứng dụng sẽ kết nối trực tiếp tới `api-v2.soundcloud.com`.
-- **Giới hạn hiện tại & kế hoạch siết bảo mật (`v1.7`):**
-  - `config.json` hiện lưu token dạng JSON cục bộ cho chế độ Portable; mã hóa bằng **Windows DPAPI / Credential Manager** được xếp lịch ngay ở **`v1.7`**.
-  - Tùy chọn **Go+ DRM Fallback** (`Settings -> Audio`) chỉ gọi fallback/tải `yt-dlp` khi gặp bài khóa CENC — có thể tắt bất kỳ lúc nào nếu muốn kết nối mạng tối giản tuyệt đối.
+- **Kiểm soát bảo mật từ `v1.7.0`:**
+  - `oauth_token` và `oauth_session_id` trong `config.json` trên Windows được **mã hóa khi lưu trữ bằng Windows DPAPI** (`CryptProtectData`, gắn với tài khoản Windows hiện tại) và tự động chuyển đổi minh bạch từ cấu hình cũ.
+  - Toàn bộ module fallback âm thanh bên thứ ba (`zaycev.net`, `storage.scnative.space`, `yt-dlp` downloader) đã bị gỡ bỏ hoàn toàn — ứng dụng chỉ phát trực tiếp từ hệ thống SoundCloud chính thức (hoặc qua cổng OAuth người dùng chọn).
+  - `desktop/Cargo.lock` được commit trong repository và mọi pipeline CI / Release đều build với `--locked`.

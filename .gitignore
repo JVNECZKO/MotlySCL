@@ -1,7 +1,6 @@
-# Rust build artifacts & local lockfile
+# Rust build artifacts
 /target/
 /desktop/target/
-/desktop/Cargo.lock
 
 # Runtime config & cache
 config.json

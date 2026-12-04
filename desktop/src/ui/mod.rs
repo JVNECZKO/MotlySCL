@@ -397,7 +397,6 @@ impl MotlyApp {
             self.repeat,
             self.config.prefer_hq,
             self.config.audio_cache_limit_mb,
-            self.config.enable_drm_fallback,
             self.active_load_gen,
             self.is_buffering,
         );
@@ -925,12 +924,9 @@ impl MotlyApp {
             self.client.clone(),
             PlayTrackRequest {
                 track_id: track.id,
-                title: track.title.clone(),
-                artist: track.artist.clone(),
                 duration_hint_ms: track.duration_ms,
                 prefer_hq: self.config.prefer_hq,
                 cache_limit_mb: self.config.audio_cache_limit_mb,
-                enable_drm_fallback: self.config.enable_drm_fallback,
             },
         );
         self.sync_headless();

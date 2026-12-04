@@ -14,7 +14,6 @@ use rodio::mixer::Mixer;
 use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
 use rodio::Player;
 
-use crate::api::drm_fallback::FallbackTrackMeta;
 use crate::api::SoundCloudClient;
 use crate::audio::cache::{
     get_live, is_stream_waiting, register_live, AudioCache, DiskStreamSink, GrowingReader,
@@ -52,26 +51,20 @@ pub struct PlaybackSnapshot {
 
 pub struct PlayTrackRequest {
     pub track_id: u64,
-    pub title: String,
-    pub artist: String,
     pub duration_hint_ms: u64,
     pub prefer_hq: bool,
     pub cache_limit_mb: u64,
-    pub enable_drm_fallback: bool,
 }
 
 #[derive(Clone)]
 struct ActiveSource {
     track_id: u64,
-    title: String,
-    artist: String,
     cached_path: Option<PathBuf>,
     duration_secs: f64,
     base_offset_secs: f64,
     last_wall_pos_secs: f64,
     prefer_hq: bool,
     cache_limit_mb: u64,
-    enable_drm_fallback: bool,
     client: Option<SoundCloudClient>,
     live: Option<Arc<LiveDownload>>,
 }
@@ -594,13 +587,10 @@ impl AudioEngine {
             eng.stream_from_offset_pipeline(
                 client,
                 src_snapshot.track_id,
-                src_snapshot.title,
-                src_snapshot.artist,
                 resume_pos,
                 src_snapshot.duration_secs,
                 src_snapshot.prefer_hq,
                 src_snapshot.cache_limit_mb,
-                src_snapshot.enable_drm_fallback,
                 was_paused,
                 generation,
             )
@@ -724,15 +714,12 @@ impl AudioEngine {
                                 player,
                                 ActiveSource {
                                     track_id: req.track_id,
-                                    title: req.title,
-                                    artist: req.artist,
                                     cached_path: Some(cached),
                                     duration_secs: dur,
                                     base_offset_secs: 0.0,
                                     last_wall_pos_secs: 0.0,
                                     prefer_hq: req.prefer_hq,
                                     cache_limit_mb: req.cache_limit_mb,
-                                    enable_drm_fallback: req.enable_drm_fallback,
                                     client: Some(client),
                                     live: None,
                                 },
@@ -757,13 +744,10 @@ impl AudioEngine {
                 .stream_from_offset_pipeline(
                     client,
                     req.track_id,
-                    req.title,
-                    req.artist,
                     0.0,
                     fallback_duration,
                     req.prefer_hq,
                     req.cache_limit_mb,
-                    req.enable_drm_fallback,
                     false,
                     generation,
                 )
@@ -839,15 +823,12 @@ impl AudioEngine {
                         new_player,
                         ActiveSource {
                             track_id: src.track_id,
-                            title: src.title,
-                            artist: src.artist,
                             cached_path: Some(path),
                             duration_secs: src.duration_secs,
                             base_offset_secs: applied_seek,
                             last_wall_pos_secs: 0.0,
                             prefer_hq: src.prefer_hq,
                             cache_limit_mb: src.cache_limit_mb,
-                            enable_drm_fallback: src.enable_drm_fallback,
                             client: Some(client),
                             live: None,
                         },
@@ -877,13 +858,10 @@ impl AudioEngine {
                 .stream_from_offset_pipeline(
                     client,
                     src.track_id,
-                    src.title,
-                    src.artist,
                     clamped,
                     src.duration_secs,
                     src.prefer_hq,
                     src.cache_limit_mb,
-                    src.enable_drm_fallback,
                     was_paused,
                     generation,
                 )
@@ -904,13 +882,10 @@ impl AudioEngine {
         &self,
         client: SoundCloudClient,
         track_id: u64,
-        title: String,
-        artist: String,
         start_offset_secs: f64,
         fallback_duration: f64,
         prefer_hq: bool,
         cache_limit_mb: u64,
-        enable_drm_fallback: bool,
         start_paused: bool,
         generation: u64,
     ) {
@@ -936,13 +911,6 @@ impl AudioEngine {
             }
         };
 
-        let meta = FallbackTrackMeta {
-            track_id,
-            title: title.clone(),
-            artist: artist.clone(),
-            cache_dir: self.cache.dir.clone(),
-        };
-
         let dl_client = client.clone();
         let dl_sink = sink.clone();
         let dl_final = final_path.clone();
@@ -950,11 +918,10 @@ impl AudioEngine {
         let dl_task = tokio::spawn(async move {
             let res = dl_client
                 .stream_track_from_offset(
-                    &meta,
+                    track_id,
                     prefer_hq,
                     start_offset_secs,
                     fallback_duration,
-                    enable_drm_fallback,
                     dl_sink.as_ref(),
                 )
                 .await;
@@ -1060,15 +1027,12 @@ impl AudioEngine {
                                     player,
                                     ActiveSource {
                                         track_id,
-                                        title: title.clone(),
-                                        artist: artist.clone(),
                                         cached_path: None,
                                         duration_secs: dur,
                                         base_offset_secs: origin_secs,
                                         last_wall_pos_secs: 0.0,
                                         prefer_hq,
                                         cache_limit_mb,
-                                        enable_drm_fallback,
                                         client: Some(client.clone()),
                                         live: Some(live_ref.clone()),
                                     },
@@ -1184,15 +1148,12 @@ impl AudioEngine {
                                 player,
                                 ActiveSource {
                                     track_id,
-                                    title,
-                                    artist,
                                     cached_path: outcome.is_complete_from_zero.then_some(final_path),
                                     duration_secs: dur,
                                     base_offset_secs: origin,
                                     last_wall_pos_secs: 0.0,
                                     prefer_hq,
                                     cache_limit_mb,
-                                    enable_drm_fallback,
                                     client: Some(client),
                                     live: None,
                                 },

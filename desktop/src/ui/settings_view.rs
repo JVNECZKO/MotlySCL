@@ -310,30 +310,6 @@ fn render_audio_tab(
                 });
             });
 
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(s.drm_fallback_title)
-                            .font(semibold(13.5))
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(s.drm_fallback_sub)
-                                .font(regular(12.0))
-                                .color(TEXT_SECONDARY),
-                        )
-                        .wrap(),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if toggle_switch(ui, "drm_fallback", &mut config.enable_drm_fallback, accent) {
-                        action.config_changed = true;
-                    }
-                });
-            });
-
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.label(

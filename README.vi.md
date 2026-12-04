@@ -45,12 +45,12 @@
 
 ## Đo đạc hiệu năng & Mức chiếm tài nguyên
 
-| | **MotlySCL (`v1.6.0`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
+| | **MotlySCL (`v1.7.0`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
 | :--- | :--- | :--- | :--- |
 | **RAM (Thu nhỏ xuống Khay hệ thống)** | **5.2 MB** (`0%` CPU) | Tiến trình trình duyệt vẫn chạy nền | Runtime Chromium / WebView2 vẫn thường trực |
 | **RAM (Đang phát nhạc trực tiếp)** | **35.2 MB** (`0%` CPU) | Nguyên tab trình duyệt + JS VM + media stack | Tiến trình trình duyệt nhúng + âm thanh |
-| **Tệp tải xuống (Windows)** | **8.64 MiB** (1 tệp `.exe` duy nhất) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
-| **Dung lượng trên ổ đĩa** | **~8.64 MiB** (Portable, không cần cài) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
+| **Tệp tải xuống (Windows)** | **8.52 MiB** (1 tệp `.exe` duy nhất) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
+| **Dung lượng trên ổ đĩa** | **~8.52 MiB** (Portable, không cần cài) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
 | **Chạy nhân trình duyệt bên trong** | **Không** (Thuần Native Rust OpenGL) | Có | Có |
 
 | Trạng thái | Ảnh chụp thực tế Windows Task Manager |
@@ -58,7 +58,7 @@
 | **Ẩn xuống Khay hệ thống** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="Mức RAM MotlySCL khi ẩn xuống khay hệ thống: 5.2 MB, 0% CPU" width="686" /> |
 | **Đang phát nhạc** (`35.2 MB` · `0%` CPU) | <img src="docs/ram-playing.png" alt="Mức RAM MotlySCL khi đang phát nhạc: 35.2 MB, 0% CPU" width="685" /> |
 
-<sub><b>Ghi chú:</b> Các thông số RAM & CPU trên được đo trực tiếp bằng Windows Task Manager trên <b>Windows 11 Pro PC</b> với bản phát hành Portable <code>motly-scl.exe</code> (<code>v1.6.0</code>, dung lượng tệp <code>9,063,936</code> byte / <code>8.64 MiB</code>).</sub>
+<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>); tệp phát hành <code>v1.7.0</code> nặng <code>8,929,280</code> byte (<code>8.52 MiB</code>).</sub>
 
 ---
 
@@ -133,8 +133,8 @@ MotlySCL được thiết kế để cộng đồng có thể kiểm chứng ho�
   - **Không ghi log token/query & chính sách header chặt:** Gateway không ghi access token, refresh token hay query string (chứa `code`/`state` OAuth) vào log; trả header `Cache-Control: no-store` và `Referrer-Policy: no-referrer`; chặn SSRF bằng allowlist tên miền SoundCloud; và `GET /tracks/{urn}/stream` trả HTTP `302` chuyển hướng thẳng về CDN của SoundCloud nên luồng âm thanh không đi qua `motlysuana.org`.
   - **Mã hóa phiên & thu hồi tức thì:** Token phục vụ làm mới phiên được mã hóa lưu trữ bằng **AES-256-GCM**, gắn với `session_id` ngẫu nhiên (khóa cứng theo host `motlysuana.org`, không gửi nhầm sang máy chủ dự phòng) và bị xóa ngay phía server qua `POST /auth/logout` khi bạn đăng xuất. Bạn cũng có thể tự host `motly-auth-api` bằng Docker hoặc Fly.io.
 - **Chế độ không qua máy chủ trung gian (Kết nối thẳng SoundCloud):** Nếu bạn muốn hoàn toàn không đi qua Auth API, hãy dùng **Auto-Import Firefox / Zen** hoặc dán thẳng `oauth_token` (`F12` / Smart Paste). Lúc này MotlySCL chỉ giao tiếp trực tiếp với `soundcloud.com`, `api-v2.soundcloud.com` và CDN của SoundCloud qua TLS (`rustls`).
-- **Minh bạch kết nối mạng:** MotlySCL **không chứa telemetry, không gửi báo cáo lỗi ngầm và không tự động cập nhật nền**. Ngoại lệ duy nhất chỉ xảy ra khi bạn bật tùy chọn **Go+ DRM Fallback** (`Settings -> Audio`, có thể tắt bất kỳ lúc nào) và gặp bài bị khóa Widevine/PlayReady CENC (khi đó app mới thử tìm nguồn dự phòng tương thích qua `zaycev.net` hoặc `yt-dlp` tùy chọn).
-- **Lưu trữ `oauth_token` cục bộ trong `config.json`:** Để tiện chạy Portable ngay trên Windows, tệp `config.json` hiện lưu `oauth_token` / `oauth_session_id` dưới dạng JSON thuần trong thư mục cấu hình của người dùng Windows. Việc mã hóa token bằng **Windows DPAPI / Credential Manager** đã được đưa vào mục tiêu ngay ở bản **`v1.7`**.
+- **Minh bạch kết nối mạng:** MotlySCL **không chứa telemetry, không gửi báo cáo lỗi ngầm, không tự động cập nhật nền và không còn bất kỳ máy chủ fallback hay tải binary ngoài nào** (`v1.7.0` đã gỡ bỏ hoàn toàn các nguồn fallback bên thứ ba). Luồng âm thanh chỉ kết nối tới hệ thống chính thức của SoundCloud (cùng cổng OAuth bạn chọn nếu dùng đăng nhập 1-click Browser Allow).
+- **Mã hóa token cục bộ (`Windows DPAPI`):** Trên Windows (`v1.7.0+`), `oauth_token` và `oauth_session_id` trong `config.json` được tự động mã hóa khi lưu trữ bằng **Windows DPAPI** (`CryptProtectData` với cờ `CRYPTPROTECT_UI_FORBIDDEN`, định dạng `dpapi:v1:`) gắn chặt với tài khoản người dùng Windows hiện tại, đồng thời tự động nâng cấp minh bạch từ `config.json` của các bản `<= v1.6.x`.
 
 ---
 
@@ -143,7 +143,7 @@ MotlySCL được thiết kế để cộng đồng có thể kiểm chứng ho�
 Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) và [`soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) để mở rộng hệ sinh thái thuần Rust:
 
 ### `v1.7` — Bảo mật cục bộ, Discord RPC & Mini Player
-- [ ] **Mã hóa token bằng Windows DPAPI / Credential Manager:** Bảo vệ `oauth_token` và `oauth_session_id` bằng két khóa hệ điều hành (Windows DPAPI/Credential Manager, và `Secret Service`/Keychain trên Unix) thay cho plain text trong `config.json`.
+- [x] **Mã hóa token bằng Windows DPAPI (`v1.7.0`):** Tự động mã hóa `oauth_token` và `oauth_session_id` trong `config.json` bằng **Windows DPAPI** (`CryptProtectData`) gắn với người dùng Windows hiện tại, tự chuyển đổi từ cấu hình cũ (`Secret Service`/Keychain sẽ đi cùng bản Unix ở `v1.8`).
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Hiển thị bài đang nghe, ảnh bìa và thời gian thực lên Discord cùng hỗ trợ scrobble tùy chọn.
 - [ ] **Chế độ Mini Player & Tùy biến phím tắt toàn cục:** Thanh phát thu gọn nổi trên màn hình (`Ctrl+M`) và cài đặt lại tổ hợp phím tắt hệ thống.
 
@@ -179,7 +179,7 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 
 ## Biên dịch từ mã nguồn
 
-MotlySCL sử dụng hoàn toàn các thư viện thuần Rust (`rustls-tls`, không phụ thuộc OpenSSL/native-tls), hỗ trợ biên dịch trực tiếp trên Windows hoặc cross-compile từ Linux.
+MotlySCL sử dụng hoàn toàn các thư viện thuần Rust (`rustls-tls`, không phụ thuộc OpenSSL/native-tls), đính kèm `desktop/Cargo.lock` để đảm bảo tái lập bản dựng (`--locked`), hỗ trợ biên dịch trực tiếp trên Windows hoặc cross-compile từ Linux.
 
 ### Cross-compile tệp `.exe` cho Windows từ Linux
 
@@ -188,8 +188,8 @@ sudo apt-get install -y mingw-w64
 rustup target add x86_64-pc-windows-gnu
 
 cd desktop
-cargo test
-cargo build --release --target x86_64-pc-windows-gnu
+cargo test --locked
+cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
 Tệp thực thi đầu ra: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
