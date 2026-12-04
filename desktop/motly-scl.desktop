@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MotlySCL
+Comment=Native SoundCloud music player
+Exec=motly-scl
+Icon=motly-scl
+Terminal=false
+Categories=Audio;Music;Player;
+StartupWMClass=motly-scl

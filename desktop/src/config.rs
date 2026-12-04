@@ -199,6 +199,18 @@ fn default_frameless() -> bool {
     cfg!(target_os = "windows")
 }
 
+fn default_close_to_tray() -> bool {
+    cfg!(target_os = "windows")
+}
+
+/// A user-saved 10-band EQ preset.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomEqPreset {
+    pub name: String,
+    #[serde(default)]
+    pub gains: [f32; 10],
+}
+
 /// Persistent application settings stored in `config.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -223,6 +235,9 @@ pub struct AppConfig {
     pub eq_gains: [f32; 10],
     #[serde(default = "default_true")]
     pub eq_no_clip: bool,
+    /// User-saved named EQ presets (in addition to the built-in ones).
+    #[serde(default)]
+    pub custom_eq_presets: Vec<CustomEqPreset>,
 
     // Appearance & Language
     #[serde(default)]
@@ -238,7 +253,7 @@ pub struct AppConfig {
     pub frameless_titlebar: bool,
 
     // Window & System
-    #[serde(default = "default_true")]
+    #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
     pub sidebar_collapsed: bool,
 }
@@ -259,6 +274,7 @@ impl Default for AppConfig {
             eq_enabled: false,
             eq_gains: [0.0; 10],
             eq_no_clip: true,
+            custom_eq_presets: Vec::new(),
             language: Language::default(),
             theme_preset: ThemePreset::LiquidGlass,
             backdrop_style: BackdropStyle::Kawarp,
@@ -266,7 +282,7 @@ impl Default for AppConfig {
             accent_mode: AccentMode::Dynamic,
             compact_rows: false,
             frameless_titlebar: default_frameless(),
-            close_to_tray: true,
+            close_to_tray: default_close_to_tray(),
             sidebar_collapsed: false,
         }
     }
@@ -319,8 +335,9 @@ pub fn extract_smart_token(raw: &str) -> Option<String> {
     // 2. Key-value cookie/JSON extraction (`oauth_token=...` or `"oauth_token":"..."`).
     for key in ["oauth_token=", "oauth_token\":", "access_token\":"] {
         if let Some(pos) = trimmed.find(key) {
-            let rest = trimmed[pos + key.len()..]
-                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ':' | '='));
+            let rest = trimmed[pos + key.len()..].trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | ':' | '=')
+            });
             let val: String = rest
                 .chars()
                 .take_while(|c| !c.is_whitespace() && !matches!(c, ';' | '"' | '\'' | ',' | '}'))
@@ -399,20 +416,34 @@ where
         normalize(&plain)
     } else {
         let normalized = normalize(trimmed)?;
-        if cfg!(target_os = "windows") {
+        if cfg!(any(target_os = "windows", target_os = "linux")) {
             *needs_migration = true;
         }
         Some(normalized)
     }
 }
 
-fn protect_optional_secret(val: &mut Option<String>) -> Result<(), String> {
+fn protect_optional_secret(
+    slot: &str,
+    val: &mut Option<String>,
+) -> Result<Option<String>, String> {
     if let Some(plain) = val.as_deref() {
         if !plain.is_empty() {
-            *val = Some(crate::platform::secrets::protect_secret(plain)?);
+            match crate::platform::secrets::protect_secret(slot, plain) {
+                Ok(envelope) => {
+                    *val = Some(envelope);
+                    return Ok(None);
+                }
+                Err(err) => {
+                    // Never persist plaintext credentials, but do not let a missing
+                    // Secret Service abort the whole config write.
+                    *val = None;
+                    return Ok(Some(format!("{slot}: {err}")));
+                }
+            }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 impl AppConfig {
@@ -420,12 +451,26 @@ impl AppConfig {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
-        let mut cfg: Self = serde_json::from_str(&raw).unwrap_or_default();
-        let mut needs_dpapi_migration = false;
+        // Strip a UTF-8 BOM: Notepad/manual edits add one and it made the
+        // whole config parse-fail back to defaults.
+        let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        match serde_json::from_str::<Self>(raw) {
+            Ok(cfg) => Self::hydrate(cfg, path),
+            Err(_) => {
+                // Keep the damaged file for manual recovery; parsing it to
+                // defaults and saving would destroy the user's settings.
+                let _ = fs::copy(path, path.with_extension("json.bad"));
+                Self::hydrate(Self::default(), path)
+            }
+        }
+    }
+
+    fn hydrate(mut cfg: Self, path: &Path) -> Self {
+        let mut needs_secret_migration = false;
         cfg.oauth_token = unprotect_optional_secret(
             cfg.oauth_token.take(),
             normalize_oauth_token,
-            &mut needs_dpapi_migration,
+            &mut needs_secret_migration,
         );
         cfg.oauth_session_id = unprotect_optional_secret(
             cfg.oauth_session_id.take(),
@@ -437,28 +482,74 @@ impl AppConfig {
                     Some(s.to_string())
                 }
             },
-            &mut needs_dpapi_migration,
+            &mut needs_secret_migration,
         );
         cfg.oauth_api_host = cfg
             .oauth_api_host
             .as_deref()
             .and_then(normalize_oauth_api_host);
-        cfg.volume = cfg.volume.clamp(0.0, 1.0);
-        cfg.playback_speed = cfg.playback_speed.clamp(0.5, 2.0);
-        cfg.bg_brightness = cfg.bg_brightness.clamp(0.4, 1.6);
+        cfg.volume = if cfg.volume.is_finite() {
+            cfg.volume.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_VOLUME
+        };
+        cfg.playback_speed = if cfg.playback_speed.is_finite() {
+            cfg.playback_speed.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        cfg.playback_pitch = if cfg.playback_pitch.is_finite() {
+            cfg.playback_pitch.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
+        cfg.bg_brightness = if cfg.bg_brightness.is_finite() {
+            cfg.bg_brightness.clamp(0.4, 1.6)
+        } else {
+            1.0
+        };
         for g in &mut cfg.eq_gains {
-            *g = if g.is_finite() { g.clamp(-12.0, 12.0) } else { 0.0 };
+            *g = if g.is_finite() {
+                g.clamp(-12.0, 12.0)
+            } else {
+                0.0
+            };
         }
-        if needs_dpapi_migration {
-            let _ = cfg.save_to(path);
+        cfg.custom_eq_presets.retain(|preset| {
+            !preset.name.trim().is_empty() && preset.name.len() <= 64
+        });
+        for preset in &mut cfg.custom_eq_presets {
+            preset.name = preset.name.trim().to_string();
+            for g in &mut preset.gains {
+                *g = if g.is_finite() {
+                    g.clamp(-12.0, 12.0)
+                } else {
+                    0.0
+                };
+            }
+        }
+        if needs_secret_migration && cfg.save_to(path).is_err() && cfg!(target_os = "linux") {
+            // Keep the active in-memory session, but never leave a legacy plaintext token
+            // on disk when Secret Service is unavailable during migration.
+            let mut sanitized = cfg.clone();
+            sanitized.oauth_token = None;
+            sanitized.oauth_session_id = None;
+            let _ = sanitized.save_to(path);
         }
         cfg
     }
 
     /// Writes configuration atomically via `.tmp` + rename so crashes never corrupt state.
-    /// Sensitive credentials are protected via Windows DPAPI on a cloned payload so in-memory
-    /// tokens remain usable for the active session.
-    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+    /// Sensitive credentials are protected by the platform credential store on a cloned payload
+    /// so in-memory tokens remain usable for the active session.
+    ///
+    /// Returns:
+    /// - `Ok(None)` when everything (including credentials) was persisted.
+    /// - `Ok(Some(warning))` when the config file was written, but one or more
+    ///   credentials could not be protected (e.g. no Secret Service on Linux),
+    ///   so they were left out and the user will be signed out next launch.
+    /// - `Err` when the config file itself could not be written.
+    pub fn save_to(&self, path: &Path) -> Result<Option<String>, String> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)
@@ -466,23 +557,80 @@ impl AppConfig {
             }
         }
         let mut persisted = self.clone();
-        protect_optional_secret(&mut persisted.oauth_token)?;
-        protect_optional_secret(&mut persisted.oauth_session_id)?;
+        let mut warnings: Vec<String> = Vec::new();
+        if let Some(warning) =
+            protect_optional_secret("oauth_token", &mut persisted.oauth_token)?
+        {
+            warnings.push(warning);
+        }
+        if let Some(warning) =
+            protect_optional_secret("oauth_session_id", &mut persisted.oauth_session_id)?
+        {
+            warnings.push(warning);
+        }
 
         let json = serde_json::to_vec_pretty(&persisted)
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
 
-        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-        fs::write(&tmp, json).map_err(|e| format!("Failed to write temp config: {e}"))?;
-        if let Err(err) = fs::rename(&tmp, path) {
-            let _ = fs::remove_file(path);
-            if let Err(retry_err) = fs::rename(&tmp, path) {
-                let _ = fs::remove_file(&tmp);
-                return Err(format!("Failed to commit config: {err}; {retry_err}"));
-            }
+        write_atomic_private(path, &json, true)?;
+        if warnings.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(warnings.join("; ")))
         }
-        Ok(())
     }
+}
+
+/// Atomically persists a JSON/state file via temp write (`0o600` on Unix) + optional `.bak` + rename.
+pub(crate) fn write_atomic_private(
+    path: &Path,
+    bytes: &[u8],
+    keep_backup: bool,
+) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent directory: {e}"))?;
+        }
+    }
+
+    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), seq));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to write temp file: {e}"));
+    }
+
+    if keep_backup && path.exists() {
+        let _ = fs::copy(path, path.with_extension("json.bak"));
+    }
+    if fs::rename(&tmp, path).is_err() {
+        // Second chance on filesystems where cross-rename fails.
+        if fs::copy(&tmp, path).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return Err("Failed to commit file".to_string());
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -491,6 +639,9 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    // Linux test credentials are stored in one process-wide mock Secret Service,
+    // so serialize config tests that write the same credential slots.
+    static SECRET_CONFIG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn normalize_oauth_token_handles_prefixes_quotes_and_whitespace() {
@@ -518,8 +669,10 @@ mod tests {
             Some("2-298612-123456-AbCdEfGh")
         );
         assert_eq!(
-            extract_smart_token(r#"curl -H "Authorization: OAuth 2-111-222-Xyz12345" https://api-v2.soundcloud.com"#)
-                .as_deref(),
+            extract_smart_token(
+                r#"curl -H "Authorization: OAuth 2-111-222-Xyz12345" https://api-v2.soundcloud.com"#
+            )
+            .as_deref(),
             Some("2-111-222-Xyz12345")
         );
         assert_eq!(
@@ -530,6 +683,9 @@ mod tests {
 
     #[test]
     fn config_roundtrip_save_and_load_atomic() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("motly_cfg_{}_{}", std::process::id(), seq));
         let path = dir.join("config.json");
@@ -566,8 +722,12 @@ mod tests {
 
     #[test]
     fn legacy_v1_config_deserializes_with_safe_defaults() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("motly_cfg_old_{}_{}", std::process::id(), seq));
+        let dir =
+            std::env::temp_dir().join(format!("motly_cfg_old_{}_{}", std::process::id(), seq));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
         fs::write(
@@ -579,11 +739,111 @@ mod tests {
         let loaded = AppConfig::load_from(&path);
         assert_eq!(loaded.oauth_token.as_deref(), Some("2-legacy"));
         assert_eq!(loaded.playback_speed, 1.0);
-        assert!(loaded.close_to_tray);
+        assert_eq!(loaded.close_to_tray, default_close_to_tray());
         assert!(loaded.eq_no_clip);
         assert_eq!(loaded.backdrop_style, BackdropStyle::Kawarp);
         assert_eq!(loaded.language, Language::English);
         assert_eq!(loaded.oauth_api_host, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn legacy_plaintext_is_removed_if_secret_service_migration_fails() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "motly_cfg_keyring_fail_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{"oauth_token":"2-secret-service-fail","volume":0.8}"#,
+        )
+        .unwrap();
+
+        let loaded = AppConfig::load_from(&path);
+        assert_eq!(loaded.oauth_token.as_deref(), Some("2-secret-service-fail"));
+        let persisted = fs::read_to_string(&path).unwrap();
+        assert!(!persisted.contains("2-secret-service-fail"));
+        assert!(persisted.contains("\"oauth_token\": null"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn save_survives_secret_service_outage_and_persists_other_settings() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "motly_cfg_outage_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        let path = dir.join("config.json");
+
+        let cfg = AppConfig {
+            oauth_token: Some("2-secret-service-fail".to_string()),
+            volume: 0.31,
+            eq_enabled: true,
+            language: Language::Vietnamese,
+            close_to_tray: true,
+            ..AppConfig::default()
+        };
+        // The mock Secret Service reports an outage for this token; the config
+        // file must still be written (minus credentials) instead of failing.
+        let warning = cfg.save_to(&path).expect("save_to must still succeed");
+        assert!(warning.is_some(), "outage must surface a warning");
+
+        let persisted = fs::read_to_string(&path).unwrap();
+        assert!(persisted.contains("\"oauth_token\": null"));
+        assert!((serde_json::from_str::<AppConfig>(&persisted).unwrap().volume - 0.31).abs() < 1e-5);
+
+        let reloaded = AppConfig::load_from(&path);
+        assert_eq!(reloaded.oauth_token, None);
+        assert_eq!(reloaded.language, Language::Vietnamese);
+        assert!(reloaded.close_to_tray);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_eq_presets_roundtrip_and_clamp() {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("motly_cfg_eq_{}_{}", std::process::id(), seq));
+        let path = dir.join("config.json");
+
+        let cfg = AppConfig {
+            eq_gains: [2.0; 10],
+            custom_eq_presets: vec![
+                CustomEqPreset {
+                    name: "My Night".to_string(),
+                    gains: [5.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 3.0],
+                },
+                CustomEqPreset {
+                    name: "  ".to_string(),
+                    gains: [99.0; 10],
+                },
+            ],
+            ..AppConfig::default()
+        };
+        cfg.save_to(&path).expect("save_to must succeed");
+
+        let loaded = AppConfig::load_from(&path);
+        assert_eq!(loaded.custom_eq_presets.len(), 1, "blank names dropped");
+        let preset = &loaded.custom_eq_presets[0];
+        assert_eq!(preset.name, "My Night");
+        assert_eq!(preset.gains[0], 5.0);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -608,8 +868,12 @@ mod tests {
 
     #[test]
     fn config_persists_language_and_oauth_api_host_atomically() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("motly_cfg_i18n_{}_{}", std::process::id(), seq));
+        let dir =
+            std::env::temp_dir().join(format!("motly_cfg_i18n_{}_{}", std::process::id(), seq));
         let path = dir.join("config.json");
 
         let cfg = AppConfig {
@@ -622,7 +886,10 @@ mod tests {
 
         let loaded = AppConfig::load_from(&path);
         assert_eq!(loaded.oauth_session_id.as_deref(), Some("sid_motly_1"));
-        assert_eq!(loaded.oauth_api_host.as_deref(), Some("https://motlysuana.org"));
+        assert_eq!(
+            loaded.oauth_api_host.as_deref(),
+            Some("https://motlysuana.org")
+        );
         assert_eq!(loaded.language, Language::Vietnamese);
 
         let _ = fs::remove_dir_all(&dir);
@@ -630,8 +897,12 @@ mod tests {
 
     #[test]
     fn legacy_v16_plaintext_and_corrupted_dpapi_tokens_load_gracefully() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("motly_cfg_dpapi_{}_{}", std::process::id(), seq));
+        let dir =
+            std::env::temp_dir().join(format!("motly_cfg_dpapi_{}_{}", std::process::id(), seq));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
 

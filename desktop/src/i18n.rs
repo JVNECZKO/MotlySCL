@@ -262,6 +262,14 @@ pub struct Strings {
     pub toast_link_copied: &'static str,
     pub toast_track_link_copied: &'static str,
     pub toast_syncing_library: &'static str,
+    pub toast_secrets_unavailable: &'static str,
+    pub toast_config_save_failed: &'static str,
+    pub eq_custom_presets: &'static str,
+    pub eq_preset_name_ph: &'static str,
+    pub eq_save_preset: &'static str,
+    pub eq_preset_saved: &'static str,
+    pub eq_preset_deleted: &'static str,
+    pub eq_preset_name_taken: &'static str,
 }
 
 static ENGLISH_STRINGS: Strings = Strings {
@@ -484,6 +492,14 @@ static ENGLISH_STRINGS: Strings = Strings {
     toast_link_copied: "Link copied to clipboard",
     toast_track_link_copied: "Track link copied",
     toast_syncing_library: "Syncing SoundCloud library...",
+    toast_secrets_unavailable: "Settings saved, but no Secret Service (GNOME Keyring / KWallet) was found, so your sign-in could NOT be stored. You will be signed out next launch.",
+    toast_config_save_failed: "Failed to save settings — changes may be lost. Check disk permissions.",
+    eq_custom_presets: "My presets",
+    eq_preset_name_ph: "Preset name…",
+    eq_save_preset: "Save current EQ as preset",
+    eq_preset_saved: "EQ preset saved",
+    eq_preset_deleted: "EQ preset deleted",
+    eq_preset_name_taken: "This preset name conflicts with a built-in preset",
 };
 
 static VIETNAMESE_STRINGS: Strings = Strings {
@@ -706,6 +722,14 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     toast_link_copied: "Đã sao chép liên kết",
     toast_track_link_copied: "Đã sao chép liên kết bài hát",
     toast_syncing_library: "Đang đồng bộ thư viện SoundCloud...",
+    toast_secrets_unavailable: "Đã lưu cài đặt, nhưng không tìm thấy Secret Service (GNOME Keyring / KWallet) nên không lưu được đăng nhập. Bạn sẽ bị đăng xuất ở lần mở tiếp theo.",
+    toast_config_save_failed: "Không lưu được cài đặt — thay đổi có thể bị mất. Hãy kiểm tra quyền ghi đĩa.",
+    eq_custom_presets: "Preset của tôi",
+    eq_preset_name_ph: "Tên preset…",
+    eq_save_preset: "Lưu EQ hiện tại thành preset",
+    eq_preset_saved: "Đã lưu preset EQ",
+    eq_preset_deleted: "Đã xóa preset EQ",
+    eq_preset_name_taken: "Tên preset trùng với preset có sẵn",
 };
 
 pub const fn tr(lang: Language) -> &'static Strings {
@@ -889,6 +913,8 @@ mod tests {
             eq_preset_label(Language::Vietnamese, "Bass Boost"),
             "Tăng Bass"
         );
-        assert!(signed_in_oauth_toast(Language::Vietnamese, "Minh", true).contains("motlysuana.org"));
+        assert!(
+            signed_in_oauth_toast(Language::Vietnamese, "Minh", true).contains("motlysuana.org")
+        );
     }
 }

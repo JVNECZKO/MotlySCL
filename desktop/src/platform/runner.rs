@@ -28,7 +28,9 @@ use glutin::context::{
     PossiblyCurrentGlContext as _,
 };
 use glutin::display::{GetGlDisplay as _, GlDisplay as _};
-use glutin::surface::{GlSurface as _, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface};
+use glutin::surface::{
+    GlSurface as _, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface,
+};
 use glutin_winit::{ApiPreference, DisplayBuilder};
 use raw_window_handle::HasWindowHandle as _;
 use winit::application::ApplicationHandler;
@@ -61,13 +63,8 @@ pub trait NativeApp {
     fn on_exit(&mut self);
 }
 
-pub type AppFactory = Box<
-    dyn FnOnce(
-        &egui::Context,
-        &Window,
-        Arc<dyn Fn() + Send + Sync>,
-    ) -> Box<dyn NativeApp>,
->;
+pub type AppFactory =
+    Box<dyn FnOnce(&egui::Context, &Window, Arc<dyn Fn() + Send + Sync>) -> Box<dyn NativeApp>>;
 
 // Drop order matters: GL context & surface MUST be destroyed BEFORE the native Window!
 struct GlState {
@@ -212,6 +209,14 @@ impl GlState {
     }
 }
 
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+struct ActiveResizeState {
+    dir: egui::ResizeDirection,
+    start_cursor: (i32, i32),
+    start_rect: (i32, i32, i32, i32),
+}
+
 struct ActiveRunner {
     gl_state: GlState,
     egui_ctx: egui::Context,
@@ -223,9 +228,10 @@ struct ActiveRunner {
     redraw_queued: bool,
     first_frame_shown: bool,
     is_maximized: bool,
+    #[cfg(target_os = "windows")]
     normal_bounds: Option<(i32, i32, i32, i32)>,
     #[cfg(target_os = "windows")]
-    active_resize: Option<(egui::ResizeDirection, (i32, i32), (i32, i32, i32, i32))>,
+    active_resize: Option<ActiveResizeState>,
     #[cfg(feature = "demo-capture")]
     frame_count: u64,
     #[cfg(feature = "demo-capture")]
@@ -242,7 +248,11 @@ pub struct MotlyRunner {
 }
 
 impl MotlyRunner {
-    fn enter_tray_mode(st: &mut ActiveRunner, hidden: &Arc<AtomicBool>, event_loop: &ActiveEventLoop) {
+    fn enter_tray_mode(
+        st: &mut ActiveRunner,
+        hidden: &Arc<AtomicBool>,
+        event_loop: &ActiveEventLoop,
+    ) {
         if hidden.load(Ordering::Acquire) {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
@@ -289,11 +299,7 @@ impl MotlyRunner {
         }
     }
 
-    fn paint_frame(
-        st: &mut ActiveRunner,
-        hidden: &Arc<AtomicBool>,
-        event_loop: &ActiveEventLoop,
-    ) {
+    fn paint_frame(st: &mut ActiveRunner, hidden: &Arc<AtomicBool>, event_loop: &ActiveEventLoop) {
         st.redraw_queued = false;
         if hidden.load(Ordering::Acquire) {
             return;
@@ -456,6 +462,7 @@ impl MotlyRunner {
                         {
                             win.set_maximized(want_max);
                             st.is_maximized = want_max;
+                            crate::ui::titlebar::set_window_maximized(want_max);
                         }
                     }
                     #[cfg(target_os = "windows")]
@@ -470,11 +477,16 @@ impl MotlyRunner {
                                 let mut pt = POINT { x: 0, y: 0 };
                                 let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                                 if unsafe { GetCursorPos(&mut pt) != 0 && GetWindowRect(hwnd, &mut rc) != 0 } {
-                                    st.active_resize = Some((
+                                    st.active_resize = Some(ActiveResizeState {
                                         dir,
-                                        (pt.x, pt.y),
-                                        (rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top),
-                                    ));
+                                        start_cursor: (pt.x, pt.y),
+                                        start_rect: (
+                                            rc.left,
+                                            rc.top,
+                                            rc.right - rc.left,
+                                            rc.bottom - rc.top,
+                                        ),
+                                    });
                                     st.is_maximized = false;
                                     crate::ui::titlebar::set_window_maximized(false);
                                 }
@@ -500,7 +512,10 @@ impl MotlyRunner {
                     st.egui_winit.egui_input_mut().events.push(egui::Event::Cut);
                 }
                 ActionRequested::Copy => {
-                    st.egui_winit.egui_input_mut().events.push(egui::Event::Copy);
+                    st.egui_winit
+                        .egui_input_mut()
+                        .events
+                        .push(egui::Event::Copy);
                 }
                 ActionRequested::Paste => {
                     if let Some(text) = st.egui_winit.clipboard_text() {
@@ -529,7 +544,10 @@ impl MotlyRunner {
         }
 
         if st.app.take_hide_request()
-            || (close_cmd && !cancel_close && st.app.should_close_to_tray() && !st.app.explicit_quit_requested())
+            || (close_cmd
+                && !cancel_close
+                && st.app.should_close_to_tray()
+                && !st.app.explicit_quit_requested())
         {
             for &id in &textures_delta.free {
                 st.painter.free_texture(id);
@@ -636,7 +654,9 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         let ppp = egui_winit::pixels_per_point(&egui_ctx, &gl_state.window);
         egui_ctx.input_mut(|i| {
             i.pixels_per_point = ppp;
-            i.raw.viewports.insert(ViewportId::ROOT, viewport_info.clone());
+            i.raw
+                .viewports
+                .insert(ViewportId::ROOT, viewport_info.clone());
         });
 
         let proxy_repaint = self.proxy.clone();
@@ -676,6 +696,7 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             redraw_queued: true,
             first_frame_shown: false,
             is_maximized: false,
+            #[cfg(target_os = "windows")]
             normal_bounds: None,
             #[cfg(target_os = "windows")]
             active_resize: None,
@@ -752,7 +773,12 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         if let DeviceEvent::MouseMotion { delta } = event {
             if let Some(st) = self.state.as_mut() {
                 #[cfg(target_os = "windows")]
-                if let Some((dir, (sx, sy), (rx, ry, rw, rh))) = st.active_resize {
+                if let Some(ActiveResizeState {
+                    dir,
+                    start_cursor: (sx, sy),
+                    start_rect: (rx, ry, rw, rh),
+                }) = st.active_resize
+                {
                     if let Ok(wh) = st.gl_state.window.window_handle() {
                         if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
                             use windows_sys::Win32::Foundation::POINT;
@@ -866,6 +892,14 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
 
         if let WindowEvent::Resized(size) = &event {
             st.gl_state.resize(*size);
+            #[cfg(not(target_os = "windows"))]
+            {
+                let max = st.gl_state.window.is_maximized();
+                if st.is_maximized != max {
+                    st.is_maximized = max;
+                    crate::ui::titlebar::set_window_maximized(max);
+                }
+            }
         }
 
         if matches!(event, WindowEvent::RedrawRequested) {
@@ -891,7 +925,8 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             return;
         }
 
-        if self.window_hidden.load(Ordering::Acquire) || st.gl_state.window.is_minimized() == Some(true)
+        if self.window_hidden.load(Ordering::Acquire)
+            || st.gl_state.window.is_minimized() == Some(true)
         {
             st.next_repaint = None;
             st.redraw_queued = false;

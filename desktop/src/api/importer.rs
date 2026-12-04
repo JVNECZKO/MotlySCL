@@ -1,17 +1,29 @@
 //! Third-party playlist importer for Spotify, Apple Music, Deezer, Tidal, Amazon Music,
 //! Resso, and plain-text / CSV track lists.
 //!
-//! Extracts `(title, artist)` entries from public playlist links or pasted track lists,
-//! matches them against SoundCloud search, and persists imported playlists locally.
+//! Security model:
+//! - Playlist URL fetching strictly enforces `https://` with an explicit host allowlist
+//!   and rejects IP literals, userinfo, non-default ports, and cross-domain redirects.
+//! - HTTP responses are size-capped (`2 MiB`) before UTF-8 decoding or JSON/HTML parsing.
+//! - Persisted `imported_playlists.json` uses atomic private writes (`0o600` on Unix).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use regex::Regex;
 use reqwest::Client;
 use serde::Deserialize;
+use url::{Host, Url};
 
 use crate::api::SoundCloudClient;
+use crate::config::write_atomic_private;
 use crate::models::{Playlist, Track};
+
+const MAX_IMPORT_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_IMPORT_TRACKS: usize = 60;
+
+static NEXT_IMPORT_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
 pub struct ImportedSeed {
@@ -43,31 +55,122 @@ pub fn load_imported_playlists(cfg_path: &Path) -> Vec<Playlist> {
 
 pub fn save_imported_playlists(cfg_path: &Path, playlists: &[Playlist]) {
     let path = imported_playlists_path(cfg_path);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(playlists) {
-        let _ = std::fs::write(&path, json);
+    if let Ok(json) = serde_json::to_vec_pretty(playlists) {
+        let _ = write_atomic_private(&path, &json, false);
     }
 }
 
-fn detect_platform(url: &str) -> &'static str {
-    let lower = url.to_ascii_lowercase();
-    if lower.contains("spotify.com") {
-        "Spotify"
-    } else if lower.contains("music.apple.com") {
-        "Apple Music"
-    } else if lower.contains("deezer.com") {
-        "Deezer"
-    } else if lower.contains("tidal.com") {
-        "Tidal"
-    } else if lower.contains("music.amazon.") {
-        "Amazon Music"
-    } else if lower.contains("resso.com") || lower.contains("resso.app") {
-        "Resso"
-    } else {
-        "Custom List"
+fn is_allowed_amazon_music_tld(suffix: &str) -> bool {
+    matches!(
+        suffix,
+        "com"
+            | "co.uk"
+            | "de"
+            | "fr"
+            | "co.jp"
+            | "it"
+            | "es"
+            | "ca"
+            | "in"
+            | "com.au"
+            | "com.br"
+            | "com.mx"
+            | "nl"
+            | "se"
+            | "pl"
+            | "sg"
+            | "ae"
+            | "sa"
+            | "com.tr"
+    )
+}
+
+/// Validates that `raw` is a public `https://` playlist URL on a strictly allowlisted
+/// music streaming host (blocking IP literals, private LAN endpoints, arbitrary URLs,
+/// userinfo credentials, and non-default ports), returning `(normalized_url, platform)`.
+pub fn validate_public_playlist_url(raw: &str) -> Result<(Url, &'static str), String> {
+    let url = Url::parse(raw.trim()).map_err(|_| "Invalid playlist URL.".to_string())?;
+    if url.scheme() != "https" {
+        return Err(
+            "Only HTTPS playlist URLs are allowed (or paste 'Artist - Title' lines / CSV)."
+                .to_string(),
+        );
     }
+    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return Err("Playlist URL must not include credentials or custom ports.".to_string());
+    }
+    let Some(Host::Domain(host_raw)) = url.host() else {
+        return Err("IP-address playlist URLs are not permitted.".to_string());
+    };
+    let host = host_raw.trim_end_matches('.').to_ascii_lowercase();
+    let platform = match host.as_str() {
+        "open.spotify.com" => "Spotify",
+        "deezer.com" | "www.deezer.com" | "api.deezer.com" => "Deezer",
+        "music.apple.com" => "Apple Music",
+        "tidal.com" | "www.tidal.com" | "listen.tidal.com" => "Tidal",
+        "resso.com" | "www.resso.com" | "resso.app" => "Resso",
+        _ if host
+            .strip_prefix("music.amazon.")
+            .is_some_and(is_allowed_amazon_music_tld) =>
+        {
+            "Amazon Music"
+        }
+        _ => {
+            return Err(
+                "Unsupported playlist URL host. Allowed: open.spotify.com, music.apple.com, deezer.com, tidal.com, music.amazon.*, resso.com — or paste 'Artist - Title' / CSV."
+                    .to_string(),
+            );
+        }
+    };
+    Ok((url, platform))
+}
+
+async fn fetch_capped_text(
+    http: &Client,
+    url: &str,
+    platform: &str,
+) -> Result<String, String> {
+    let bytes = fetch_capped_bytes(http, url, platform).await?;
+    String::from_utf8(bytes).map_err(|e| format!("{platform} UTF-8 error: {e}"))
+}
+
+async fn fetch_capped_bytes(
+    http: &Client,
+    url: &str,
+    platform: &str,
+) -> Result<Vec<u8>, String> {
+    let (validated, _) = validate_public_playlist_url(url)?;
+    let mut resp = http
+        .get(validated)
+        .send()
+        .await
+        .map_err(|e| format!("{platform} request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("{platform} returned HTTP {}", resp.status()));
+    }
+    // Re-check post-redirect destination so an open redirect cannot steer us to an internal host.
+    let _ = validate_public_playlist_url(resp.url().as_str())?;
+    if let Some(len) = resp.content_length() {
+        if len > MAX_IMPORT_RESPONSE_BYTES as u64 {
+            return Err(format!("{platform} response exceeded 2 MiB size limit."));
+        }
+    }
+    let mut buf = Vec::with_capacity(
+        resp.content_length()
+            .map(|n| (n as usize).min(MAX_IMPORT_RESPONSE_BYTES))
+            .unwrap_or(16 * 1024),
+    );
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("{platform} read error: {e}"))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_IMPORT_RESPONSE_BYTES {
+            return Err(format!("{platform} response exceeded 2 MiB size limit."));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,8 +196,36 @@ struct DeezerPlaylistDto {
     tracks: Option<DeezerTrackList>,
 }
 
-/// Extracts tracks from either a public URL (Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso)
-/// or a pasted plain-text / CSV track list (`Artist - Title`, one per line).
+fn deezer_playlist_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"/playlist/(\d+)").expect("valid deezer regex"))
+}
+
+fn spotify_playlist_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"/playlist/([A-Za-z0-9]+)").expect("valid spotify regex"))
+}
+
+fn og_title_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']"#)
+            .expect("valid og:title regex")
+    })
+}
+
+fn json_song_fallback_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#""name"\s*:\s*"([^"]{2,120})"\s*,\s*"byArtist"\s*:\s*\[\s*\{\s*"[^"]*"\s*:\s*"[^"]*"\s*,\s*"name"\s*:\s*"([^"]{1,80})""#,
+        )
+        .expect("valid json song regex")
+    })
+}
+
+/// Extracts tracks from either a validated public HTTPS playlist URL (Spotify, Apple Music,
+/// Deezer, Tidal, Amazon Music, Resso) or a pasted plain-text / CSV track list (`Artist - Title`).
 pub async fn extract_playlist_seeds(
     http: &Client,
     raw_input: &str,
@@ -106,11 +237,11 @@ pub async fn extract_playlist_seeds(
     }
 
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        let platform = detect_platform(trimmed);
+        let (url, platform) = validate_public_playlist_url(trimmed)?;
         let mut extracted = match platform {
-            "Deezer" => extract_deezer(http, trimmed).await,
-            "Spotify" => extract_spotify_embed(http, trimmed).await,
-            _ => extract_generic_music_page(http, trimmed, platform).await,
+            "Deezer" => extract_deezer(http, &url).await,
+            "Spotify" => extract_spotify_embed(http, &url).await,
+            _ => extract_generic_music_page(http, url.as_str(), platform).await,
         }?;
         if let Some(name) = custom_name.map(str::trim).filter(|s| !s.is_empty()) {
             extracted.title = name.to_string();
@@ -126,7 +257,9 @@ pub async fn extract_playlist_seeds(
     // Plain text / CSV lines: "Artist - Title" or "Title,Artist"
     let seeds = parse_text_or_csv_lines(trimmed);
     if seeds.is_empty() {
-        return Err("No tracks recognized. Use one track per line (e.g. 'Artist - Title').".to_string());
+        return Err(
+            "No tracks recognized. Use one track per line (e.g. 'Artist - Title').".to_string(),
+        );
     }
     let title = custom_name
         .map(str::trim)
@@ -140,22 +273,16 @@ pub async fn extract_playlist_seeds(
     })
 }
 
-async fn extract_deezer(http: &Client, url: &str) -> Result<ExtractedPlaylist, String> {
-    let re = Regex::new(r"playlist/(\d+)").map_err(|e| e.to_string())?;
-    let id = re
-        .captures(url)
+async fn extract_deezer(http: &Client, url: &Url) -> Result<ExtractedPlaylist, String> {
+    let id = deezer_playlist_re()
+        .captures(url.path())
         .and_then(|c| c.get(1))
         .map(|m| m.as_str())
         .ok_or_else(|| "Could not find Deezer playlist ID in URL.".to_string())?;
     let api_url = format!("https://api.deezer.com/playlist/{id}");
-    let dto: DeezerPlaylistDto = http
-        .get(&api_url)
-        .send()
-        .await
-        .map_err(|e| format!("Deezer request failed: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("Deezer JSON error: {e}"))?;
+    let bytes = fetch_capped_bytes(http, &api_url, "Deezer").await?;
+    let dto: DeezerPlaylistDto =
+        serde_json::from_slice(&bytes).map_err(|e| format!("Deezer JSON error: {e}"))?;
     let seeds = dto
         .tracks
         .map(|t| t.data)
@@ -163,12 +290,13 @@ async fn extract_deezer(http: &Client, url: &str) -> Result<ExtractedPlaylist, S
         .into_iter()
         .filter_map(|t| {
             let title = t.title?.trim().to_string();
-            let artist = t.artist.and_then(|a| a.name).unwrap_or_default().trim().to_string();
-            if title.is_empty() {
-                None
-            } else {
-                Some(ImportedSeed { title, artist })
-            }
+            let artist = t
+                .artist
+                .and_then(|a| a.name)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            (!title.is_empty()).then_some(ImportedSeed { title, artist })
         })
         .collect();
     Ok(ExtractedPlaylist {
@@ -178,22 +306,14 @@ async fn extract_deezer(http: &Client, url: &str) -> Result<ExtractedPlaylist, S
     })
 }
 
-async fn extract_spotify_embed(http: &Client, url: &str) -> Result<ExtractedPlaylist, String> {
-    let re = Regex::new(r"playlist/([A-Za-z0-9]+)").map_err(|e| e.to_string())?;
-    let id = re
-        .captures(url)
+async fn extract_spotify_embed(http: &Client, url: &Url) -> Result<ExtractedPlaylist, String> {
+    let id = spotify_playlist_re()
+        .captures(url.path())
         .and_then(|c| c.get(1))
         .map(|m| m.as_str())
         .ok_or_else(|| "Could not find Spotify playlist ID in URL.".to_string())?;
     let embed_url = format!("https://open.spotify.com/embed/playlist/{id}");
-    let html = http
-        .get(&embed_url)
-        .send()
-        .await
-        .map_err(|e| format!("Spotify request failed: {e}"))?
-        .text()
-        .await
-        .map_err(|e| format!("Spotify read error: {e}"))?;
+    let html = fetch_capped_text(http, &embed_url, "Spotify").await?;
 
     // Extract __NEXT_DATA__ JSON containing props.pageProps.state.data.entity.trackList
     let marker = r#"id="__NEXT_DATA__""#;
@@ -233,7 +353,8 @@ async fn extract_spotify_embed(http: &Client, url: &str) -> Result<ExtractedPlay
         }
     }
 
-    extract_generic_music_page(http, url, "Spotify").await
+    let canonical = format!("https://open.spotify.com/playlist/{id}");
+    extract_generic_music_page(http, &canonical, "Spotify").await
 }
 
 async fn extract_generic_music_page(
@@ -241,22 +362,13 @@ async fn extract_generic_music_page(
     url: &str,
     platform: &str,
 ) -> Result<ExtractedPlaylist, String> {
-    let html = http
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("{platform} request failed: {e}"))?
-        .text()
-        .await
-        .map_err(|e| format!("{platform} read error: {e}"))?;
+    let html = fetch_capped_text(http, url, platform).await?;
 
     let mut title = format!("{platform} Playlist");
-    if let Ok(re_title) = Regex::new(r#"<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']"#) {
-        if let Some(cap) = re_title.captures(&html).and_then(|c| c.get(1)) {
-            let decoded = html_unescape(cap.as_str());
-            if !decoded.trim().is_empty() {
-                title = decoded;
-            }
+    if let Some(cap) = og_title_re().captures(&html).and_then(|c| c.get(1)) {
+        let decoded = html_unescape(cap.as_str());
+        if !decoded.trim().is_empty() {
+            title = decoded;
         }
     }
 
@@ -268,7 +380,9 @@ async fn extract_generic_music_page(
         let after = &scan[idx..];
         let Some(gt) = after.find('>') else { break };
         let body = &after[gt + 1..];
-        let Some(end) = body.find("</script>") else { break };
+        let Some(end) = body.find("</script>") else {
+            break;
+        };
         let json_str = body[..end].trim();
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
             collect_jsonld_tracks(&val, &mut seeds, &mut title);
@@ -276,15 +390,16 @@ async fn extract_generic_music_page(
         scan = &body[end + 9..];
     }
 
-    // Fallback: meta music:song or og:description track listing
+    // Fallback: meta music:song or embedded JSON-LD-like schema fragments
     if seeds.is_empty() {
-        if let Ok(re_song) = Regex::new(r#""name"\s*:\s*"([^"]{2,120})"\s*,\s*"byArtist"\s*:\s*\[\s*\{\s*"[^"]*"\s*:\s*"[^"]*"\s*,\s*"name"\s*:\s*"([^"]{1,80})""#) {
-            for cap in re_song.captures_iter(&html).take(100) {
-                let t = html_unescape(&cap[1]);
-                let a = html_unescape(&cap[2]);
-                if !t.is_empty() {
-                    seeds.push(ImportedSeed { title: t, artist: a });
-                }
+        for cap in json_song_fallback_re().captures_iter(&html).take(100) {
+            let t = html_unescape(&cap[1]);
+            let a = html_unescape(&cap[2]);
+            if !t.is_empty() {
+                seeds.push(ImportedSeed {
+                    title: t,
+                    artist: a,
+                });
             }
         }
     }
@@ -309,7 +424,9 @@ fn collect_jsonld_tracks(
         }
         serde_json::Value::Object(map) => {
             if let Some(ty) = map.get("@type").and_then(|v| v.as_str()) {
-                if ty.eq_ignore_ascii_case("MusicPlaylist") || ty.eq_ignore_ascii_case("MusicAlbum") {
+                if ty.eq_ignore_ascii_case("MusicPlaylist")
+                    || ty.eq_ignore_ascii_case("MusicAlbum")
+                {
                     if let Some(n) = map.get("name").and_then(|v| v.as_str()) {
                         let cleaned = html_unescape(n);
                         if !cleaned.trim().is_empty() {
@@ -368,6 +485,30 @@ fn html_unescape(s: &str) -> String {
         .to_string()
 }
 
+fn parse_csv_fields(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            if in_quotes && chars.peek() == Some(&'"') {
+                cur.push('"');
+                let _ = chars.next();
+            } else {
+                in_quotes = !in_quotes;
+            }
+        } else if c == ',' && !in_quotes {
+            fields.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    fields.push(cur.trim().to_string());
+    fields
+}
+
 pub fn parse_text_or_csv_lines(raw: &str) -> Vec<ImportedSeed> {
     let mut out = Vec::new();
     for (idx, line) in raw.lines().enumerate() {
@@ -386,11 +527,11 @@ pub fn parse_text_or_csv_lines(raw: &str) -> Vec<ImportedSeed> {
                 title: b.trim().to_string(),
             });
         } else if trimmed.contains(',') {
-            let parts: Vec<&str> = trimmed.split(',').map(|p| p.trim().trim_matches('"')).collect();
+            let parts = parse_csv_fields(trimmed);
             if parts.len() >= 2 && !parts[0].is_empty() {
                 out.push(ImportedSeed {
-                    title: parts[0].to_string(),
-                    artist: parts[1].to_string(),
+                    title: parts[0].clone(),
+                    artist: parts[1].clone(),
                 });
             }
         } else {
@@ -409,7 +550,7 @@ pub async fn match_seeds_on_soundcloud(
     extracted: ExtractedPlaylist,
     mut on_progress: impl FnMut(usize, usize),
 ) -> Playlist {
-    let max_tracks = extracted.seeds.len().min(60);
+    let max_tracks = extracted.seeds.len().min(MAX_IMPORT_TRACKS);
     let mut matched: Vec<Track> = Vec::with_capacity(max_tracks);
     for (idx, seed) in extracted.seeds.into_iter().take(max_tracks).enumerate() {
         on_progress(idx + 1, max_tracks);
@@ -425,10 +566,12 @@ pub async fn match_seeds_on_soundcloud(
         }
     }
 
-    let id = std::time::SystemTime::now()
+    let base_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
-        .unwrap_or(999_000_001);
+        .unwrap_or(999_000_000);
+    let seq = NEXT_IMPORT_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let id = base_ms.saturating_add(seq);
     let artwork_url = matched.first().and_then(|t| t.artwork_url.clone());
     Playlist {
         id,
@@ -439,5 +582,52 @@ pub async fn match_seeds_on_soundcloud(
         artwork_url,
         track_count: matched.len(),
         tracks: matched,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_url_rejects_ssrf_and_allows_trusted_https_hosts() {
+        // SSRF bypass attempts using substring query/path/userinfo or HTTP or IPs
+        assert!(validate_public_playlist_url("http://open.spotify.com/playlist/123").is_err());
+        assert!(validate_public_playlist_url("https://127.0.0.1/spotify.com").is_err());
+        assert!(validate_public_playlist_url("https://169.254.169.254/deezer.com").is_err());
+        assert!(validate_public_playlist_url("https://localhost:8080/music.apple.com").is_err());
+        assert!(validate_public_playlist_url("https://evil.com/?spotify.com").is_err());
+        assert!(validate_public_playlist_url("https://user:pass@open.spotify.com/playlist/1").is_err());
+        assert!(validate_public_playlist_url("https://open.spotify.com:8443/playlist/1").is_err());
+        assert!(validate_public_playlist_url("https://music.amazon.evil.com/p/1").is_err());
+
+        // Valid allowlisted URLs
+        let (_, sp) =
+            validate_public_playlist_url("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M")
+                .unwrap();
+        assert_eq!(sp, "Spotify");
+        let (_, dz) =
+            validate_public_playlist_url("https://www.deezer.com/en/playlist/908622995").unwrap();
+        assert_eq!(dz, "Deezer");
+        let (_, ap) = validate_public_playlist_url(
+            "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb",
+        )
+        .unwrap();
+        assert_eq!(ap, "Apple Music");
+        let (_, am) =
+            validate_public_playlist_url("https://music.amazon.co.uk/playlists/B0123").unwrap();
+        assert_eq!(am, "Amazon Music");
+    }
+
+    #[test]
+    fn parse_text_and_quoted_csv_lines() {
+        let input = "Track Name,Artist Name\n\"Hello, Pt. 2\",\"Artist A\"\nDaft Punk - One More Time\nOnlyTitle\n";
+        let seeds = parse_text_or_csv_lines(input);
+        assert_eq!(seeds.len(), 3);
+        assert_eq!(seeds[0].title, "Hello, Pt. 2");
+        assert_eq!(seeds[0].artist, "Artist A");
+        assert_eq!(seeds[1].artist, "Daft Punk");
+        assert_eq!(seeds[1].title, "One More Time");
+        assert_eq!(seeds[2].title, "OnlyTitle");
     }
 }

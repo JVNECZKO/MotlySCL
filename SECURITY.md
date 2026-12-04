@@ -10,11 +10,11 @@ MotlySCL takes security, credential isolation, and network transparency seriousl
 
 ## Supported Versions
 
-Security fixes are backported to the latest release branch only. Always verify official Windows binaries against the `SHA256SUMS.txt` published on each GitHub Release.
+Security fixes are backported to the latest release branch only. Always verify official release binaries against the `SHA256SUMS.txt` published on each GitHub Release.
 
 | Version | Status | Notes |
 | :--- | :--- | :--- |
-| `1.7.x` | Supported | Current release (`Windows DPAPI` token encryption, `--locked` Cargo builds, `rustls-tls`, direct official SoundCloud playback) |
+| `1.7.x` | Supported | Current release (`Windows DPAPI` & Linux `Secret Service` storage, `--locked` Cargo builds, `rustls-tls`, direct official SoundCloud playback) |
 | `< 1.7.0` | Unsupported | Older releases without DPAPI encryption — please upgrade to the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) |
 
 ---
@@ -25,7 +25,7 @@ Please **do not** open a public GitHub issue, discussion, or Reddit comment for 
 
 - **Preferred Channel (Private):** Submit a confidential report via **[GitHub Private Security Advisories](https://github.com/motly-suana/MotlySCL/security/advisories/new)** (`Security` tab -> `Report a vulnerability`).
 - **Scope Covered:**
-  - `motly-suana/MotlySCL` (Windows Rust desktop client, HLS/media parsers, config/cookie handling, IPC/local artifacts)
+  - `motly-suana/MotlySCL` (Windows & Linux Rust desktop client, HLS/media parsers, config/cookie handling, IPC/local artifacts)
   - `motly-suana/motly-auth-api` & live gateway `https://motlysuana.org` (PKCE OAuth flow, AES-256-GCM session storage, proxy/stream SSRF & rate-limit boundaries)
 - **What to Include:**
   1. Target repository / version (`motly-scl.exe` version or commit SHA) and OS version.
@@ -52,7 +52,7 @@ You have **full control** over whether MotlySCL ever contacts an OAuth gateway:
 | Sign-In Mode | Talks to `motlysuana.org`? | Credential Stored Locally | How It Works |
 | :--- | :--- | :--- | :--- |
 | **Manual Token (`F12` / Smart Paste)** | **No** | `oauth_token` | Connects directly from your PC to `api-v2.soundcloud.com` & SoundCloud CDNs over TLS |
-| **Firefox / Zen / LibreWolf Import** | **No** | `oauth_token` | Copies `cookies.sqlite` to a temporary file (`motly_sc_cookies_<pid>.tmp`), extracts `oauth_token` read-only, deletes the temp copy immediately, and talks directly to SoundCloud |
+| **Firefox / Zen / LibreWolf Import** | **No** | `oauth_token` | Copies `cookies.sqlite` to a temporary `O_EXCL` / `0o600` file (`motly_sc_ck_<pid>_<nanos>.tmp`), extracts `oauth_token` read-only, deletes the temp copy immediately, and talks directly to SoundCloud |
 | **1-Click Browser Allow (`motlysuana.org`)** | **Yes** (or self-hosted) | `oauth_session_id` + `oauth_api_host` | Uses OAuth 2.1 Authorization Code + PKCE (`motly-auth-api` GPL-3.0 open-source Go server) |
 
 #### How `motlysuana.org` Handles Credentials
@@ -73,6 +73,8 @@ SoundCloud's OAuth 2.1 Authorization Code + PKCE grant requires `SC_CLIENT_SECRE
 | SoundCloud media & artwork CDNs (`*.sndcdn.com`, `*.soundcloud.cloud`, etc.) | Always | Audio streaming and album/avatar artwork fetching |
 | `motlysuana.org` | Only in **1-Click Browser Allow** / active OAuth session mode | OAuth 2.1 + PKCE session setup, refresh, library wrapper, `302` CDN resolution |
 | Optional backup OAuth hosts (`api.scdinternal.site`, `api.scnative.space`) | Only if you manually click **Use Backup Auth Server** or `motlysuana.org` fails at initial login | Backup OAuth gateway (strictly isolated; `motlysuana.org` sessions never leak to backup hosts) |
+| `https://lrclib.net` (`/api/get`, `/api/search`) | Only when opening **Lyrics** / playing with the Lyrics tab open | Fetches public time-synced or plain lyrics by track title, artist, and duration (no SoundCloud tokens sent) |
+| Public HTTPS playlist pages (`open.spotify.com`, `api.deezer.com`, `deezer.com`, `music.apple.com`, `tidal.com`, `music.amazon.*`, `resso.com` / `resso.app`) | Only when pasting a public URL into **Playlists -> Import Playlist** | Extracts track names/artists to match locally on SoundCloud (strict HTTPS domain allowlist, no IP literals/redirects outside allowlist, `2 MiB` response cap, no tokens sent) |
 
 > **Official Playback & Preview Policy:** Audio streaming connects strictly to SoundCloud's own official APIs and CDNs — with zero third-party audio sources or external media downloaders. Because native Rust intentionally includes no proprietary Widevine/PlayReady browser CDM, tracks encrypted with CENC DRM fall back solely to SoundCloud's own **official 30-second unencrypted preview** (`PREVIEW 30S` indicator, never cached permanently to disk).
 
@@ -80,9 +82,9 @@ SoundCloud's OAuth 2.1 Authorization Code + PKCE grant requires `SC_CLIENT_SECRE
 
 ## Security Controls & Architecture Guarantees
 
-1. **Windows DPAPI Local Credential Encryption (`desktop/src/platform/secrets.rs`, `config.rs`):**
-   - On Windows (`v1.7.0+`), `oauth_token` and `oauth_session_id` written to `config.json` are encrypted at rest using **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`, serialized as `dpapi:v1:<base64>`) bound to the current Windows user account.
-   - Plaintext buffers decrypted into memory are explicitly zeroized via volatile writes before `LocalFree`, and any unencrypted token fields are automatically sealed into DPAPI format on startup. Non-sensitive UI preferences and public `client_id` remain readable JSON, and unreadable DPAPI blobs (e.g., if `config.json` is moved to a different Windows user/PC) clear cleanly rather than crashing.
+1. **Local Credential Protection (`desktop/src/platform/secrets.rs`, `config.rs`):**
+   - **On Windows (`v1.7.0+`):** `oauth_token` and `oauth_session_id` written to `config.json` are encrypted at rest using **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`, serialized as `dpapi:v1:<base64>`) bound to the current Windows user account. Plaintext buffers decrypted into memory are explicitly zeroized via volatile writes before `LocalFree`, unencrypted token fields are automatically sealed into DPAPI format on startup, and unreadable DPAPI blobs clear cleanly rather than crashing.
+   - **On Linux (`v1.7.5+`):** `oauth_token` and `oauth_session_id` are stored in the desktop **Secret Service** (GNOME Keyring / KWallet) under service `org.motlysuana.MotlySCL`, referenced in `config.json` as `secret-service:v1:<slot>`. Plaintext credentials are never left on disk if Secret Service is unavailable (the app degrades safely to in-session memory tokens and warns once while still persisting non-secret settings).
 2. **Reproducible Dependency Locking (`desktop/Cargo.lock`, `--locked`):**
    - `desktop/Cargo.lock` is committed in git and enforced in both CI (`ci.yml`) and release builds (`release.yml`) via `--locked`.
 3. **Media Codec & Playlist Isolation:**
@@ -92,14 +94,22 @@ SoundCloud's OAuth 2.1 Authorization Code + PKCE grant requires `SC_CLIENT_SECRE
 
 ## Release Integrity Verification
 
-Every Windows release publishes `SHA256SUMS.txt` alongside `motly-scl.exe`. Verify locally in PowerShell before running:
+Every release publishes `SHA256SUMS.txt` alongside `motly-scl.exe` and `MotlySCL-x86_64.AppImage`. Verify locally before running:
 
 ```powershell
+# Windows (PowerShell)
 Get-FileHash .\motly-scl.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
-- **Latest `v1.7.1` MSVC Binary (`10,563,072` bytes):** `9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc` ([VirusTotal Report](https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc))
+```bash
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+- **Latest `v1.7.5` Release Checksums ([v1.7.5 Release](https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.5)):**
+  - `motly-scl.exe` (Windows x64 MSVC, `10,634,752` bytes / `10.14 MiB`): `ce6473ca3b34595d52b00b0a9589569b8c7c5fd0845972b0847c442dd5a3ab6b`
+  - `MotlySCL-x86_64.AppImage` (Linux x86_64, `9,456,120` bytes / `9.02 MiB`): `d14f2eea9d92a0eb65e3353d4c741cb3936d31f008a0965ac2bf086a11b91bcb`
 
 ---
 
@@ -111,8 +121,8 @@ Get-Content .\SHA256SUMS.txt
 - **Minh bạch máy chủ `motlysuana.org` ([`motly-auth-api`](https://github.com/motly-suana/motly-auth-api) GPL-3.0 Open Source):**
   - Chỉ dùng khi đăng nhập 1-click **Browser Allow** (để giữ `SC_CLIENT_SECRET` phía server theo chuẩn OAuth 2.1 + PKCE). Gateway không ghi log token hay query string, trả header `Cache-Control: no-store` & `Referrer-Policy: no-referrer`, mã hóa token nghỉ bằng **AES-256-GCM**, chặn SSRF, xóa phiên ngay qua `POST /auth/logout` và trả HTTP `302` thẳng về CDN của SoundCloud.
   - Phiên của `motlysuana.org` được khóa cứng theo host (`resolve_session_hosts`) để không bao giờ gửi nhầm sang máy chủ dự phòng.
-  - Muốn **không qua bất kỳ máy chủ trung gian nào**: dùng tab **Firefox / Zen Auto-Import** hoặc **Manual Token (F12)** — ứng dụng sẽ kết nối trực tiếp tới `api-v2.soundcloud.com`.
-- **Kiểm soát bảo mật từ `v1.7.0` / `v1.7.1`:**
-  - `oauth_token` và `oauth_session_id` trong `config.json` trên Windows được **mã hóa khi lưu trữ bằng Windows DPAPI** (`CryptProtectData`, gắn với tài khoản Windows hiện tại) và tự động chuyển đổi minh bạch từ cấu hình cũ.
+  - Các endpoint tùy chọn khác do người dùng chủ động kích hoạt: `https://lrclib.net` (chỉ gọi không kèm token khi mở tab **Lời bài hát / Lyrics**) và trang playlist HTTPS công khai thuộc allowlist (`open.spotify.com`, `api.deezer.com`, `music.apple.com`, `tidal.com`, `music.amazon.*`, `resso.com`/`resso.app` — chỉ gọi khi dán link vào **Import Playlist**, chặn SSRF/IP nội bộ, giới hạn `2 MiB`).
+- **Kiểm soát bảo mật (`v1.7.0`–`v1.7.5`):**
+  - `oauth_token` và `oauth_session_id` trên Windows được **mã hóa bằng Windows DPAPI** (`CryptProtectData`); trên Linux được lưu vào **Secret Service** (`org.motlysuana.MotlySCL`, không bao giờ để token plaintext lại ổ đĩa nếu dịch vụ Secret Service chưa bật); bản nhập cookie Firefox sao chép ra file tạm `O_EXCL` quyền `0o600` rồi xóa ngay lập tức.
   - **Phát trực tiếp từ nguồn SoundCloud chính thức:** Ứng dụng chỉ tải và phát âm thanh từ API và CDN chính thức của SoundCloud (các bài khóa Widevine/PlayReady CENC phát thử **bản 30s chính chủ** kèm nhãn `PREVIEW 30S` và không lưu vào cache vĩnh viễn).
-  - `desktop/Cargo.lock` được commit trong repository và mọi pipeline CI / Release đều build với `--locked` (bản phát hành Windows biên dịch native bằng MSVC `windows-latest` từ `v1.7.1`, SHA-256 `9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc` · [VirusTotal](https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc)).
+  - `desktop/Cargo.lock` được commit trong repository và mọi pipeline CI / Release đều build với `--locked` (bản phát hành Windows MSVC và Linux AppImage có `SHA256SUMS.txt` kiểm chứng trên từng GitHub Release).

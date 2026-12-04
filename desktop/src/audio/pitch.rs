@@ -173,6 +173,16 @@ impl<S: Source> TimePitchSource<S> {
 
         let drop_samples = (hop_in_frames * ch).min(self.in_buf.len());
         self.in_buf.drain(..drop_samples);
+        // When `stretch > 2.0` (e.g., 2.0x speed at -12 st), `hop_in_frames` exceeds `win_frames`;
+        // discard the extra input samples directly so high stretch ratios stay tempo-accurate.
+        let mut remaining_skip = hop_in_frames * ch - drop_samples;
+        while remaining_skip > 0 && !self.in_eof {
+            if self.inner.next().is_some() {
+                remaining_skip -= 1;
+            } else {
+                self.in_eof = true;
+            }
+        }
         true
     }
 }
@@ -188,6 +198,8 @@ impl<S: Source> Iterator for TimePitchSource<S> {
         let stretch = self.params.stretch_ratio();
         // Zero-overhead passthrough when stretch is ~1.0 (e.g. default 1.0x speed, 0 st pitch)
         if (stretch - 1.0).abs() < 0.005 {
+            self.overlap.fill(0.0);
+            self.frac_accum = 0.0;
             if let Some(s) = self.in_buf.pop_front() {
                 return Some(s);
             }
@@ -233,5 +245,42 @@ impl<S: Source> Source for TimePitchSource<S> {
         self.in_eof = false;
         self.frac_accum = 0.0;
         self.inner.try_seek(pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rodio::buffer::SamplesBuffer;
+    use rodio::math::nz;
+
+    #[test]
+    fn stretch_ratio_above_2x_maintains_accurate_total_duration_scale() {
+        let params = Arc::new(TimePitchParams::default());
+        params.set_speed(2.0);
+        params.set_pitch_semitones(-12.0); // pitch_ratio = 0.5 -> stretch_ratio = 4.0
+        assert!((params.stretch_ratio() - 4.0).abs() < 0.001);
+
+        let sr = 48_000u32;
+        let samples = vec![0.25f32; sr as usize * 2 * 4]; // 4s stereo
+        let src = TimePitchSource::new(SamplesBuffer::new(nz!(2), nz!(48000), samples), params);
+        let out_samples = src.count();
+        let out_secs = out_samples as f64 / (sr as f64 * 2.0);
+        assert!(
+            (out_secs - 1.0).abs() < 0.15,
+            "4s input at 4x stretch must emit ~1.0s output, got {out_secs:.3}s"
+        );
+    }
+
+    #[test]
+    fn passthrough_preserves_exact_samples() {
+        let params = Arc::new(TimePitchParams::default());
+        let data: Vec<f32> = (0..256).map(|i| (i as f32 - 128.0) / 128.0).collect();
+        let src = TimePitchSource::new(
+            SamplesBuffer::new(nz!(2), nz!(44100), data.clone()),
+            params,
+        );
+        let out: Vec<f32> = src.collect();
+        assert_eq!(out, data);
     }
 }

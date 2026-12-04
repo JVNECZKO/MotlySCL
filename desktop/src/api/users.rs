@@ -134,10 +134,7 @@ pub(crate) fn map_user_profile(dto: FullUserDto, is_following: bool) -> UserProf
         followings_count: dto.followings_count.unwrap_or(0),
         track_count: dto.track_count.unwrap_or(0),
         playlist_count: dto.playlist_count.unwrap_or(0),
-        likes_count: dto
-            .likes_count
-            .or(dto.public_favorites_count)
-            .unwrap_or(0),
+        likes_count: dto.likes_count.or(dto.public_favorites_count).unwrap_or(0),
         verified: dto.verified,
         is_following,
     }
@@ -194,7 +191,9 @@ impl SoundCloudClient {
     }
 
     pub async fn fetch_user_top_tracks(&self, user_id: u64) -> Result<Vec<Track>, String> {
-        let url = format!("{SC_API_V2}/users/{user_id}/toptracks?limit=30&access=playable,preview,blocked");
+        let url = format!(
+            "{SC_API_V2}/users/{user_id}/toptracks?limit=30&access=playable,preview,blocked"
+        );
         let resp: UserTracksResponse = self.api_request_json(Method::GET, &url).await?;
         Ok(resp
             .collection
@@ -224,10 +223,10 @@ impl SoundCloudClient {
     }
 
     pub async fn fetch_user_playlists(&self, user_id: u64) -> Result<Vec<Playlist>, String> {
-        let pl_url =
-            format!("{SC_API_V2}/users/{user_id}/playlists_without_albums?limit=30&linked_partitioning=1");
-        let alb_url =
-            format!("{SC_API_V2}/users/{user_id}/albums?limit=20&linked_partitioning=1");
+        let pl_url = format!(
+            "{SC_API_V2}/users/{user_id}/playlists_without_albums?limit=30&linked_partitioning=1"
+        );
+        let alb_url = format!("{SC_API_V2}/users/{user_id}/albums?limit=20&linked_partitioning=1");
 
         let (pl_res, alb_res) = tokio::join!(
             self.api_request_json::<PlaylistsResponse>(Method::GET, &pl_url),
@@ -292,7 +291,9 @@ mod tests {
             Some("https://i1.sndcdn.com/avatars-001-t300x300.jpg")
         );
         assert_eq!(
-            highres_avatar_url(Some("https://a1.sndcdn.com/images/default_avatar_large.png")),
+            highres_avatar_url(Some(
+                "https://a1.sndcdn.com/images/default_avatar_large.png"
+            )),
             None
         );
     }

@@ -187,7 +187,8 @@ pub(crate) fn map_raw_track(raw: RawTrackDto, force_liked: bool) -> Option<Track
         .as_ref()
         .and_then(|u| u.urn.clone())
         .or_else(|| artist_id.map(|id| format!("soundcloud:users:{id}")));
-    let artist_avatar_url = compact_artwork_url(raw.user.as_ref().and_then(|u| u.avatar_url.as_deref()));
+    let artist_avatar_url =
+        compact_artwork_url(raw.user.as_ref().and_then(|u| u.avatar_url.as_deref()));
 
     let avatar = raw.user.as_ref().and_then(|u| u.avatar_url.as_deref());
     let artwork_url = compact_artwork_url(raw.artwork_url.as_deref().or(avatar));
@@ -506,7 +507,8 @@ impl SoundCloudClient {
                 .map(u64::to_string)
                 .collect::<Vec<_>>()
                 .join(",");
-            let batch_url = format!("{SC_API_V2}/tracks?ids={ids_csv}&access=playable,preview,blocked");
+            let batch_url =
+                format!("{SC_API_V2}/tracks?ids={ids_csv}&access=playable,preview,blocked");
             if let Ok(hydrated) = self
                 .api_request_json::<Vec<RawTrackDto>>(Method::GET, &batch_url)
                 .await
@@ -668,10 +670,8 @@ mod tests {
     #[test]
     fn compact_artwork_url_rewrites_large_variants_to_200px() {
         assert_eq!(
-            compact_artwork_url(Some(
-                "https://i1.sndcdn.com/artworks-0001-t500x500.jpg"
-            ))
-            .as_deref(),
+            compact_artwork_url(Some("https://i1.sndcdn.com/artworks-0001-t500x500.jpg"))
+                .as_deref(),
             Some("https://i1.sndcdn.com/artworks-0001-t200x200.jpg")
         );
         assert_eq!(

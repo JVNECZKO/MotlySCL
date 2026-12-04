@@ -191,6 +191,56 @@ pub fn apply_theme(ctx: &egui::Context) {
 }
 
 fn try_insert_font(defs: &mut FontDefinitions, key: &str, paths: &[&str]) -> bool {
+    // The Linux build carries these fonts in the executable so rendering does not
+    // depend on host font packages or AppImage mount-path behavior.
+    #[cfg(target_os = "linux")]
+    {
+        let bytes: &[u8] = match key {
+            "ui_regular" => include_bytes!("../../assets/fonts/NotoSans-Regular.ttf"),
+            "ui_semibold" => include_bytes!("../../assets/fonts/NotoSans-Medium.ttf"),
+            "ui_bold" => include_bytes!("../../assets/fonts/NotoSans-Bold.ttf"),
+            _ => &[],
+        };
+        if !bytes.is_empty() {
+            defs.font_data
+                .insert(key.to_string(), FontData::from_owned(bytes.to_vec()).into());
+            return true;
+        }
+    }
+
+    // AppImages can bundle Noto Sans at this stable relative path. Arch-based
+    // systems (including CachyOS) also use /usr/share/fonts/noto rather than
+    // Debian's /usr/share/fonts/truetype/noto directory.
+    let filenames: &[&str] = match key {
+        "ui_regular" => &["NotoSans-Regular.ttf", "NotoSans-Regular.ttc"],
+        "ui_semibold" => &["NotoSans-Medium.ttf", "NotoSans-Medium.ttc"],
+        "ui_bold" => &["NotoSans-Bold.ttf", "NotoSans-Bold.ttc"],
+        _ => &[],
+    };
+    let mut roots = Vec::new();
+    if let Some(appdir) = std::env::var_os("APPDIR") {
+        roots.push(std::path::PathBuf::from(appdir).join("usr/share/fonts/noto"));
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(bin_dir) = executable.parent() {
+            roots.push(bin_dir.join("../share/fonts/noto"));
+        }
+    }
+    roots.extend([
+        std::path::PathBuf::from("/usr/share/fonts/noto"),
+        std::path::PathBuf::from("/usr/share/fonts/truetype/noto"),
+        std::path::PathBuf::from("/usr/share/fonts/opentype/noto"),
+    ]);
+    for root in roots {
+        for filename in filenames {
+            if let Ok(bytes) = std::fs::read(root.join(filename)) {
+                defs.font_data
+                    .insert(key.to_string(), FontData::from_owned(bytes).into());
+                return true;
+            }
+        }
+    }
+
     for path in paths {
         if let Ok(bytes) = std::fs::read(path) {
             defs.font_data
@@ -211,6 +261,7 @@ fn load_system_fonts(ctx: &egui::Context) {
             r"C:\Windows\Fonts\segoeui.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
             "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttc",
+            "/usr/share/fonts/TTF/NotoSans-Regular.ttf",
             "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -222,6 +273,7 @@ fn load_system_fonts(ctx: &egui::Context) {
         &[
             r"C:\Windows\Fonts\seguisb.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf",
+            "/usr/share/fonts/TTF/NotoSans-Medium.ttf",
             "/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -229,15 +281,17 @@ fn load_system_fonts(ctx: &egui::Context) {
     );
 
     if has_reg {
-        // Keep system Regular + Semibold + Bold plus Unicode/CJK/Emoji fallback fonts
-        // so Japanese, Korean, Chinese, Cyrillic, Thai, and symbols never render as "????".
-        defs.font_data.retain(|k, _| k == "ui_regular" || k == "ui_semibold");
+        // Drop unused built-in egui TTF buffers while keeping system Regular + Semibold + Bold
+        // and adding Unicode/CJK/Emoji fallback fonts so CJK, Cyrillic, Thai, and symbols render cleanly.
+        defs.font_data
+            .retain(|k, _| k == "ui_regular" || k == "ui_semibold");
         let has_bold = try_insert_font(
             &mut defs,
             "ui_bold",
             &[
                 r"C:\Windows\Fonts\segoeuib.ttf",
                 "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                "/usr/share/fonts/TTF/NotoSans-Bold.ttf",
                 "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
                 "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             ],
@@ -307,7 +361,8 @@ fn load_system_fonts(ctx: &egui::Context) {
         bold_chain.push("ui_regular".to_string());
         bold_chain.extend(fallbacks);
 
-        defs.families.insert(FontFamily::Proportional, reg_chain.clone());
+        defs.families
+            .insert(FontFamily::Proportional, reg_chain.clone());
         defs.families.insert(FontFamily::Monospace, reg_chain);
         defs.families
             .insert(FontFamily::Name(Arc::from("semibold")), semi_chain);
@@ -319,8 +374,10 @@ fn load_system_fonts(ctx: &egui::Context) {
             .get(&FontFamily::Proportional)
             .cloned()
             .unwrap_or_default();
-        defs.families
-            .insert(FontFamily::Name(Arc::from("semibold")), default_prop.clone());
+        defs.families.insert(
+            FontFamily::Name(Arc::from("semibold")),
+            default_prop.clone(),
+        );
         defs.families
             .insert(FontFamily::Name(Arc::from("bold")), default_prop);
     }
@@ -361,6 +418,9 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(cur, target, "lerp_color must never stall before reaching target");
+        assert_eq!(
+            cur, target,
+            "lerp_color must never stall before reaching target"
+        );
     }
 }
