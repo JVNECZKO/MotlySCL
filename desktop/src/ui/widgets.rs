@@ -15,7 +15,8 @@ use crate::ui::icons::{
 };
 use crate::ui::theme::{
     anim_bool, bold, ease_out_cubic, format_duration_ms, glass, lerp_color, regular, semibold,
-    shade, spring_scale, with_alpha, BG_BASE, GREEN_GO, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    shade, spring_scale, with_alpha, AMBER_PREVIEW, BG_BASE, GREEN_GO, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 
 pub fn vgradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
@@ -423,16 +424,16 @@ pub fn quality_pill(
     accent: Color32,
 ) -> f32 {
     let label = quality.badge();
-    let fg = if quality.is_hq() { GREEN_GO } else { TEXT_SECONDARY };
-    let bg = if quality.is_hq() {
-        with_alpha(GREEN_GO, 0.16)
+    let (fg, bg, border) = if quality.is_preview() {
+        (
+            AMBER_PREVIEW,
+            with_alpha(AMBER_PREVIEW, 0.18),
+            with_alpha(AMBER_PREVIEW, 0.42),
+        )
+    } else if quality.is_hq() {
+        (GREEN_GO, with_alpha(GREEN_GO, 0.16), with_alpha(GREEN_GO, 0.38))
     } else {
-        with_alpha(accent, 0.12)
-    };
-    let border = if quality.is_hq() {
-        with_alpha(GREEN_GO, 0.38)
-    } else {
-        glass(0.14)
+        (TEXT_SECONDARY, with_alpha(accent, 0.12), glass(0.14))
     };
     let galley = painter.layout_no_wrap(label.to_string(), bold(9.5), fg);
     let size = galley.size() + vec2(12.0, 6.0);

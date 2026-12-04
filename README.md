@@ -45,7 +45,7 @@
 
 ## Benchmarks & Footprint
 
-| | **MotlySCL (`v1.7.0`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
+| | **MotlySCL (`v1.7.1`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **5.2 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Active Playback)** | **35.2 MB** (`0%` CPU) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` · `0%` CPU) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB, 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (captured on <code>v1.6.0</code>); the <code>v1.7.0</code> release binary measures <code>8,929,280</code> bytes / <code>8.52 MiB</code>.</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (captured on <code>v1.6.0</code>); the latest <code>v1.7.1</code> release binary is built natively with MSVC (see <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Latest Release</a> for exact size and <code>SHA256SUMS.txt</code>).</sub>
 
 ---
 
@@ -67,7 +67,7 @@
 MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud. *(Currently shipped for Windows x64, with Linux & macOS targeted on the [Roadmap](#roadmap-to-v20).)*
 
 - **Browser-Guided Authentication & Open-Source Auth API:** Supports **1-click Browser OAuth Allow sign-in** via Motly's open-source OAuth 2.1 + PKCE gateway ([`motlysuana.org`](https://motlysuana.org) · [Go source](https://github.com/motly-suana/motly-auth-api)), automatic **Firefox / Zen / LibreWolf cookie import**, smart Cookie/cURL/JSON token paste, or direct `oauth_token` entry talking straight to `api-v2.soundcloud.com` over TLS (`rustls`). Zero telemetry, zero analytics, and zero password collection.
-- **High-Quality Audio & HLS Support:** Negotiates AAC (up to 256kbps/160kbps when permitted by your SoundCloud account, including Go+), MP3, pure-Rust Ogg Opus, **AES-128-CBC `encrypted-hls`** playlists, `#EXT-X-STREAM-INF` master manifests, and MPEG-TS PES audio streams cleanly over TLS (`rustls`).
+- **Audio Quality & Partial Go+ Support (No Widevine/PlayReady CDM):** Plays all standard SoundCloud streams (MP3, pure-Rust Ogg Opus, AAC, **AES-128-CBC `encrypted-hls`**) plus **non-DRM Go+ HQ (`256kbps` / `160kbps AAC`)** streams when your signed-in account has Go+ and SoundCloud provides non-CENC transcodings. Major-label Go+ tracks encrypted with **Widevine / PlayReady CENC DRM** cannot be decrypted by a pure native Rust client (no Chromium/WebView2 CDM), so MotlySCL cleanly plays SoundCloud's **official 30-second preview** with a clear amber **`PREVIEW 30S`** badge instead of failing.
 - **Zero-Deadlock Instant Seek & Resilient Audio Recovery:** Pre-append decoder seeking (`64 KB` disk cache buffers + non-blocking `#EXTINF` HLS segment jumps, HTTP `206` Range offsets, and Ogg page re-sync) completely eliminates audio deadlocks and permanent mute states across seeks and device switches.
 - **Artist Profiles, User Search & Liquid Glass UI:** Click any artist name across track rows, bottom player bar, Now Playing, or playlists to inspect their full Creator Profile (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, `Follow`), toggle `Tracks | Artists & Users` search, and enjoy frameless floating glass islands (`20px`/`22px` radii) over an animated 3-color cover-extracted backdrop with Unicode NFC support.
 - **Zero-Spin System Tray & Working-Set Trim:** Driven strictly by `ControlFlow::Wait`/`WaitUntil` with a dedicated headless background playback controller for auto-advance, global Windows Media Keys (SMTC), and tray controls. Minimizing to the tray parks the UI event loop completely, releases transient GPU artwork/backdrop/icon textures, and trims the Windows working set (`K32EmptyWorkingSet`).
@@ -98,7 +98,7 @@ One unified view of MotlySCL's Liquid Glass workspace — **Liked Tracks & Playl
 
 | Category | Capabilities |
 | :--- | :--- |
-| **Audio Engine** | Streaming disk cache (`64 KB` I/O buffers), AAC 256kbps/160kbps (per account tier, including Go+), MP3, pure-Rust Ogg Opus, AES-128-CBC HLS & MPEG-TS PES audio extraction, lock-free pre-append async seek, bounded 28-entry LRU artwork cache, resilient WASAPI recovery |
+| **Audio Engine** | Streaming disk cache (`64 KB` I/O buffers), AAC 256kbps/160kbps (non-DRM tier streams; **partial Go+**: Widevine/PlayReady CENC tracks play 30s official preview with `PREVIEW 30S` badge), MP3, pure-Rust Ogg Opus, AES-128-CBC HLS & MPEG-TS PES audio extraction, lock-free pre-append async seek, bounded 28-entry LRU artwork cache, resilient WASAPI recovery |
 | **DSP & Controls** | 10-band graphic equalizer (`31 Hz`–`16 kHz`) with Auto-Headroom anti-clip and 8 presets, live `cpal` output device switcher, playback speed (`0.50x`–`2.00x`), Shuffle, Repeat Off/All/One |
 | **Library, Search & Profiles** | Track & **Artists / Users** search with pagination, full **Artist Profile** view (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, Follow toggle), Liked Tracks with instant filter and Like/Unlike sync, Playlists grid and shared detail hero, editable playback Queue |
 | **Appearance & Language** | Bilingual interface (**English** default / **Tiếng Việt** live switcher), Liquid Glass floating islands (`20px`/`22px` radii, specular rims, smooth transitions), animated 3-color drifting cover backdrop (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, brightness slider, Dynamic cover-extracted or fixed accent colors, Compact/Cozy row density, frameless titlebar |
@@ -109,7 +109,7 @@ One unified view of MotlySCL's Liquid Glass workspace — **Liked Tracks & Playl
 ## Quick Start
 
 1. Download `motly-scl.exe` from the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) (single portable Windows x64 executable, no installer required).
-2. Run `motly-scl.exe`. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and stream quality supported by your SoundCloud account (including Go+).
+2. Run `motly-scl.exe`. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
 
 ### Signing In (Browser-Guided Login & Motly Auth API)
 
@@ -143,7 +143,7 @@ MotlySCL is built to be auditable end-to-end across both the desktop client and 
 Inspired by leading native desktop music players like [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) and [`soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod):
 
 ### `v1.7` — Security, Rich Presence & Compact Mode
-- [x] **Windows DPAPI Token Encryption (`v1.7.0`):** Encrypt stored `oauth_token` and `oauth_session_id` in `config.json` via **Windows DPAPI** (`CryptProtectData`) bound to the current Windows user, with automatic migration from legacy configs (`Secret Service` / Keychain tracked alongside Unix builds in `v1.8`).
+- [x] **Windows DPAPI Token Encryption (`v1.7.0` / `v1.7.1`):** Encrypt stored `oauth_token` and `oauth_session_id` in `config.json` via **Windows DPAPI** (`CryptProtectData`) bound to the current Windows user, with automatic migration from legacy configs (`Secret Service` / Keychain tracked alongside Unix builds in `v1.8`). Native Windows MSVC CI release builds + `PREVIEW 30S` handling for Widevine CENC Go+ previews shipped in `v1.7.1`.
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Live Discord track status (cover art, artist, elapsed/remaining timestamps) and opt-in playback scrobbling.
 - [ ] **Compact Mini Player & Remappable Hotkeys:** Always-on-top mini bar / hover corner pill (`Ctrl+M`) and customizable global shortcuts in Settings.
 

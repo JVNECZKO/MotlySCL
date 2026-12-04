@@ -1018,10 +1018,20 @@ impl AudioEngine {
 
                         match built {
                             Ok((player, decoded_dur, _)) => {
+                                let is_preview = live_ref.is_preview();
+                                if is_preview {
+                                    active_quality = StreamQuality::Preview;
+                                }
                                 let live_dur = live_ref.resolved_duration_secs().unwrap_or(0.0);
-                                let dur = fallback_duration
-                                    .max(decoded_dur.unwrap_or(0.0))
-                                    .max(live_dur);
+                                let dur = if is_preview {
+                                    decoded_dur
+                                        .or_else(|| live_ref.resolved_duration_secs())
+                                        .unwrap_or(30.0)
+                                } else {
+                                    fallback_duration
+                                        .max(decoded_dur.unwrap_or(0.0))
+                                        .max(live_dur)
+                                };
                                 self.commit_player(
                                     generation,
                                     player,
@@ -1079,11 +1089,15 @@ impl AudioEngine {
                         .max(live_ref.resolved_duration_secs().unwrap_or(0.0));
                     if let Some(ref mut act) = *lock_unpoisoned(&self.active) {
                         if act.track_id == track_id {
-                            if outcome.is_complete_from_zero {
-                                act.cached_path = Some(final_path.clone());
-                            }
-                            if resolved_dur > act.duration_secs {
-                                act.duration_secs = resolved_dur;
+                            if outcome.quality.is_preview() {
+                                act.duration_secs = if resolved_dur > 1.0 { resolved_dur } else { 30.0 };
+                            } else {
+                                if outcome.is_complete_from_zero {
+                                    act.cached_path = Some(final_path.clone());
+                                }
+                                if resolved_dur > act.duration_secs {
+                                    act.duration_secs = resolved_dur;
+                                }
                             }
                             act.live = None;
                         }
@@ -1138,11 +1152,18 @@ impl AudioEngine {
 
                     match built {
                         Ok((player, decoded_dur, _)) => {
-                            let dur = decoded_dur
-                                .unwrap_or(fallback_duration)
-                                .max(fallback_duration)
-                                .max(outcome.resolved_duration_secs.unwrap_or(0.0))
-                                .max(live_ref.resolved_duration_secs().unwrap_or(0.0));
+                            let dur = if outcome.quality.is_preview() {
+                                decoded_dur
+                                    .or(outcome.resolved_duration_secs)
+                                    .or_else(|| live_ref.resolved_duration_secs())
+                                    .unwrap_or(30.0)
+                            } else {
+                                decoded_dur
+                                    .unwrap_or(fallback_duration)
+                                    .max(fallback_duration)
+                                    .max(outcome.resolved_duration_secs.unwrap_or(0.0))
+                                    .max(live_ref.resolved_duration_secs().unwrap_or(0.0))
+                            };
                             self.commit_player(
                                 generation,
                                 player,

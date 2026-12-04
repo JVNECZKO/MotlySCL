@@ -175,6 +175,7 @@ pub enum StreamQuality {
     SqMp3,
     SqOpus,
     Standard,
+    Preview,
 }
 
 impl StreamQuality {
@@ -185,11 +186,16 @@ impl StreamQuality {
             Self::SqMp3 => "MP3 128",
             Self::SqOpus => "OPUS",
             Self::Standard => "SQ",
+            Self::Preview => "PREVIEW 30S",
         }
     }
 
     pub fn is_hq(self) -> bool {
         matches!(self, Self::Hq256 | Self::Hq160)
+    }
+
+    pub fn is_preview(self) -> bool {
+        matches!(self, Self::Preview)
     }
 }
 

@@ -12,8 +12,8 @@ use crate::ui::icons::{
     paint_heart, paint_lucide, LUCIDE_CHEVRON_DOWN, LUCIDE_COPY, LUCIDE_SHUFFLE, LUCIDE_TRASH,
 };
 use crate::ui::theme::{
-    anim_bool, bold, ease_out_cubic, glass, lerp_color, regular, semibold, with_alpha, GREEN_GO,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    anim_bool, bold, ease_out_cubic, glass, lerp_color, regular, semibold, with_alpha,
+    AMBER_PREVIEW, GREEN_GO, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::titlebar::{drag_area, right_controls_width, TITLEBAR_HEIGHT};
 use crate::ui::widgets::{
@@ -188,10 +188,14 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
             let pad = ((ui.available_width() - group_w) * 0.5).max(0.0);
             ui.add_space(pad);
 
-            // Quality / Go+ pill
+            // Quality / Preview / Go+ pill
             if let Some(q) = props.current_quality {
-                let (qr, _) = ui.allocate_exact_size(vec2(66.0, 26.0), Sense::hover());
+                let pill_w = if q.is_preview() { 92.0 } else { 66.0 };
+                let (qr, qresp) = ui.allocate_exact_size(vec2(pill_w, 26.0), Sense::hover());
                 quality_pill(ui.painter(), pos2(qr.left(), qr.center().y), q, props.accent);
+                if q.is_preview() {
+                    qresp.on_hover_text(s.preview_badge_tip);
+                }
             } else if track.is_go_plus {
                 let (qr, _) = ui.allocate_exact_size(vec2(48.0, 26.0), Sense::hover());
                 ui.painter()
@@ -255,6 +259,18 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                 }
             }
         });
+
+        if props.current_quality.is_some_and(StreamQuality::is_preview) {
+            ui.add_space(10.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(s.preview_now_playing_note)
+                        .font(semibold(11.5))
+                        .color(AMBER_PREVIEW),
+                )
+                .wrap(),
+            );
+        }
     });
 
     // ── Right Column: Up Next Liquid Glass Panel ─────────────────────────────

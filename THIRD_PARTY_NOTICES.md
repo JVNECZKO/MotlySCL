@@ -8,7 +8,7 @@ Pursuant to the conditions of upstream permissive licenses, the original copyrig
 
 ## `LazerProOk1/soundcloud_mod` (MIT License)
 
-Portions of the SoundCloud API integration, authentication flow, Go+ / DRM fallback logic, and Liquid Glass UI styling in MotlySCL were adapted from [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod), originally licensed under the MIT License:
+Portions of the SoundCloud API integration, authentication flow, HLS stream handling, and Liquid Glass UI styling in MotlySCL were adapted from [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod), originally licensed under the MIT License:
 
 ```text
 MIT License

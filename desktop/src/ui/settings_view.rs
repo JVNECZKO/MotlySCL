@@ -1,5 +1,5 @@
 //! Comprehensive `ytm-rs` & `soundcloud_mod`-inspired Settings page:
-//! - Audio & EQ (Output device selector, Go+ HQ toggle, Playback speed, 10-band RBJ Graphic EQ + live response curve + presets + Auto-Headroom)
+//! - Audio & EQ (Output device selector, non-DRM 256k HQ toggle, Playback speed, 10-band RBJ Graphic EQ + live response curve + presets + Auto-Headroom)
 //! - Appearance (Backdrop style, Brightness, Dynamic/Fixed Accent color, Row density, Frameless titlebar)
 //! - Storage & Cache (Live disk usage, LRU ceiling, Clear Audio Cache)
 //! - Account & General (Close-to-Tray, OAuth token login, Profile card, Sync Library, Sign Out)

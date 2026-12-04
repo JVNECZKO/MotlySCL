@@ -1,6 +1,6 @@
 //! Browser-guided Account & Sign-In UI card extracted for modularity:
 //! - Tab 1: Chrome / Edge / Brave & All Browsers (1-click Browser Allow via `motlysuana.org` primary + hybrid backup fallback)
-//! - Tab 2: Firefox / Zen / LibreWolf (1-click safe temporary cookie import for Direct `api-v2` 256kbps Go+)
+//! - Tab 2: Firefox / Zen / LibreWolf (1-click safe temporary cookie import for Direct `api-v2` non-DRM 256kbps HQ)
 //! - Tab 3: Manual Token (F12 DevTools `oauth_token` / Cookie / cURL / JSON Smart Paste)
 
 use egui::{vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Sense, Stroke, StrokeKind, Ui};

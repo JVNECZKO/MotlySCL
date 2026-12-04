@@ -1299,11 +1299,24 @@ impl MotlyApp {
                     quality,
                 } => {
                     if generation == self.active_load_gen {
+                        let entered_preview =
+                            quality.is_preview() && self.current_quality != Some(StreamQuality::Preview);
                         self.is_buffering = false;
                         self.current_quality = Some(quality);
                         let (b, c) = self.audio.cache_stats();
                         self.cache_bytes = b;
                         self.cache_tracks = c;
+                        if entered_preview {
+                            if let Some(track) = self.current_track().cloned() {
+                                let dur = self.audio.snapshot().duration_secs;
+                                self.media.set_metadata(&track.title, &track.artist, dur);
+                            }
+                            self.show_toast(
+                                ctx,
+                                ToastKind::Info,
+                                tr(self.config.language).preview_toast,
+                            );
+                        }
                     }
                 }
                 AppEvent::TrackLoadFailed { generation, error } => {

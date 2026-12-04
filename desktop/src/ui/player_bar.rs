@@ -368,13 +368,18 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     TEXT_PRIMARY,
                     max_text_w,
                 );
+                let q_reserve = match props.quality {
+                    Some(StreamQuality::Preview) => 94.0,
+                    Some(_) => 68.0,
+                    None => 0.0,
+                };
                 let artist_rect = text_elided(
                     ui,
                     pos2(text_x, cy + 3.0),
                     &track.artist,
                     regular(12.5),
                     TEXT_SECONDARY,
-                    max_text_w - if props.quality.is_some() { 68.0 } else { 0.0 },
+                    max_text_w - q_reserve,
                 );
                 if let Some(aid) = track.artist_id.filter(|&id| id > 0) {
                     let aresp = ui
@@ -402,13 +407,22 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 let mut text_right = title_rect.right().max(artist_rect.right());
                 if let Some(q) = props.quality {
                     let q_x = artist_rect.right() + 8.0;
-                    if q_x + 56.0 < left_limit - 36.0 {
+                    let min_room = if q.is_preview() { 76.0 } else { 56.0 };
+                    if q_x + min_room < left_limit - 32.0 {
                         let w = quality_pill(
                             ui.painter(),
                             pos2(q_x, artist_rect.center().y),
                             q,
                             props.accent,
                         );
+                        if q.is_preview() {
+                            let pill_rect = Rect::from_min_size(
+                                pos2(q_x, artist_rect.center().y - 10.0),
+                                vec2(w, 20.0),
+                            );
+                            ui.interact(pill_rect, Id::new("motly_bar_preview_pill"), Sense::hover())
+                                .on_hover_text(s.preview_badge_tip);
+                        }
                         text_right = text_right.max(q_x + w);
                     }
                 }

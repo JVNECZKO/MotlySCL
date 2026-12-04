@@ -12,7 +12,7 @@ use crate::api::hls_crypto::{
     unwrap_mpeg_ts_audio, HlsKeyDirective,
 };
 use crate::api::oauth_stream::try_stream_oauth_endpoint;
-use crate::api::{SoundCloudClient, SC_API_V2};
+use crate::api::{append_client_id, SoundCloudClient, SC_API_V2};
 use crate::models::StreamQuality;
 
 const HLS_PREFETCH_SEGMENTS: usize = 2;
@@ -25,6 +25,7 @@ pub trait StreamSink: Send + Sync {
     fn on_start(&self, total_bytes: u64);
     fn on_stream_origin(&self, _start_secs: f64, _complete_from_zero: bool) {}
     fn on_resolved_duration(&self, _duration_secs: f64) {}
+    fn on_preview_mode(&self, _duration_secs: f64) {}
     fn on_reset(&self);
     fn on_chunk(&self, bytes: &[u8]) -> Result<(), String>;
 }
@@ -246,6 +247,55 @@ fn rank_transcodings_inner(
     }
 
     candidates.sort_by_key(|t| transcoding_priority(t, prefer_hq, prefer_hls_for_seek));
+    candidates
+}
+
+/// Filters non-CENC 30-second preview transcodings (`snipped` or `/preview/`) and puts
+/// fast progressive MP3/AAC streams first so previews start immediately.
+pub fn rank_preview_transcodings(transcodings: &[Transcoding]) -> Vec<&Transcoding> {
+    let mut candidates: Vec<&Transcoding> = transcodings
+        .iter()
+        .filter(|t| {
+            let proto = t
+                .format
+                .as_ref()
+                .and_then(|f| f.protocol.as_deref())
+                .unwrap_or("");
+            let preset = t.preset.as_deref().unwrap_or("");
+            let is_preview = t.snipped.unwrap_or(false)
+                || is_preview_url(&t.url)
+                || t.url.contains("/preview");
+            !is_hardware_drm_protocol(proto, &t.url) && is_preview && !preset.starts_with("abr")
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        candidates = transcodings
+            .iter()
+            .filter(|t| {
+                let proto = t
+                    .format
+                    .as_ref()
+                    .and_then(|f| f.protocol.as_deref())
+                    .unwrap_or("");
+                let is_preview = t.snipped.unwrap_or(false)
+                    || is_preview_url(&t.url)
+                    || t.url.contains("/preview");
+                !is_hardware_drm_protocol(proto, &t.url) && is_preview
+            })
+            .collect();
+    }
+
+    candidates.sort_by_key(|t| {
+        let proto = t
+            .format
+            .as_ref()
+            .and_then(|f| f.protocol.as_deref())
+            .unwrap_or("");
+        let is_prog = is_progressive_protocol(proto);
+        let is_mp3 = t.preset.as_deref().is_some_and(|p| p.starts_with("mp3_"));
+        (!is_prog, !is_mp3)
+    });
     candidates
 }
 
@@ -492,7 +542,18 @@ pub async fn stream_progressive_from_offset(
     duration_hint_secs: f64,
     sink: &dyn StreamSink,
 ) -> Result<(f64, bool), String> {
-    if is_preview_url(url) {
+    stream_progressive_from_offset_inner(client, url, start_offset_secs, duration_hint_secs, sink, false).await
+}
+
+async fn stream_progressive_from_offset_inner(
+    client: &Client,
+    url: &str,
+    start_offset_secs: f64,
+    duration_hint_secs: f64,
+    sink: &dyn StreamSink,
+    allow_preview: bool,
+) -> Result<(f64, bool), String> {
+    if !allow_preview && is_preview_url(url) {
         return Err("Rejected 30s preview stream URL".to_string());
     }
     let mut allow_byte_range = start_offset_secs > 0.5 && duration_hint_secs > 1.0;
@@ -578,7 +639,7 @@ pub async fn stream_progressive_from_offset(
     if !allow_byte_range {
         let resp = send_media_ok(client, url).await?;
         let final_url = resp.url().to_string();
-        if is_preview_url(&final_url) {
+        if !allow_preview && is_preview_url(&final_url) {
             return Err("Rejected 30s preview redirect URL".to_string());
         }
         let ct = resp
@@ -589,7 +650,8 @@ pub async fn stream_progressive_from_offset(
             .to_ascii_lowercase();
         let is_mpeg = ct.contains("mpeg") || ct.contains("mp3") || final_url.contains(".mp3");
         let total = resp.content_length().unwrap_or(0);
-        if start_offset_secs <= 0.5
+        if !allow_preview
+            && start_offset_secs <= 0.5
             && duration_hint_secs >= 50.0
             && is_mpeg
             && total > 0
@@ -625,7 +687,8 @@ pub async fn stream_progressive_from_offset(
         if total > 0 && received < total {
             return Err(format!("Truncated progressive stream: {received}/{total}"));
         }
-        if start_offset_secs <= 0.5
+        if !allow_preview
+            && start_offset_secs <= 0.5
             && duration_hint_secs >= 50.0
             && is_mpeg
             && received < MIN_FULL_MP3_PREVIEW_THRESHOLD_BYTES
@@ -645,7 +708,18 @@ pub async fn stream_hls_from_offset(
     expected_duration_secs: f64,
     sink: &dyn StreamSink,
 ) -> Result<(f64, bool, Option<f64>), String> {
-    if is_preview_url(m3u8_url) {
+    stream_hls_from_offset_inner(sc, m3u8_url, start_offset_secs, expected_duration_secs, sink, false).await
+}
+
+async fn stream_hls_from_offset_inner(
+    sc: &SoundCloudClient,
+    m3u8_url: &str,
+    start_offset_secs: f64,
+    expected_duration_secs: f64,
+    sink: &dyn StreamSink,
+    allow_preview: bool,
+) -> Result<(f64, bool, Option<f64>), String> {
+    if !allow_preview && is_preview_url(m3u8_url) {
         return Err("Rejected 30s preview HLS URL".to_string());
     }
 
@@ -654,7 +728,7 @@ pub async fn stream_hls_from_offset(
     let mut m3u8_text = String::from_utf8_lossy(&m3u8_bytes).into_owned();
 
     if let Some(variant_url) = resolve_master_m3u8_variant(&m3u8_text, &playlist_url) {
-        if is_preview_url(&variant_url) {
+        if !allow_preview && is_preview_url(&variant_url) {
             return Err("Rejected 30s preview HLS variant".to_string());
         }
         let variant_bytes = fetch_segment_with_retry(&sc.media_http, &variant_url).await?;
@@ -668,7 +742,7 @@ pub async fn stream_hls_from_offset(
     }
 
     let total_dur = playlist.total_duration_secs();
-    if expected_duration_secs >= 50.0 && total_dur > 0.0 && total_dur <= 34.0 {
+    if !allow_preview && expected_duration_secs >= 50.0 && total_dur > 0.0 && total_dur <= 34.0 {
         return Err("Rejected 30s preview HLS playlist".to_string());
     }
 
@@ -821,16 +895,19 @@ pub async fn stream_hls_from_offset(
 }
 
 impl SoundCloudClient {
-    async fn resolve_transcoding_media_url(
+    async fn resolve_transcoding_media_url_inner(
         &self,
         transcoding_url: &str,
         track_auth: Option<&str>,
+        send_auth: bool,
     ) -> Result<String, String> {
         let cid = self.get_or_fetch_client_id().await?;
         let target = build_transcoding_target(transcoding_url, &cid, track_auth);
         let mut req = self.http.get(&target);
-        if let Some(tok) = self.oauth_token.read().await.as_deref() {
-            req = req.header(AUTHORIZATION, format!("OAuth {tok}"));
+        if send_auth {
+            if let Some(tok) = self.oauth_token.read().await.as_deref() {
+                req = req.header(AUTHORIZATION, format!("OAuth {tok}"));
+            }
         }
 
         let resp = req
@@ -854,8 +931,10 @@ impl SoundCloudClient {
                 if new_cid != cid {
                     let retry_url = build_transcoding_target(transcoding_url, &new_cid, track_auth);
                     let mut retry_req = self.http.get(&retry_url);
-                    if let Some(tok) = self.oauth_token.read().await.as_deref() {
-                        retry_req = retry_req.header(AUTHORIZATION, format!("OAuth {tok}"));
+                    if send_auth {
+                        if let Some(tok) = self.oauth_token.read().await.as_deref() {
+                            retry_req = retry_req.header(AUTHORIZATION, format!("OAuth {tok}"));
+                        }
                     }
                     let retry_resp = retry_req
                         .send()
@@ -873,6 +952,174 @@ impl SoundCloudClient {
         }
 
         Err(format!("HTTP {first_status}"))
+    }
+
+    async fn fetch_anonymous_track_dto(&self, track_id: u64) -> Result<ResolvedTrackDto, String> {
+        let base_url = format!("{SC_API_V2}/tracks/{track_id}?access=playable,preview,blocked");
+        let cid = self.get_or_fetch_client_id().await?;
+        let resp = self
+            .http
+            .get(append_client_id(&base_url, &cid))
+            .send()
+            .await
+            .map_err(|e| format!("Anonymous track lookup error: {e}"))?;
+        if resp.status().is_success() {
+            return resp
+                .json::<ResolvedTrackDto>()
+                .await
+                .map_err(|e| format!("Anonymous track JSON decode: {e}"));
+        }
+        let status = resp.status();
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            if let Ok(new_cid) = self.coalesced_refresh_client_id(Some(&cid)).await {
+                if new_cid != cid {
+                    let retry = self
+                        .http
+                        .get(append_client_id(&base_url, &new_cid))
+                        .send()
+                        .await
+                        .map_err(|e| format!("Anonymous track retry error: {e}"))?;
+                    if retry.status().is_success() {
+                        return retry
+                            .json::<ResolvedTrackDto>()
+                            .await
+                            .map_err(|e| format!("Anonymous track JSON decode: {e}"));
+                    }
+                }
+            }
+        }
+        Err(format!("HTTP {status}"))
+    }
+
+    async fn try_stream_preview_candidates(
+        &self,
+        candidates: &[&Transcoding],
+        track_auth: Option<&str>,
+        send_auth: bool,
+        preview_dur_secs: f64,
+        start_offset_secs: f64,
+        sink: &dyn StreamSink,
+    ) -> Option<OffsetStreamOutcome> {
+        let preview_offset = if start_offset_secs > 0.5 && start_offset_secs < preview_dur_secs - 0.5 {
+            start_offset_secs
+        } else {
+            0.0
+        };
+        for t in candidates {
+            let Ok(media_url) = self
+                .resolve_transcoding_media_url_inner(&t.url, track_auth, send_auth)
+                .await
+            else {
+                continue;
+            };
+            let proto = t
+                .format
+                .as_ref()
+                .and_then(|f| f.protocol.as_deref())
+                .unwrap_or("");
+            sink.on_preview_mode(preview_dur_secs);
+            let res = if is_progressive_protocol(proto) {
+                stream_progressive_from_offset_inner(
+                    &self.media_http,
+                    &media_url,
+                    preview_offset,
+                    preview_dur_secs,
+                    sink,
+                    true,
+                )
+                .await
+                .map(|(s, _)| (s, None))
+            } else {
+                stream_hls_from_offset_inner(
+                    self,
+                    &media_url,
+                    preview_offset,
+                    preview_dur_secs,
+                    sink,
+                    true,
+                )
+                .await
+                .map(|(s, _, dur)| (s, dur))
+            };
+            if let Ok((_actual_start, hls_dur)) = res {
+                return Some(OffsetStreamOutcome {
+                    quality: StreamQuality::Preview,
+                    // Previews must never finalize into permanent full-track cache.
+                    is_complete_from_zero: false,
+                    resolved_duration_secs: Some(hls_dur.unwrap_or(preview_dur_secs)),
+                });
+            }
+        }
+        None
+    }
+
+    async fn try_stream_preview_fallback(
+        &self,
+        track_id: u64,
+        initial_transcodings: &[Transcoding],
+        initial_auth: Option<&str>,
+        initial_doc_dur_ms: Option<u64>,
+        start_offset_secs: f64,
+        sink: &dyn StreamSink,
+    ) -> Option<OffsetStreamOutcome> {
+        let hint_secs = initial_doc_dur_ms
+            .filter(|&ms| (5_000..=45_000).contains(&ms))
+            .map(|ms| ms as f64 / 1000.0)
+            .unwrap_or(30.0);
+
+        let initial_previews = rank_preview_transcodings(initial_transcodings);
+        if !initial_previews.is_empty() {
+            if let Some(outcome) = self
+                .try_stream_preview_candidates(
+                    &initial_previews,
+                    initial_auth,
+                    true,
+                    hint_secs,
+                    start_offset_secs,
+                    sink,
+                )
+                .await
+            {
+                return Some(outcome);
+            }
+        }
+
+        // Paid Go+ OAuth tokens receive only CENC transcodings on authenticated `/tracks/{id}`.
+        // Retry unauthenticated `api-v2` lookup once to fetch the public unencrypted 30s preview.
+        if self.has_direct_token().await || initial_transcodings.is_empty() {
+            if let Ok(anon_track) = self.fetch_anonymous_track_dto(track_id).await {
+                let anon_dur = anon_track
+                    .duration
+                    .filter(|&ms| (5_000..=45_000).contains(&ms))
+                    .map(|ms| ms as f64 / 1000.0)
+                    .unwrap_or(hint_secs);
+                let anon_list = anon_track
+                    .media
+                    .and_then(|m| m.transcodings)
+                    .unwrap_or_default();
+                let mut anon_previews = rank_preview_transcodings(&anon_list);
+                if anon_previews.is_empty() && anon_track.duration.unwrap_or(0) <= 45_000 {
+                    anon_previews = rank_transcodings_inner(&anon_list, false, false);
+                }
+                if !anon_previews.is_empty() {
+                    if let Some(outcome) = self
+                        .try_stream_preview_candidates(
+                            &anon_previews,
+                            anon_track.track_authorization.as_deref(),
+                            false,
+                            anon_dur,
+                            start_offset_secs,
+                            sink,
+                        )
+                        .await
+                    {
+                        return Some(outcome);
+                    }
+                }
+            }
+        }
+
+        None
     }
 
     /// Resolves a track's highest-quality available stream from `start_offset_secs`
@@ -919,8 +1166,12 @@ impl SoundCloudClient {
         let mut last_err = "All transcodings failed".to_string();
         let mut effective_duration_secs = duration_hint_secs;
         let mut track_is_snipped_or_go_plus = false;
+        let mut initial_transcodings: Vec<Transcoding> = Vec::new();
+        let mut initial_auth: Option<String> = None;
+        let mut initial_dur_ms: Option<u64> = None;
 
         if let Ok(track) = track_res {
+            initial_dur_ms = track.duration;
             if let Some(fd) = track.full_duration.filter(|&d| d > 0) {
                 let full_secs = fd as f64 / 1000.0;
                 effective_duration_secs = full_secs.max(duration_hint_secs);
@@ -935,6 +1186,7 @@ impl SoundCloudClient {
                 .media
                 .and_then(|m| m.transcodings)
                 .unwrap_or_default();
+            initial_auth = track.track_authorization.clone();
 
             let all_locked_or_snipped = !transcodings.is_empty()
                 && transcodings.iter().all(|t| {
@@ -959,7 +1211,10 @@ impl SoundCloudClient {
             let auth = track.track_authorization.as_deref();
 
             for t in ranked {
-                let media_url = match self.resolve_transcoding_media_url(&t.url, auth).await {
+                let media_url = match self
+                    .resolve_transcoding_media_url_inner(&t.url, auth, true)
+                    .await
+                {
                     Ok(u) => u,
                     Err(e) => {
                         last_err = e;
@@ -1009,6 +1264,7 @@ impl SoundCloudClient {
                     Err(e) => last_err = e,
                 }
             }
+            initial_transcodings = transcodings;
         } else if let Err(e) = track_res {
             last_err = e;
         }
@@ -1031,9 +1287,23 @@ impl SoundCloudClient {
             }
         }
 
+        if let Some(preview_outcome) = self
+            .try_stream_preview_fallback(
+                track_id,
+                &initial_transcodings,
+                initial_auth.as_deref(),
+                initial_dur_ms,
+                start_offset_secs,
+                sink,
+            )
+            .await
+        {
+            return Ok(preview_outcome);
+        }
+
         if track_is_snipped_or_go_plus {
             Err(format!(
-                "{last_err} (Track requires an active SoundCloud Go+ subscription or uses Widevine/PlayReady DRM not supported by native playback)"
+                "{last_err} (Full track requires Go+ or uses Widevine/PlayReady DRM and no playable preview was available)"
             ))
         } else {
             Err(last_err)
@@ -1216,5 +1486,20 @@ seg1.m4s
         let pl = parse_m3u8_timed(m3u8, "https://cf-hls-media.sndcdn.com/playlist.m3u8");
         assert!(matches!(pl.init_key, HlsKeyDirective::Aes128 { .. }));
         assert!((pl.total_duration_secs() - 22.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rank_preview_transcodings_excludes_cenc_and_prefers_progressive_mp3() {
+        let mut items = vec![
+            mk_transcoding("aac_256k", "ctr-encrypted-hls", Some("hq"), false),
+            mk_transcoding("aac_160k", "hls", Some("hq"), true),
+            mk_transcoding("mp3_0_0", "progressive", Some("sq"), true),
+        ];
+        items[1].url = "https://api-v2.soundcloud.com/preview/hls".to_string();
+        items[2].url = "https://api-v2.soundcloud.com/preview/prog".to_string();
+        let ranked = rank_preview_transcodings(&items);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].preset.as_deref(), Some("mp3_0_0"));
+        assert_eq!(ranked[1].preset.as_deref(), Some("aac_160k"));
     }
 }

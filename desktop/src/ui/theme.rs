@@ -27,6 +27,7 @@ pub const TEXT_SECONDARY: Color32 = rgba(210, 214, 226, 186);
 pub const TEXT_MUTED: Color32 = rgba(184, 190, 208, 128);
 
 pub const GREEN_GO: Color32 = Color32::from_rgb(52, 211, 153);
+pub const AMBER_PREVIEW: Color32 = Color32::from_rgb(251, 191, 36);
 pub const ERROR_RED: Color32 = Color32::from_rgb(248, 113, 113);
 
 pub const RADIUS_PANEL: CornerRadius = CornerRadius::same(20);

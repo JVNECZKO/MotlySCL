@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.1)"
+        description: "Release tag (e.g. v1.7.1)"
         required: true
         type: string
 
@@ -13,37 +13,44 @@ permissions:
 
 jobs:
   release:
-    name: Build & Publish Windows Release
-    runs-on: ubuntu-latest
+    name: Build & Publish Native MSVC Windows Release
+    runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
 
-      - name: Install MinGW-w64 cross-compiler
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mingw-w64
+      - name: Setup MSVC toolchain & Windows SDK (rc.exe)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
-      - name: Install Rust stable with Windows GNU target
+      - name: Install Rust stable with Windows MSVC target
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-gnu
+          targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop -> target
 
-      - name: Build Windows release binary
+      - name: Build Windows MSVC release binary
         working-directory: desktop
-        run: cargo build --release --locked --target x86_64-pc-windows-gnu
+        shell: bash
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
       - name: Prepare release artifacts
+        shell: bash
         run: |
           mkdir -p release-dist
-          cp desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe release-dist/motly-scl.exe
-          (cd release-dist && sha256sum motly-scl.exe > SHA256SUMS.txt)
+          cp desktop/target/x86_64-pc-windows-msvc/release/motly-scl.exe release-dist/motly-scl.exe
+          (cd release-dist && sha256sum motly-scl.exe > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Publish GitHub Release
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

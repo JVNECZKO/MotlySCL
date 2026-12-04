@@ -106,6 +106,7 @@ pub struct LiveDownload {
     start_offset_ms: AtomicU64,
     resolved_duration_ms: AtomicU64,
     complete_from_zero: AtomicBool,
+    is_preview: AtomicBool,
     lock: Mutex<()>,
     cv: Condvar,
 }
@@ -133,6 +134,22 @@ impl LiveDownload {
     pub fn resolved_duration_secs(&self) -> Option<f64> {
         let ms = self.resolved_duration_ms.load(Ordering::Acquire);
         (ms > 0).then_some(ms as f64 / 1000.0)
+    }
+
+    pub fn is_preview(&self) -> bool {
+        self.is_preview.load(Ordering::Acquire)
+    }
+
+    /// Switches this live download into 30-second preview mode, replacing any prior full-track duration hint.
+    pub fn set_preview_mode(&self, preview_secs: f64) {
+        self.is_preview.store(true, Ordering::Release);
+        let secs = if preview_secs.is_finite() && preview_secs > 1.0 {
+            preview_secs
+        } else {
+            30.0
+        };
+        let ms = (secs * 1000.0).round() as u64;
+        self.resolved_duration_ms.store(ms, Ordering::Release);
     }
 
     pub fn set_stream_origin(&self, start_secs: f64, complete_from_zero: bool) {
@@ -240,6 +257,7 @@ pub fn register_live(track_id: u64, part_path: PathBuf) -> LiveGuard {
         start_offset_ms: AtomicU64::new(0),
         resolved_duration_ms: AtomicU64::new(0),
         complete_from_zero: AtomicBool::new(true),
+        is_preview: AtomicBool::new(false),
         lock: Mutex::new(()),
         cv: Condvar::new(),
     });
@@ -436,6 +454,10 @@ impl StreamSink for DiskStreamSink {
         self.live.set_resolved_duration(duration_secs);
     }
 
+    fn on_preview_mode(&self, duration_secs: f64) {
+        self.live.set_preview_mode(duration_secs);
+    }
+
     fn on_reset(&self) {
         let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(file) = File::create(&self.part_path) {
@@ -516,6 +538,7 @@ impl AudioCache {
             StreamQuality::SqMp3 => "mp3",
             StreamQuality::SqOpus => "opus",
             StreamQuality::Standard => "sq",
+            StreamQuality::Preview => "preview",
         };
         let _ = fs::write(self.quality_path(track_id), label);
     }

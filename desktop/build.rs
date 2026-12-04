@@ -14,10 +14,36 @@ fn main() {
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let rc_path = manifest_dir.join("assets").join("app.rc");
-    let obj_path = out_dir.join("motly_app_res.o");
-
+    let assets_dir = manifest_dir.join("assets");
+    let rc_path = assets_dir.join("app.rc");
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+
+    if target_env == "msvc" {
+        let res_path = out_dir.join("motly_app_res.res");
+        let status = Command::new("rc.exe")
+            .arg("/nologo")
+            .arg("/i")
+            .arg(&assets_dir)
+            .arg("/fo")
+            .arg(&res_path)
+            .arg(&rc_path)
+            .status();
+
+        match status {
+            Ok(s) if s.success() => {
+                println!("cargo:rustc-link-arg-bin=motly-scl={}", res_path.display());
+            }
+            Ok(s) => {
+                panic!("rc.exe failed with exit code {:?} while embedding app.rc", s.code());
+            }
+            Err(e) => {
+                panic!("failed to launch 'rc.exe' (Windows SDK) to embed app.rc: {e}");
+            }
+        }
+        return;
+    }
+
+    let obj_path = out_dir.join("motly_app_res.o");
     let windres = if target_env == "gnu" {
         if Command::new("x86_64-w64-mingw32-windres")
             .arg("--version")
@@ -34,7 +60,7 @@ fn main() {
 
     let status = Command::new(windres)
         .arg("-I")
-        .arg(manifest_dir.join("assets"))
+        .arg(&assets_dir)
         .arg(&rc_path)
         .arg("-O")
         .arg("coff")

@@ -41,8 +41,8 @@ pub fn resolve_session_hosts(pinned_host: Option<&str>) -> &'static [&'static st
     }
 }
 
-/// Direct SoundCloud API v2 client supporting both `oauth_token` (direct api-v2 Go+ HQ)
-/// and one-click `oauth_session_id` (OAuth Allow flow via `motlysuana.org` or fallback hosts).
+/// Direct SoundCloud API v2 client supporting both `oauth_token` (direct api-v2 non-DRM HQ)
+/// and one-click `oauth_session_id` (OAuth Allow flow via `motlysuana.org` or backup hosts).
 #[derive(Clone)]
 pub struct SoundCloudClient {
     pub(crate) http: Client,
