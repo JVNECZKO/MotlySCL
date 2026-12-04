@@ -4,7 +4,7 @@
 
 # MotlySCL
 
-**Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows.**
+**Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows &amp; Linux.**
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [Security Policy](SECURITY.md) · [Roadmap](#roadmap-to-v20) · [Website](https://motlysuana.org) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API Source](https://github.com/motly-suana/motly-auth-api)
 
@@ -45,7 +45,7 @@
 
 ## Benchmarks & Footprint
 
-| | **MotlySCL (`v1.7.1`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
+| | **MotlySCL (`v1.7.5`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **5.2 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Open Window / Playback)** | **< 80 MB** (typically `35–78 MB`) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` steady · `< 80 MB` peak while browsing) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB (under 80 MB active window peak), 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (captured on <code>v1.6.0</code>); the <code>v1.7.1</code> native Windows MSVC release binary measures <code>10,563,072</code> bytes / <code>10.07 MiB</code> (<a href="https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc">VirusTotal scan</a>).</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (captured on <code>v1.6.0</code>); see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.5">v1.7.5 Release</a> for verified <code>SHA256SUMS.txt</code> artifacts for both Windows MSVC and Linux AppImage.</sub>
 
 ---
 
@@ -99,19 +99,19 @@ One unified view of MotlySCL's Liquid Glass workspace — **Liked Tracks & Playl
 | Category | Capabilities |
 | :--- | :--- |
 | **Audio Engine** | Streaming disk cache (`64 KB` I/O buffers), AAC 256kbps/160kbps (non-DRM tier streams; **partial Go+**: Widevine/PlayReady CENC tracks play 30s official preview with `PREVIEW 30S` badge), MP3, pure-Rust Ogg Opus, AES-128-CBC HLS & MPEG-TS PES audio extraction, lock-free pre-append async seek, bounded 28-entry LRU artwork cache, resilient WASAPI recovery |
-| **DSP & Controls** | 10-band graphic equalizer (`31 Hz`–`16 kHz`) with Auto-Headroom anti-clip and 8 presets, live `cpal` output device switcher, playback speed (`0.50x`–`2.00x`), Shuffle, Repeat Off/All/One |
-| **Library, Search & Profiles** | Track & **Artists / Users** search with pagination, full **Artist Profile** view (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, Follow toggle), Liked Tracks with instant filter and Like/Unlike sync, Playlists grid and shared detail hero, editable playback Queue |
-| **Appearance & Language** | Bilingual interface (**English** default / **Tiếng Việt** live switcher), Liquid Glass floating islands (`20px`/`22px` radii, specular rims, smooth transitions), animated 3-color drifting cover backdrop (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, brightness slider, Dynamic cover-extracted or fixed accent colors, Compact/Cozy row density, frameless titlebar |
-| **Windows Integration** | Zero-spin System Tray (`ControlFlow::Wait`, GPU texture release & working-set trim on hide) with minimize-on-close, global hardware Media Keys & Windows SMTC overlay, custom embedded `.exe` icon, portable `config.json` mode, automatic `crash.log` diagnostics |
+| **DSP & Controls** | 10-band graphic equalizer (`31 Hz`–`16 kHz`) with Auto-Headroom anti-clip, 8 built-in presets + **user custom presets** (save/rename/delete), live `cpal` output device switcher with system default hot-plug detection, playback speed (`0.50x`–`2.00x`), Shuffle, Repeat Off/All/One |
+| **Library, Search & Profiles** | Track & **Artists / Users** search with pagination, full **Artist Profile** view (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, Follow toggle), Liked Tracks with memoized instant filter and Like/Unlike sync, Playlists grid and shared detail hero, editable playback Queue |
+| **Appearance & Language** | Bilingual interface (**English** default / **Tiếng Việt** live switcher), Liquid Glass floating islands (`20px`/`22px` radii, specular rims, smooth transitions), animated 3-color drifting cover backdrop (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, brightness slider, Dynamic cover-extracted or fixed accent colors, Compact/Cozy row density, frameless titlebar (Windows) |
+| **Windows & Linux Integration** | Zero-spin System Tray (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet` trim + Linux `StatusNotifierItem`/`ksni`), minimize-on-close, global hardware Media Keys (`SMTC` on Windows / `MPRIS D-Bus` on Linux), bundled `Noto Sans` for Linux Vietnamese rendering, `Windows DPAPI` & Linux `Secret Service` encryption, resilient `.json.bak` config recovery |
 
 ---
 
 ## Quick Start
 
-1. Download `motly-scl.exe` from the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) (single portable Windows x64 MSVC executable, no installer required — verify with `SHA256SUMS.txt` or inspect the [VirusTotal Report](https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc)).
-2. Run `motly-scl.exe`. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
+1. Download `motly-scl.exe` (Windows x64 MSVC) or `MotlySCL-x86_64.AppImage` (Linux x86_64) from the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against `SHA256SUMS.txt`.
+2. Run `motly-scl.exe` on Windows, or `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` on Linux. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
 
-Linux x86_64 AppImages are available from the **Actions → Linux AppImage** workflow. Download `MotlySCL-x86_64.AppImage`, make it executable (`chmod +x MotlySCL-x86_64.AppImage`), then launch it. Linux builds support X11/Wayland, system window decorations and resizing, MPRIS controls, and StatusNotifier tray integration where available. Noto Sans is embedded in the Linux binary so Vietnamese glyphs render consistently across distributions. On Wayland sessions with XWayland available, MotlySCL uses XWayland by default for reliable window resizing; set `MOTLY_FORCE_WAYLAND=1` to force native Wayland. The audio output defaults to the system device and reopens when the default route changes. Credentials are stored through Secret Service (GNOME Keyring or KWallet); without it, credentials are not persisted.
+Linux AppImages support X11/Wayland, native window decorations and resizing, **MPRIS D-Bus** media controls, **StatusNotifier (`ksni`)** system tray, automatic default audio route switching, and embedded `Noto Sans` for crisp Vietnamese rendering across distributions. On Wayland sessions with XWayland available, MotlySCL defaults to XWayland for reliable window resizing (`MOTLY_FORCE_WAYLAND=1` opts into native Wayland). Credentials on Linux are stored via **Secret Service** (GNOME Keyring / KWallet); if unavailable, settings still persist while credentials stay in-memory only for the session.
 
 ### Signing In (Browser-Guided Login & Motly Auth API)
 
@@ -144,17 +144,16 @@ MotlySCL is built to be auditable end-to-end across both the desktop client and 
 
 Inspired by leading native desktop music players like [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) and [`soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod):
 
-### `v1.7` — Security, Rich Presence & Compact Mode
-- [x] **Windows DPAPI Token Encryption (`v1.7.0` / `v1.7.1`):** Encrypt stored `oauth_token` and `oauth_session_id` in `config.json` via **Windows DPAPI** (`CryptProtectData`) bound to the current Windows user. Linux `v1.8.0` stores credentials in Secret Service. Native Windows MSVC CI release builds + `PREVIEW 30S` handling for Widevine CENC Go+ previews shipped in `v1.7.1`.
+### `v1.7` — Security, Linux AppImage, Rich Presence & Compact Mode
+- [x] **Windows DPAPI & Linux Secret Service (`v1.7.0`–`v1.7.5`):** Encrypt stored `oauth_token` and `oauth_session_id` via **Windows DPAPI** (`CryptProtectData`) on Windows and **Secret Service** (`org.motlysuana.MotlySCL`) on Linux, with `0o600`/`O_EXCL` temp cookie import, strict host pinning, native Windows MSVC CI release builds, `PREVIEW 30S` handling, and custom EQ presets.
+- [x] **Native Linux x86_64 AppImage (`v1.7.5`):** Pure Rust X11/Wayland support (`egui`/`winit`/`glutin`/`cpal`), **MPRIS D-Bus** media controls, **`ksni` StatusNotifierItem** tray, automatic default audio route switching, and bundled Noto Sans fonts.
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Live Discord track status (cover art, artist, elapsed/remaining timestamps) and opt-in playback scrobbling.
 - [ ] **Compact Mini Player & Remappable Hotkeys:** Always-on-top mini bar / hover corner pill (`Ctrl+M`) and customizable global shortcuts in Settings.
 
-### `v1.8.0` — Linux Release (Unreleased)
-- [x] **Linux x86_64 AppImage:** X11 & Wayland, **MPRIS D-Bus** media controls, `StatusNotifierItem` tray, and Secret Service credentials. `.deb` and `.rpm` packages remain planned separately.
+### `v1.8` — Packaging Expansion, macOS & Opt-In Updater
+- [ ] **Linux `.deb` / `.rpm` Packages:** Native distro packages alongside the existing `x86_64.AppImage` artifact.
+- [ ] **Native macOS Builds (`.app` Universal):** Menu bar tray controls, macOS Keychain storage, and native `MPNowPlayingInfoCenter` hardware media key support.
 - [ ] **Opt-In Update Checker:** Non-intrusive release badge inside **About** checking GitHub Releases only when enabled.
-
-### Future — macOS
-- [ ] **Native macOS Builds (`.app` Universal):** Menu bar tray controls and native `MPNowPlayingInfoCenter` hardware media key support.
 
 ### `v1.9` — Playback Depth, Offline Library & Lyrics
 - [ ] **Gapless Playback, Crossfade & Loudness Normalization:** Next-track prefetch for zero-gap transitions, smooth track-end crossfade, ReplayGain / EBU R128 normalization, A-B loop repeat, and Sleep Timer.
@@ -197,6 +196,17 @@ cargo build --release --locked
 
 Output binary: `desktop/target/release/motly-scl.exe`
 
+### Build Natively on Linux
+
+```bash
+sudo apt-get install -y pkg-config libasound2-dev libdbus-1-dev
+cd desktop
+cargo test --locked
+cargo build --release --locked
+```
+
+Output binary: `desktop/target/release/motly-scl`
+
 ### Cross-Compile Windows `.exe` from Linux
 
 ```bash
@@ -209,6 +219,18 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
 Output binary: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
+
+---
+
+## Contributors
+
+Thanks to everyone helping improve MotlySCL — commit history and GitHub Contributors automatically credit every merged PR:
+
+- **[@bnhminh1010](https://github.com/bnhminh1010)** — Native Linux x86_64 AppImage port (MPRIS D-Bus, `ksni` tray, Secret Service storage, bundled Noto Sans) plus 20 security, audio, and config hardening fixes ([PR #1](https://github.com/motly-suana/MotlySCL/pull/1))
+
+<a href="https://github.com/motly-suana/MotlySCL/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=motly-suana/MotlySCL" alt="MotlySCL Contributors" />
+</a>
 
 ---
 

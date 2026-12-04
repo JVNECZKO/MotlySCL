@@ -4,7 +4,7 @@
 
 # MotlySCL
 
-**Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows.**
+**Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows &amp; Linux.**
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md) · [Lộ trình v2.0](#l%E1%BB%99-tr%C3%ACnh-ph%C3%A1t-tri%E1%BB%83n-t%E1%BB%9Bi-v20) · [Trang chủ](https://motlysuana.org) · [Tải bản phát hành mới nhất](https://github.com/motly-suana/MotlySCL/releases/latest) · [Mã nguồn Auth API](https://github.com/motly-suana/motly-auth-api)
 
@@ -45,7 +45,7 @@
 
 ## Đo đạc hiệu năng & Mức chiếm tài nguyên
 
-| | **MotlySCL (`v1.7.1`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
+| | **MotlySCL (`v1.7.5`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
 | :--- | :--- | :--- | :--- |
 | **RAM (Thu nhỏ xuống Khay hệ thống)** | **5.2 MB** (`0%` CPU) | Tiến trình trình duyệt vẫn chạy nền | Runtime Chromium / WebView2 vẫn thường trực |
 | **RAM (Khi mở cửa sổ / Phát nhạc)** | **Dưới 80 MB** (thường `35–78 MB`) | Nguyên tab trình duyệt + JS VM + media stack | Tiến trình trình duyệt nhúng + âm thanh |
@@ -58,7 +58,7 @@
 | **Ẩn xuống Khay hệ thống** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="Mức RAM MotlySCL khi ẩn xuống khay hệ thống: 5.2 MB, 0% CPU" width="686" /> |
 | **Đang phát nhạc** (`35.2 MB` tĩnh · `< 80 MB` đỉnh khi cuộn UI) | <img src="docs/ram-playing.png" alt="Mức RAM MotlySCL khi đang phát nhạc: 35.2 MB (dưới 80 MB khi mở cửa sổ), 0% CPU" width="685" /> |
 
-<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>); tệp phát hành <code>v1.7.1</code> biên dịch native bằng Windows MSVC nặng <code>10,563,072</code> byte / <code>10.07 MiB</code> (<a href="https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc">Kết quả VirusTotal</a>).</sub>
+<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>); xem <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.5">Release v1.7.5</a> kèm tệp <code>SHA256SUMS.txt</code> cho cả bản Windows MSVC và Linux AppImage.</sub>
 
 ---
 
@@ -99,19 +99,19 @@ Tổng hợp 4 khu vực chính trong cùng không gian **Liquid Glass** — **T
 | Nhóm tính năng | Chi tiết |
 | :--- | :--- |
 | **Bộ phát âm thanh** | Streaming qua bộ đệm đĩa (`64 KB`), AAC 256kbps/160kbps (luồng không DRM; **hỗ trợ một phần Go+**: bài khóa Widevine/PlayReady CENC phát thử 30s kèm nhãn `PREVIEW 30S`), MP3, Ogg Opus thuần Rust, giải mã AES-128-CBC `encrypted-hls` & MPEG-TS PES, tua bất đồng bộ chống mất tiếng hoàn toàn, LRU cache ảnh bìa 28 mục, tự khôi phục thiết bị WASAPI |
-| **DSP & Điều khiển** | Equalizer 10 dải (`31 Hz`–`16 kHz`) kèm Auto-Headroom và 8 preset, chọn thiết bị đầu ra `cpal` trực tiếp, tốc độ phát (`0.50x`–`2.00x`), Phát ngẫu nhiên (Shuffle), Lặp lại (Off / All / One) |
-| **Thư viện, Tìm kiếm & Profile** | Tìm kiếm bài hát & **Nghệ sĩ / Người dùng** có phân trang, trang **Hồ sơ Nghệ sĩ** (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, nút Follow), danh sách Liked Tracks lọc nhanh & đồng bộ Thích/Bỏ thích, duyệt Playlists/Albums, quản lý hàng đợi Queue |
-| **Giao diện & Ngôn ngữ** | Hỗ trợ song ngữ (**English** mặc định / **Tiếng Việt** chuyển tức thì cả menu System Tray), các khối nổi Liquid Glass (`20px`/`22px`, viền phản chiếu, chuyển động mượt), nền chuyển động 3 màu theo ảnh bìa (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, thanh chỉnh độ sáng, màu nhấn tự động hoặc cố định, mật độ Compact/Cozy, thanh tiêu đề không viền |
-| **Tích hợp Windows** | System Tray không quay vòng (`ControlFlow::Wait`, giải phóng texture GPU & cắt working set khi ẩn), ẩn khi bấm đóng, hỗ trợ phím Media phần cứng & Windows SMTC, biểu tượng nhúng trực tiếp vào `.exe`, chế độ Portable qua `config.json`, nhật ký lỗi `crash.log` |
+| **DSP & Điều khiển** | Equalizer 10 dải (`31 Hz`–`16 kHz`) kèm Auto-Headroom, 8 preset mặc định + **preset tự tạo của người dùng** (lưu/đổi tên/xóa), chọn thiết bị đầu ra `cpal` kèm tự nối lại khi đổi thiết bị mặc định, tốc độ phát (`0.50x`–`2.00x`), Phát ngẫu nhiên (Shuffle), Lặp lại (Off / All / One) |
+| **Thư viện, Tìm kiếm & Profile** | Tìm kiếm bài hát & **Nghệ sĩ / Người dùng** có phân trang, trang **Hồ sơ Nghệ sĩ** (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, nút Follow), danh sách Liked Tracks lọc tức thì (memoized) & đồng bộ Thích/Bỏ thích, duyệt Playlists/Albums, quản lý hàng đợi Queue |
+| **Giao diện & Ngôn ngữ** | Hỗ trợ song ngữ (**English** mặc định / **Tiếng Việt** chuyển tức thì cả menu System Tray), các khối nổi Liquid Glass (`20px`/`22px`, viền phản chiếu, chuyển động mượt), nền chuyển động 3 màu theo ảnh bìa (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, thanh chỉnh độ sáng, màu nhấn tự động hoặc cố định, mật độ Compact/Cozy, thanh tiêu đề không viền (Windows) |
+| **Tích hợp Windows & Linux** | System Tray không quay vòng (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet` + Linux `StatusNotifierItem`/`ksni`), ẩn khi bấm đóng, phím Media phần cứng (`SMTC` trên Windows / `MPRIS D-Bus` trên Linux), nhúng `Noto Sans` tiếng Việt cho Linux, mã hóa `Windows DPAPI` & Linux `Secret Service`, tự sao lưu `.json.bak` cho cấu hình |
 
 ---
 
 ## Hướng dẫn sử dụng nhanh
 
-1. Tải tệp `motly-scl.exe` tại trang [Releases](https://github.com/motly-suana/MotlySCL/releases/latest) (một tệp chạy Windows x64 MSVC duy nhất, không cần cài đặt — kiểm tra chéo với `SHA256SUMS.txt` hoặc xem [Kết quả quét VirusTotal](https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc)).
-2. Mở `motly-scl.exe`. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe các luồng không DRM theo quyền tài khoản SoundCloud của bạn (**hỗ trợ một phần Go+**: bài Go+ không khóa CENC phát full 256kbps; bài khóa Widevine/PlayReady CENC phát thử 30s chính chủ kèm nhãn `PREVIEW 30S`).
+1. Tải tệp `motly-scl.exe` (Windows x64 MSVC) hoặc `MotlySCL-x86_64.AppImage` (Linux x86_64) tại trang [Releases](https://github.com/motly-suana/MotlySCL/releases/latest) và kiểm tra chéo với `SHA256SUMS.txt`.
+2. Mở `motly-scl.exe` trên Windows, hoặc chạy `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` trên Linux. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe các luồng không DRM theo quyền tài khoản SoundCloud của bạn (**hỗ trợ một phần Go+**: bài Go+ không khóa CENC phát full 256kbps; bài khóa Widevine/PlayReady CENC phát thử 30s chính chủ kèm nhãn `PREVIEW 30S`).
 
-Bản AppImage Linux x86_64 có trong workflow **Actions → Linux AppImage**. Tải `MotlySCL-x86_64.AppImage`, cấp quyền chạy (`chmod +x MotlySCL-x86_64.AppImage`) rồi mở tệp. Bản Linux hỗ trợ X11/Wayland, viền cửa sổ hệ thống có thể thu phóng, điều khiển MPRIS và khay StatusNotifier nếu desktop có cung cấp. Noto Sans được nhúng trực tiếp trong binary Linux để tiếng Việt hiển thị nhất quán trên mọi bản phân phối. Trong phiên Wayland có XWayland, MotlySCL mặc định dùng XWayland để cửa sổ thu phóng ổn định; đặt `MOTLY_FORCE_WAYLAND=1` để ép dùng Wayland native. Thiết bị âm thanh mặc định theo hệ thống và tự mở lại khi tuyến âm thanh mặc định thay đổi. Token được lưu qua Secret Service (GNOME Keyring hoặc KWallet); nếu dịch vụ không sẵn sàng, ứng dụng không lưu token.
+Bản Linux AppImage hỗ trợ X11/Wayland, viền cửa sổ hệ thống thu phóng chuẩn, điều khiển media **MPRIS D-Bus**, khay **StatusNotifier (`ksni`)**, tự động mở lại âm thanh khi đổi thiết bị mặc định, và nhúng sẵn font `Noto Sans` để hiển thị tiếng Việt sắc nét. Trên phiên Wayland có XWayland, MotlySCL mặc định chạy XWayland để resize ổn định (đặt `MOTLY_FORCE_WAYLAND=1` nếu muốn ép dùng Wayland native). Token trên Linux được lưu qua **Secret Service** (GNOME Keyring / KWallet); nếu dịch vụ chưa bật, app vẫn lưu toàn bộ cài đặt bình thường và chỉ giữ phiên đăng nhập trong RAM.
 
 ### Đăng nhập (Phân theo trình duyệt & Motly Auth API)
 
@@ -144,17 +144,16 @@ MotlySCL được thiết kế để cộng đồng có thể kiểm chứng ho�
 
 Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) và [`soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) để mở rộng hệ sinh thái thuần Rust:
 
-### `v1.7` — Bảo mật cục bộ, Discord RPC & Mini Player
-- [x] **Mã hóa token bằng Windows DPAPI (`v1.7.0` / `v1.7.1`):** Tự động mã hóa `oauth_token` và `oauth_session_id` trong `config.json` bằng **Windows DPAPI** (`CryptProtectData`) gắn với người dùng Windows hiện tại. Bản Linux `v1.8.0` lưu thông tin đăng nhập qua Secret Service. Bản `v1.7.1` bổ sung build native Windows MSVC và phát thử `PREVIEW 30S` rõ ràng cho bài Go+ khóa Widevine CENC.
+### `v1.7` — Bảo mật cục bộ, Linux AppImage, Discord RPC & Mini Player
+- [x] **Mã hóa Windows DPAPI & Linux Secret Service (`v1.7.0`–`v1.7.5`):** Tự động mã hóa `oauth_token` và `oauth_session_id` bằng **Windows DPAPI** (`CryptProtectData`) trên Windows và **Secret Service** (`org.motlysuana.MotlySCL`) trên Linux, kèm sao chép cookie tạm `O_EXCL`/`0o600`, khóa host chặt, build native Windows MSVC, `PREVIEW 30S` và custom EQ presets.
+- [x] **Bản Linux x86_64 AppImage (`v1.7.5`):** Chạy thuần X11 / Wayland (`egui`/`winit`/`glutin`/`cpal`), điều khiển media **MPRIS D-Bus**, khay **`ksni` StatusNotifierItem**, tự chuyển đổi thiết bị âm thanh mặc định và nhúng sẵn Noto Sans.
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Hiển thị bài đang nghe, ảnh bìa và thời gian thực lên Discord cùng hỗ trợ scrobble tùy chọn.
 - [ ] **Chế độ Mini Player & Tùy biến phím tắt toàn cục:** Thanh phát thu gọn nổi trên màn hình (`Ctrl+M`) và cài đặt lại tổ hợp phím tắt hệ thống.
 
-### `v1.8.0` — Bản Linux (Chưa phát hành)
-- [x] **Linux x86_64 AppImage:** Hỗ trợ X11/Wayland, điều khiển media **MPRIS D-Bus**, khay `StatusNotifierItem` và lưu thông tin đăng nhập qua Secret Service. Gói `.deb`/`.rpm` vẫn nằm trong kế hoạch riêng.
+### `v1.8` — Mở rộng gói cài đặt, macOS & Opt-in Updater
+- [ ] **Gói `.deb` / `.rpm` cho Linux:** Đóng gói cài đặt distro song song với bản `x86_64.AppImage` hiện có.
+- [ ] **Bản macOS (`.app` Universal):** Hỗ trợ thanh menu, macOS Keychain và phím media chuẩn `MPNowPlayingInfoCenter`.
 - [ ] **Thông báo cập nhật tùy chọn (Opt-in):** Kiểm tra phiên bản mới từ GitHub Releases ngay trong mục About khi người dùng bật.
-
-### Tương lai — macOS
-- [ ] **Bản macOS (`.app` Universal):** Hỗ trợ thanh menu và phím media chuẩn `MPNowPlayingInfoCenter`.
 
 ### `v1.9` — Trình phát nâng cao, Lưu Offline & Lời bài hát
 - [ ] **Gapless Playback, Crossfade & Chuẩn hóa âm lượng:** Nạp trước bài kế tiếp phát liền mạch không ngắt quãng, chuyển bài mượt crossfade, cân bằng âm lượng ReplayGain / EBU R128, lặp đoạn A-B và hẹn giờ tắt (Sleep Timer).
@@ -197,6 +196,17 @@ cargo build --release --locked
 
 Tệp thực thi đầu ra: `desktop/target/release/motly-scl.exe`
 
+### Biên dịch trực tiếp trên Linux
+
+```bash
+sudo apt-get install -y pkg-config libasound2-dev libdbus-1-dev
+cd desktop
+cargo test --locked
+cargo build --release --locked
+```
+
+Tệp thực thi đầu ra: `desktop/target/release/motly-scl`
+
 ### Cross-compile tệp `.exe` cho Windows từ Linux
 
 ```bash
@@ -209,6 +219,18 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
 Tệp thực thi đầu ra: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
+
+---
+
+## Đóng góp (Contributors)
+
+Cảm ơn các thành viên đã cùng đóng góp cho MotlySCL — mọi PR được gộp đều giữ nguyên tác giả commit và hiển thị trực tiếp trong mục Contributors của GitHub:
+
+- **[@bnhminh1010](https://github.com/bnhminh1010)** — Đưa MotlySCL lên Linux x86_64 AppImage (MPRIS D-Bus, khay hệ thống `ksni`, Secret Service, nhúng font Noto Sans) cùng 20 bản vá bảo mật, âm thanh và cấu hình ([PR #1](https://github.com/motly-suana/MotlySCL/pull/1))
+
+<a href="https://github.com/motly-suana/MotlySCL/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=motly-suana/MotlySCL" alt="Đội ngũ đóng góp MotlySCL" />
+</a>
 
 ---
 
