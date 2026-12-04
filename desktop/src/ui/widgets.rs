@@ -129,12 +129,12 @@ pub fn paint_liquid_glass_panel(
         painter.add(Shape::mesh(mesh));
     }
 
-    // Crisp 1px outer glass rim + inner soft highlight + top bright edge chord
-    painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, glass(0.13)), StrokeKind::Inside);
+    // Subtle outer glass rim and top edge so large panels do not look outlined.
+    painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, glass(0.09)), StrokeKind::Inside);
     if rect.width() > r * 2.2 {
         painter.line_segment(
             [pos2(rect.left() + r, rect.top() + 1.0), pos2(rect.right() - r, rect.top() + 1.0)],
-            Stroke::new(1.0_f32, glass(0.22)),
+            Stroke::new(1.0_f32, glass(0.11)),
         );
     }
 }
@@ -160,14 +160,14 @@ pub fn paint_liquid_glass_card(
     painter.rect_filled(rect, cr, fill);
     let rim = match accent {
         Some(acc) => with_alpha(acc, 0.36 + 0.24 * hover_t),
-        None => glass(0.11 + 0.08 * hover_t),
+        None => glass(0.08 + 0.06 * hover_t),
     };
     painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, rim), StrokeKind::Inside);
     let r = radius as f32;
     if rect.width() > r * 2.2 {
         painter.line_segment(
             [pos2(rect.left() + r, rect.top() + 1.0), pos2(rect.right() - r, rect.top() + 1.0)],
-            Stroke::new(1.0_f32, glass(0.18 + 0.08 * hover_t)),
+            Stroke::new(1.0_f32, glass(0.10 + 0.05 * hover_t)),
         );
     }
 }

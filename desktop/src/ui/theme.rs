@@ -180,6 +180,39 @@ pub fn apply_theme(ctx: &egui::Context) {
 }
 
 fn try_insert_font(defs: &mut FontDefinitions, key: &str, paths: &[&str]) -> bool {
+    // AppImages can bundle Noto Sans at this stable relative path. Arch-based
+    // systems (including CachyOS) also use /usr/share/fonts/noto rather than
+    // Debian's /usr/share/fonts/truetype/noto directory.
+    let filenames: &[&str] = match key {
+        "ui_regular" => &["NotoSans-Regular.ttf", "NotoSans-Regular.ttc"],
+        "ui_semibold" => &["NotoSans-Medium.ttf", "NotoSans-Medium.ttc"],
+        "ui_bold" => &["NotoSans-Bold.ttf", "NotoSans-Bold.ttc"],
+        _ => &[],
+    };
+    let mut roots = Vec::new();
+    if let Some(appdir) = std::env::var_os("APPDIR") {
+        roots.push(std::path::PathBuf::from(appdir).join("usr/share/fonts/noto"));
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(bin_dir) = executable.parent() {
+            roots.push(bin_dir.join("../share/fonts/noto"));
+        }
+    }
+    roots.extend([
+        std::path::PathBuf::from("/usr/share/fonts/noto"),
+        std::path::PathBuf::from("/usr/share/fonts/truetype/noto"),
+        std::path::PathBuf::from("/usr/share/fonts/opentype/noto"),
+    ]);
+    for root in roots {
+        for filename in filenames {
+            if let Ok(bytes) = std::fs::read(root.join(filename)) {
+                defs.font_data
+                    .insert(key.to_string(), FontData::from_owned(bytes).into());
+                return true;
+            }
+        }
+    }
+
     for path in paths {
         if let Ok(bytes) = std::fs::read(path) {
             defs.font_data
@@ -200,6 +233,7 @@ fn load_system_fonts(ctx: &egui::Context) {
             r"C:\Windows\Fonts\segoeui.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
             "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttc",
+            "/usr/share/fonts/TTF/NotoSans-Regular.ttf",
             "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -211,6 +245,7 @@ fn load_system_fonts(ctx: &egui::Context) {
         &[
             r"C:\Windows\Fonts\seguisb.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf",
+            "/usr/share/fonts/TTF/NotoSans-Medium.ttf",
             "/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -227,6 +262,7 @@ fn load_system_fonts(ctx: &egui::Context) {
             &[
                 r"C:\Windows\Fonts\segoeuib.ttf",
                 "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                "/usr/share/fonts/TTF/NotoSans-Bold.ttf",
                 "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
                 "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             ],

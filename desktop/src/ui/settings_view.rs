@@ -663,29 +663,31 @@ fn render_appearance_tab(
                 });
             });
 
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(s.frameless_title)
-                            .font(semibold(13.5))
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(s.frameless_sub)
-                                .font(regular(12.0))
-                                .color(TEXT_SECONDARY),
-                        )
-                        .wrap(),
-                    );
+            if cfg!(target_os = "windows") {
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new(s.frameless_title)
+                                .font(semibold(13.5))
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(s.frameless_sub)
+                                    .font(regular(12.0))
+                                    .color(TEXT_SECONDARY),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if toggle_switch(ui, "frameless_tb", &mut config.frameless_titlebar, accent) {
+                            action.config_changed = true;
+                        }
+                    });
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if toggle_switch(ui, "frameless_tb", &mut config.frameless_titlebar, accent) {
-                        action.config_changed = true;
-                    }
-                });
-            });
+            }
         },
     );
 }

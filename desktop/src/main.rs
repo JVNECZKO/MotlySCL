@@ -80,7 +80,7 @@ fn main() -> Result<(), String> {
         .build()
         .expect("failed to build Tokio runtime");
 
-    let frameless_win = cfg.frameless_titlebar
+    let frameless_win = (cfg!(target_os = "windows") && cfg.frameless_titlebar)
         || (cfg!(feature = "demo-capture") && std::env::var_os("MOTLY_DEMO_VIEW").is_some());
 
     let win_cfg = platform::NativeWindowConfig {

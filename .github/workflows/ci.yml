@@ -8,7 +8,7 @@ on:
 
 jobs:
   check:
-    name: Rust Test, Clippy & Windows Target Check
+    name: Rust Test, Clippy & Platform Checks
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -18,7 +18,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install MinGW-w64 & ALSA headers
+      - name: Install Linux and Windows build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mingw-w64 pkg-config libasound2-dev
 
       - name: Install Rust stable with Windows GNU target
@@ -40,3 +40,6 @@ jobs:
 
       - name: Check Windows target compilation
         run: cargo check --locked --target x86_64-pc-windows-gnu
+
+      - name: Check Linux target compilation
+        run: cargo check --locked --target x86_64-unknown-linux-gnu

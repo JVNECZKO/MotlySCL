@@ -1,0 +1,53 @@
+name: Linux AppImage
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    name: Build x86_64 AppImage
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev fonts-noto-core wget file
+      - name: Build Linux binary
+        working-directory: desktop
+        run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+      - name: Create AppImage
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/fonts/noto AppDir/usr/share/icons/hicolor/256x256/apps AppDir/usr/share/licenses/fonts-noto-core
+          install -m 755 desktop/target/x86_64-unknown-linux-gnu/release/motly-scl AppDir/usr/bin/motly-scl
+          install -m 644 desktop/motly-scl.desktop AppDir/usr/share/applications/motly-scl.desktop
+          install -m 644 desktop/assets/icon.png AppDir/usr/share/icons/hicolor/256x256/apps/motly-scl.png
+          install -m 644 /usr/share/fonts/truetype/noto/NotoSans-Regular.ttf AppDir/usr/share/fonts/noto/
+          install -m 644 /usr/share/fonts/truetype/noto/NotoSans-Medium.ttf AppDir/usr/share/fonts/noto/
+          install -m 644 /usr/share/fonts/truetype/noto/NotoSans-Bold.ttf AppDir/usr/share/fonts/noto/
+          install -m 644 /usr/share/doc/fonts-noto-core/copyright AppDir/usr/share/licenses/fonts-noto-core/copyright
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage -O linuxdeploy.AppImage
+          wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage -O linuxdeploy-plugin-appimage-x86_64.AppImage
+          chmod +x linuxdeploy.AppImage linuxdeploy-plugin-appimage-x86_64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 ./linuxdeploy.AppImage --appdir AppDir --executable AppDir/usr/bin/motly-scl --desktop-file AppDir/usr/share/applications/motly-scl.desktop --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/motly-scl.png --output appimage
+          mv MotlySCL*.AppImage MotlySCL-x86_64.AppImage
+          chmod +x MotlySCL-x86_64.AppImage
+          sha256sum MotlySCL-x86_64.AppImage > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotlySCL-x86_64-AppImage
+          path: |
+            MotlySCL-x86_64.AppImage
+            SHA256SUMS.txt

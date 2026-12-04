@@ -5,10 +5,11 @@
 //! `dpapi:v1:<base64>`.
 
 pub const DPAPI_PREFIX: &str = "dpapi:v1:";
+const SECRET_SERVICE_PREFIX: &str = "secret-service:v1:";
 
 /// Returns `true` when `value` already carries a Windows DPAPI envelope prefix.
 pub fn is_protected_secret(value: &str) -> bool {
-    value.starts_with(DPAPI_PREFIX)
+    value.starts_with(DPAPI_PREFIX) || value.starts_with(SECRET_SERVICE_PREFIX)
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -229,9 +230,90 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
 mod imp {
-    use super::is_protected_secret;
+    use super::SECRET_SERVICE_PREFIX;
+    #[cfg(test)]
+    use keyring as _;
+    #[cfg(not(test))]
+    use keyring::Entry;
+    #[cfg(test)]
+    use std::collections::HashMap;
+    #[cfg(test)]
+    use std::sync::Mutex;
+    #[cfg(test)]
+    static TEST_STORE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, String>>,
+    > = std::sync::OnceLock::new();
+
+    fn entry_name(plaintext: &str) -> &'static str {
+        if plaintext.starts_with("sid_") {
+            "oauth_session_id"
+        } else {
+            "oauth_token"
+        }
+    }
+
+    #[cfg(test)]
+    fn store(name: &str, value: &str) -> Result<(), String> {
+        if value == "2-secret-service-fail" {
+            return Err("simulated Secret Service outage".to_string());
+        }
+        TEST_STORE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_string(), value.to_string());
+        Ok(())
+    }
+
+    #[cfg(not(test))]
+    fn store(name: &str, value: &str) -> Result<(), String> {
+        Entry::new("org.motlysuana.MotlySCL", name)
+            .map_err(|e| format!("Secret Service unavailable: {e}"))?
+            .set_password(value)
+            .map_err(|e| format!("Could not save credential to Secret Service: {e}"))
+    }
+
+    #[cfg(test)]
+    fn load(name: &str) -> Result<String, String> {
+        TEST_STORE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .cloned()
+            .ok_or_else(|| "Credential not found in test Secret Service".to_string())
+    }
+
+    #[cfg(not(test))]
+    fn load(name: &str) -> Result<String, String> {
+        Entry::new("org.motlysuana.MotlySCL", name)
+            .map_err(|e| format!("Secret Service unavailable: {e}"))?
+            .get_password()
+            .map_err(|e| format!("Could not read credential from Secret Service: {e}"))
+    }
+
+    pub fn protect_secret(plaintext: &str) -> Result<String, String> {
+        let name = entry_name(plaintext);
+        store(name, plaintext)?;
+        Ok(format!("{SECRET_SERVICE_PREFIX}{name}"))
+    }
+
+    pub fn unprotect_secret(stored: &str) -> Result<String, String> {
+        if let Some(name) = stored.strip_prefix(SECRET_SERVICE_PREFIX) {
+            return load(name);
+        }
+        if stored.starts_with(super::DPAPI_PREFIX) {
+            return Err("Windows DPAPI secret cannot be decrypted on Linux".to_string());
+        }
+        Ok(stored.to_string())
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+mod imp {
+    use super::{is_protected_secret, SECRET_SERVICE_PREFIX};
 
     pub fn protect_secret(plaintext: &str) -> Result<String, String> {
         Ok(plaintext.to_string())
@@ -239,7 +321,9 @@ mod imp {
 
     pub fn unprotect_secret(stored: &str) -> Result<String, String> {
         if is_protected_secret(stored) {
-            return Err("Windows DPAPI secret cannot be decrypted on non-Windows platform".to_string());
+            return Err(
+                "Windows DPAPI secret cannot be decrypted on non-Windows platform".to_string(),
+            );
         }
         Ok(stored.to_string())
     }
@@ -288,7 +372,10 @@ mod tests {
     fn detects_dpapi_prefix_and_handles_legacy_plaintext() {
         assert!(is_protected_secret("dpapi:v1:AAAA"));
         assert!(!is_protected_secret("2-raw-token"));
-        assert_eq!(unprotect_secret("2-legacy-token").as_deref(), Ok("2-legacy-token"));
+        assert_eq!(
+            unprotect_secret("2-legacy-token").as_deref(),
+            Ok("2-legacy-token")
+        );
         assert!(unprotect_secret("dpapi:v1:not-valid-cipher!!!").is_err());
     }
 }

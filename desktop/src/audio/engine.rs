@@ -111,6 +111,14 @@ pub fn list_output_devices() -> Vec<String> {
     names.into_iter().collect()
 }
 
+fn system_default_output_name() -> Option<String> {
+    cpal::default_host()
+        .default_output_device()?
+        .description()
+        .ok()
+        .map(|description| description.name().to_string())
+}
+
 /// Streaming low-RAM audio engine backed by `rodio` + `cpal` + lock-free 10-band EQ.
 ///
 /// Architectural guarantees:
@@ -383,9 +391,25 @@ impl AudioEngine {
                 let mut last_pos_ms = 0u64;
                 let mut last_progress = Instant::now();
                 let mut stall_cooldown = Instant::now();
+                let mut default_output = system_default_output_name();
+                let mut default_output_check = Instant::now();
 
                 loop {
                     std::thread::sleep(Duration::from_millis(WATCHER_INTERVAL_MS));
+
+                    // CPAL does not provide a portable hotplug notification on every host.
+                    // Poll the system route while using "System" so PipeWire/PulseAudio or
+                    // Bluetooth default-device changes reopen the sink without user action.
+                    if default_output_check.elapsed() >= Duration::from_secs(2) {
+                        default_output_check = Instant::now();
+                        let current_default = system_default_output_name();
+                        let using_system_default =
+                            lock_unpoisoned(&engine.selected_device).is_none();
+                        if using_system_default && current_default != default_output {
+                            let _ = engine.audio_tx.send(AudioThreadCmd::Reconnect);
+                        }
+                        default_output = current_default;
+                    }
 
                     if engine.device_reconnected.swap(false, Ordering::Acquire) {
                         engine.reload_on_current_device();
@@ -675,6 +699,11 @@ impl AudioEngine {
         self.seek_gen.fetch_add(1, Ordering::AcqRel);
         *lock_unpoisoned(&self.pending_seek) = None;
         self.abort_active_live();
+        // Do not keep emitting the previous track while the newly selected track
+        // is resolving and buffering; the UI already presents the new queue item.
+        if let Some(player) = lock_unpoisoned(&self.player).as_ref() {
+            player.pause();
+        }
 
         let engine = self.clone();
         let fallback_duration = (req.duration_hint_ms as f64) / 1000.0;

@@ -24,7 +24,9 @@ mod win {
     use super::*;
     use crate::i18n::tr;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+    use tray_icon::{
+        Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    };
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         PostMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE,
@@ -279,7 +281,199 @@ mod win {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use crate::i18n::tr;
+    use std::sync::Mutex;
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{
+        Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    };
+
+    const ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
+
+    pub struct TrayController {
+        _tray: TrayIcon,
+        toggle: MenuItem,
+        play: MenuItem,
+        next: MenuItem,
+        previous: MenuItem,
+        quit: MenuItem,
+        hidden: Arc<AtomicBool>,
+        quit_flag: Arc<AtomicBool>,
+        bg_tx: Arc<Mutex<Option<Sender<BgAction>>>>,
+        lang: Mutex<Language>,
+        playing: AtomicBool,
+    }
+
+    impl TrayController {
+        pub fn init(
+            _hwnd: Option<isize>,
+            action_tx: Sender<TrayAction>,
+            hidden: Arc<AtomicBool>,
+            wake: Arc<dyn Fn() + Send + Sync>,
+        ) -> Option<Self> {
+            let image = image::load_from_memory(ICON_PNG).ok()?.to_rgba8();
+            let (w, h) = image.dimensions();
+            let icon = Icon::from_rgba(image.into_raw(), w, h).ok()?;
+            let labels = tr(Language::English);
+            let menu = Menu::new();
+            let toggle = MenuItem::new(labels.tray_hide, true, None);
+            let play = MenuItem::new(labels.tray_play_pause, true, None);
+            let next = MenuItem::new(labels.tray_next, true, None);
+            let previous = MenuItem::new(labels.tray_prev, true, None);
+            let quit = MenuItem::new(labels.tray_quit, true, None);
+            let (id_toggle, id_play, id_next, id_previous, id_quit) = (
+                toggle.id().clone(),
+                play.id().clone(),
+                next.id().clone(),
+                previous.id().clone(),
+                quit.id().clone(),
+            );
+            let _ = menu.append(&toggle);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&play);
+            let _ = menu.append(&next);
+            let _ = menu.append(&previous);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&quit);
+            let tray = TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_tooltip("MotlySCL")
+                .with_icon(icon)
+                .build()
+                .ok()?;
+            let bg_tx: Arc<Mutex<Option<Sender<BgAction>>>> = Arc::new(Mutex::new(None));
+            let quit_flag = Arc::new(AtomicBool::new(false));
+
+            let hidden_click = hidden.clone();
+            let tx_click = action_tx.clone();
+            let wake_click = wake.clone();
+            TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                {
+                    let action = if hidden_click.load(Ordering::Acquire) {
+                        TrayAction::ShowRequested
+                    } else {
+                        TrayAction::HideRequested
+                    };
+                    let _ = tx_click.send(action);
+                    wake_click();
+                }
+            }));
+
+            let menu_hidden = hidden.clone();
+            let menu_bg = bg_tx.clone();
+            let menu_quit = quit_flag.clone();
+            let menu_wake = wake;
+            MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+                let action = if event.id == id_toggle {
+                    Some(if menu_hidden.load(Ordering::Acquire) {
+                        TrayAction::ShowRequested
+                    } else {
+                        TrayAction::HideRequested
+                    })
+                } else if event.id == id_play {
+                    Some(TrayAction::PlayPause)
+                } else if event.id == id_next {
+                    Some(TrayAction::Next)
+                } else if event.id == id_previous {
+                    Some(TrayAction::Previous)
+                } else if event.id == id_quit {
+                    menu_quit.store(true, Ordering::Release);
+                    Some(TrayAction::Quit)
+                } else {
+                    None
+                };
+                if let Some(action) = action {
+                    let background = menu_hidden.load(Ordering::Acquire)
+                        && action != TrayAction::ShowRequested
+                        && action != TrayAction::HideRequested;
+                    if background {
+                        if let Some(tx) = menu_bg.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                        {
+                            let bg = match action {
+                                TrayAction::PlayPause => Some(BgAction::Toggle),
+                                TrayAction::Next => Some(BgAction::Next),
+                                TrayAction::Previous => Some(BgAction::Previous),
+                                _ => None,
+                            };
+                            if let Some(bg) = bg {
+                                let _ = tx.send(bg);
+                            }
+                        }
+                    } else {
+                        let _ = action_tx.send(action);
+                        menu_wake();
+                    }
+                }
+            }));
+            Some(Self {
+                _tray: tray,
+                toggle,
+                play,
+                next,
+                previous,
+                quit,
+                hidden,
+                quit_flag,
+                bg_tx,
+                lang: Mutex::new(Language::English),
+                playing: AtomicBool::new(false),
+            })
+        }
+
+        pub fn attach_headless_tx(&self, tx: Sender<BgAction>) {
+            *self.bg_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        }
+        pub fn set_language(&self, lang: Language) {
+            *self.lang.lock().unwrap_or_else(|e| e.into_inner()) = lang;
+            let labels = tr(lang);
+            self.toggle
+                .set_text(if self.hidden.load(Ordering::Acquire) {
+                    labels.tray_show
+                } else {
+                    labels.tray_hide
+                });
+            self.play.set_text(if self.playing.load(Ordering::Relaxed) {
+                labels.tray_pause
+            } else {
+                labels.tray_play
+            });
+            self.next.set_text(labels.tray_next);
+            self.previous.set_text(labels.tray_prev);
+            self.quit.set_text(labels.tray_quit);
+        }
+        pub fn hide_now(&self) {
+            self.hidden.store(true, Ordering::Release);
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.toggle.set_text(tr(lang).tray_show);
+        }
+        pub fn mark_shown(&self) {
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.toggle.set_text(tr(lang).tray_hide);
+        }
+        pub fn quit_requested(&self) -> bool {
+            self.quit_flag.load(Ordering::Acquire)
+        }
+        pub fn update_now_playing(&self, _track: Option<(&str, &str)>, playing: bool) {
+            self.playing.store(playing, Ordering::Relaxed);
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.play.set_text(if playing {
+                tr(lang).tray_pause
+            } else {
+                tr(lang).tray_play
+            });
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod stub {
     use super::*;
 
@@ -295,10 +489,8 @@ mod stub {
             hidden: Arc<AtomicBool>,
             _repaint: Arc<dyn Fn() + Send + Sync>,
         ) -> Option<Self> {
-            Some(Self {
-                hidden,
-                quit_flag: Arc::new(AtomicBool::new(false)),
-            })
+            let _ = hidden;
+            None
         }
 
         pub fn attach_headless_tx(&self, _tx: Sender<BgAction>) {}
@@ -319,7 +511,9 @@ mod stub {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub use linux::TrayController;
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub use stub::TrayController;
 #[cfg(target_os = "windows")]
 pub use win::TrayController;

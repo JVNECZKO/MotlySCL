@@ -225,8 +225,9 @@ pub fn extract_smart_token(raw: &str) -> Option<String> {
     // 2. Key-value cookie/JSON extraction (`oauth_token=...` or `"oauth_token":"..."`).
     for key in ["oauth_token=", "oauth_token\":", "access_token\":"] {
         if let Some(pos) = trimmed.find(key) {
-            let rest = trimmed[pos + key.len()..]
-                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ':' | '='));
+            let rest = trimmed[pos + key.len()..].trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | ':' | '=')
+            });
             let val: String = rest
                 .chars()
                 .take_while(|c| !c.is_whitespace() && !matches!(c, ';' | '"' | '\'' | ',' | '}'))
@@ -305,7 +306,7 @@ where
         normalize(&plain)
     } else {
         let normalized = normalize(trimmed)?;
-        if cfg!(target_os = "windows") {
+        if cfg!(any(target_os = "windows", target_os = "linux")) {
             *needs_migration = true;
         }
         Some(normalized)
@@ -327,11 +328,11 @@ impl AppConfig {
             return Self::default();
         };
         let mut cfg: Self = serde_json::from_str(&raw).unwrap_or_default();
-        let mut needs_dpapi_migration = false;
+        let mut needs_secret_migration = false;
         cfg.oauth_token = unprotect_optional_secret(
             cfg.oauth_token.take(),
             normalize_oauth_token,
-            &mut needs_dpapi_migration,
+            &mut needs_secret_migration,
         );
         cfg.oauth_session_id = unprotect_optional_secret(
             cfg.oauth_session_id.take(),
@@ -343,7 +344,7 @@ impl AppConfig {
                     Some(s.to_string())
                 }
             },
-            &mut needs_dpapi_migration,
+            &mut needs_secret_migration,
         );
         cfg.oauth_api_host = cfg
             .oauth_api_host
@@ -353,17 +354,26 @@ impl AppConfig {
         cfg.playback_speed = cfg.playback_speed.clamp(0.5, 2.0);
         cfg.bg_brightness = cfg.bg_brightness.clamp(0.4, 1.6);
         for g in &mut cfg.eq_gains {
-            *g = if g.is_finite() { g.clamp(-12.0, 12.0) } else { 0.0 };
+            *g = if g.is_finite() {
+                g.clamp(-12.0, 12.0)
+            } else {
+                0.0
+            };
         }
-        if needs_dpapi_migration {
-            let _ = cfg.save_to(path);
+        if needs_secret_migration && cfg.save_to(path).is_err() && cfg!(target_os = "linux") {
+            // Keep the active in-memory session, but never leave a legacy plaintext token
+            // on disk when Secret Service is unavailable during migration.
+            let mut sanitized = cfg.clone();
+            sanitized.oauth_token = None;
+            sanitized.oauth_session_id = None;
+            let _ = sanitized.save_to(path);
         }
         cfg
     }
 
     /// Writes configuration atomically via `.tmp` + rename so crashes never corrupt state.
-    /// Sensitive credentials are protected via Windows DPAPI on a cloned payload so in-memory
-    /// tokens remain usable for the active session.
+    /// Sensitive credentials are protected by the platform credential store on a cloned payload
+    /// so in-memory tokens remain usable for the active session.
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -397,6 +407,9 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    // Linux test credentials are stored in one process-wide mock Secret Service,
+    // so serialize config tests that write the same credential slots.
+    static SECRET_CONFIG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn normalize_oauth_token_handles_prefixes_quotes_and_whitespace() {
@@ -424,8 +437,10 @@ mod tests {
             Some("2-298612-123456-AbCdEfGh")
         );
         assert_eq!(
-            extract_smart_token(r#"curl -H "Authorization: OAuth 2-111-222-Xyz12345" https://api-v2.soundcloud.com"#)
-                .as_deref(),
+            extract_smart_token(
+                r#"curl -H "Authorization: OAuth 2-111-222-Xyz12345" https://api-v2.soundcloud.com"#
+            )
+            .as_deref(),
             Some("2-111-222-Xyz12345")
         );
         assert_eq!(
@@ -436,6 +451,9 @@ mod tests {
 
     #[test]
     fn config_roundtrip_save_and_load_atomic() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("motly_cfg_{}_{}", std::process::id(), seq));
         let path = dir.join("config.json");
@@ -472,8 +490,12 @@ mod tests {
 
     #[test]
     fn legacy_v1_config_deserializes_with_safe_defaults() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("motly_cfg_old_{}_{}", std::process::id(), seq));
+        let dir =
+            std::env::temp_dir().join(format!("motly_cfg_old_{}_{}", std::process::id(), seq));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
         fs::write(
@@ -490,6 +512,35 @@ mod tests {
         assert_eq!(loaded.backdrop_style, BackdropStyle::Kawarp);
         assert_eq!(loaded.language, Language::English);
         assert_eq!(loaded.oauth_api_host, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn legacy_plaintext_is_removed_if_secret_service_migration_fails() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "motly_cfg_keyring_fail_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{"oauth_token":"2-secret-service-fail","volume":0.8}"#,
+        )
+        .unwrap();
+
+        let loaded = AppConfig::load_from(&path);
+        assert_eq!(loaded.oauth_token.as_deref(), Some("2-secret-service-fail"));
+        let persisted = fs::read_to_string(&path).unwrap();
+        assert!(!persisted.contains("2-secret-service-fail"));
+        assert!(persisted.contains("\"oauth_token\": null"));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -514,8 +565,12 @@ mod tests {
 
     #[test]
     fn config_persists_language_and_oauth_api_host_atomically() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("motly_cfg_i18n_{}_{}", std::process::id(), seq));
+        let dir =
+            std::env::temp_dir().join(format!("motly_cfg_i18n_{}_{}", std::process::id(), seq));
         let path = dir.join("config.json");
 
         let cfg = AppConfig {
@@ -528,7 +583,10 @@ mod tests {
 
         let loaded = AppConfig::load_from(&path);
         assert_eq!(loaded.oauth_session_id.as_deref(), Some("sid_motly_1"));
-        assert_eq!(loaded.oauth_api_host.as_deref(), Some("https://motlysuana.org"));
+        assert_eq!(
+            loaded.oauth_api_host.as_deref(),
+            Some("https://motlysuana.org")
+        );
         assert_eq!(loaded.language, Language::Vietnamese);
 
         let _ = fs::remove_dir_all(&dir);
@@ -536,8 +594,12 @@ mod tests {
 
     #[test]
     fn legacy_v16_plaintext_and_corrupted_dpapi_tokens_load_gracefully() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("motly_cfg_dpapi_{}_{}", std::process::id(), seq));
+        let dir =
+            std::env::temp_dir().join(format!("motly_cfg_dpapi_{}_{}", std::process::id(), seq));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
 

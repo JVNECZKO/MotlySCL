@@ -80,6 +80,7 @@ pub struct MotlyApp {
 
     active_tab: NavTab,
     settings_tab: SettingsTab,
+    settings_return_page: Option<SettingsReturnPage>,
     login_browser_tab: LoginBrowserTab,
     show_token_plain: bool,
     now_playing_open: bool,
@@ -153,6 +154,13 @@ pub struct MotlyApp {
 
     toast: Option<Toast>,
     explicit_quit: bool,
+}
+
+#[derive(Clone, Copy)]
+struct SettingsReturnPage {
+    tab: NavTab,
+    now_playing_open: bool,
+    profile_view_open: bool,
 }
 
 impl MotlyApp {
@@ -245,7 +253,7 @@ impl MotlyApp {
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
         let has_saved_token = config.oauth_token.is_some() || has_session_auth;
-        let frameless = config.frameless_titlebar;
+        let frameless = cfg!(target_os = "windows") && config.frameless_titlebar;
         let initial_accent = resolve_accent(config.accent_mode, None);
 
         let mut app = Self {
@@ -275,6 +283,7 @@ impl MotlyApp {
                 NavTab::Search
             },
             settings_tab: SettingsTab::Audio,
+            settings_return_page: None,
             login_browser_tab: LoginBrowserTab::default(),
             show_token_plain: false,
             now_playing_open: false,
@@ -743,11 +752,35 @@ impl MotlyApp {
         });
     }
 
+    fn enter_settings(&mut self, tab: SettingsTab) {
+        if self.active_tab != NavTab::Settings {
+            self.settings_return_page = Some(SettingsReturnPage {
+                tab: self.active_tab,
+                now_playing_open: self.now_playing_open,
+                profile_view_open: self.profile_view_open,
+            });
+        }
+        self.now_playing_open = false;
+        self.profile_view_open = false;
+        self.active_tab = NavTab::Settings;
+        self.settings_tab = tab;
+    }
+
+    fn toggle_settings(&mut self, tab: SettingsTab) {
+        if self.active_tab == NavTab::Settings && self.settings_tab == tab {
+            if let Some(page) = self.settings_return_page.take() {
+                self.active_tab = page.tab;
+                self.now_playing_open = page.now_playing_open;
+                self.profile_view_open = page.profile_view_open;
+                return;
+            }
+        }
+        self.enter_settings(tab);
+    }
+
     fn toggle_follow_profile(&mut self, ctx: &egui::Context, target_id: u64, follow: bool) {
         let Some(my_id) = self.user.as_ref().map(|u| u.id) else {
-            self.profile_view_open = false;
-            self.active_tab = NavTab::Settings;
-            self.settings_tab = SettingsTab::Account;
+            self.enter_settings(SettingsTab::Account);
             let msg = tr(self.config.language).toast_signin_to_follow;
             self.show_toast(ctx, ToastKind::Info, msg);
             return;
@@ -982,9 +1015,7 @@ impl MotlyApp {
 
     fn toggle_like(&mut self, ctx: &egui::Context, track_id: u64, now_liked: bool) {
         let Some(uid) = self.user.as_ref().map(|u| u.id) else {
-            self.active_tab = NavTab::Settings;
-            self.settings_tab = SettingsTab::Account;
-            self.now_playing_open = false;
+            self.enter_settings(SettingsTab::Account);
             let msg = tr(self.config.language).toast_signin_to_like;
             self.show_toast(ctx, ToastKind::Info, msg);
             return;
@@ -1675,11 +1706,10 @@ impl NativeApp for MotlyApp {
             self.active_tab = NavTab::Queue;
         }
         if bar_action.open_audio_settings {
-            self.now_playing_open = false;
-            self.profile_view_open = false;
-            self.active_tab = NavTab::Settings;
-            self.settings_tab = SettingsTab::Equalizer;
-            self.output_devices = list_output_devices();
+            self.toggle_settings(SettingsTab::Equalizer);
+            if self.active_tab == NavTab::Settings {
+                self.output_devices = list_output_devices();
+            }
         }
         if let Some(aid) = bar_action.open_artist {
             self.open_profile(aid, false);
@@ -1688,6 +1718,11 @@ impl NativeApp for MotlyApp {
         // ── 3. Floating Rounded Liquid Glass Sidebar ─────────────────────────
         let sidebar_hidden = now_playing_t >= 0.98;
         if !sidebar_hidden {
+            let page_before_sidebar = SettingsReturnPage {
+                tab: self.active_tab,
+                now_playing_open: self.now_playing_open,
+                profile_view_open: self.profile_view_open,
+            };
             let side_action = render_sidebar(
                 ctx,
                 SidebarProps {
@@ -1707,6 +1742,11 @@ impl NativeApp for MotlyApp {
                 },
             );
             if let Some(tab) = side_action.tab_clicked {
+                if tab == NavTab::Settings && page_before_sidebar.tab != NavTab::Settings {
+                    self.settings_return_page = Some(page_before_sidebar);
+                } else if tab != NavTab::Settings {
+                    self.settings_return_page = None;
+                }
                 self.now_playing_open = false;
                 self.profile_view_open = false;
                 if tab == NavTab::Playlists {
@@ -1922,16 +1962,10 @@ impl NativeApp for MotlyApp {
             self.trigger_playlists();
         }
         if main_action.open_account_settings {
-            self.now_playing_open = false;
-            self.profile_view_open = false;
-            self.active_tab = NavTab::Settings;
-            self.settings_tab = SettingsTab::Account;
+            self.toggle_settings(SettingsTab::Account);
         }
         if main_action.start_browser_oauth {
-            self.now_playing_open = false;
-            self.profile_view_open = false;
-            self.active_tab = NavTab::Settings;
-            self.settings_tab = SettingsTab::Account;
+            self.enter_settings(SettingsTab::Account);
             self.login_browser_tab = LoginBrowserTab::ChromiumAndAll;
             self.start_browser_oauth(ctx, OAuthLoginMode::PrimaryWithFallback);
         }
