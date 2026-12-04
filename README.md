@@ -49,8 +49,8 @@
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **5.2 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Active Playback)** | **35.2 MB** (`0%` CPU) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
-| **Windows Download** | **8.52 MiB** (single `.exe`) | Browser required | Full runtime installer |
-| **Installed Disk Size** | **~8.52 MiB** (Portable) | Browser installation + cache | Runtime + bundled web assets |
+| **Windows Download** | **10.07 MiB** (single `.exe`) | Browser required | Full runtime installer |
+| **Installed Disk Size** | **~10.07 MiB** (Portable) | Browser installation + cache | Runtime + bundled web assets |
 | **Runs a Web Browser Inside** | **No** (Native Rust OpenGL) | Yes | Yes |
 
 | State | Windows Task Manager Capture |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` · `0%` CPU) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB, 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (captured on <code>v1.6.0</code>); the latest <code>v1.7.1</code> release binary is built natively with MSVC (see <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Latest Release</a> for exact size and <code>SHA256SUMS.txt</code>).</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (captured on <code>v1.6.0</code>); the <code>v1.7.1</code> native Windows MSVC release binary measures <code>10,563,072</code> bytes / <code>10.07 MiB</code>.</sub>
 
 ---
 
