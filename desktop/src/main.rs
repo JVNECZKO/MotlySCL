@@ -61,7 +61,25 @@ fn install_panic_logger(log_path: PathBuf) {
     }));
 }
 
+#[cfg(target_os = "linux")]
+fn select_linux_window_backend() {
+    let force_wayland = std::env::var("MOTLY_FORCE_WAYLAND").is_ok_and(|value| value == "1");
+    let wayland_available = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let xwayland_available = std::env::var_os("DISPLAY").is_some();
+
+    // Prefer XWayland when both backends exist. This avoids compositor-specific
+    // Wayland resize/maximize hangs while retaining native Wayland-only support.
+    if !force_wayland && wayland_available && xwayland_available {
+        std::env::remove_var("WAYLAND_DISPLAY");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn select_linux_window_backend() {}
+
 fn main() -> Result<(), String> {
+    select_linux_window_backend();
+
     let (cfg_path, cache_dir) = config::resolve_app_paths();
     let log_path = cfg_path
         .parent()
@@ -80,7 +98,7 @@ fn main() -> Result<(), String> {
         .build()
         .expect("failed to build Tokio runtime");
 
-    let frameless_win = cfg.frameless_titlebar
+    let frameless_win = (cfg!(target_os = "windows") && cfg.frameless_titlebar)
         || (cfg!(feature = "demo-capture") && std::env::var_os("MOTLY_DEMO_VIEW").is_some());
 
     let win_cfg = platform::NativeWindowConfig {

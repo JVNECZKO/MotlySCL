@@ -1,6 +1,12 @@
 # Rust build artifacts
 /target/
 /desktop/target/
+/AppDir/
+/MotlySCL*.AppImage
+/linuxdeploy*.AppImage
+/desktop/AppDir/
+/desktop/MotlySCL*.AppImage
+/desktop/linuxdeploy*.AppImage
 
 # Runtime config & cache
 config.json

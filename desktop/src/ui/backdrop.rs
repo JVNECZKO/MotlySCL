@@ -147,7 +147,9 @@ impl DynamicBackdrop {
         }
 
         let due_anim = animated && (now - self.last_upload_time >= UPLOAD_INTERVAL_SECS);
-        if self.tex.is_none() || (self.needs_upload && (now - self.last_upload_time >= 0.030)) || due_anim
+        if self.tex.is_none()
+            || (self.needs_upload && (now - self.last_upload_time >= 0.030))
+            || due_anim
         {
             let t = if animated { motion_time as f32 } else { 0.0 };
             self.rasterize(t, brightness, boost);
@@ -217,9 +219,12 @@ impl DynamicBackdrop {
                 // Fast deterministic blue-noise-like dither (±0.6/255) kills 8-bit dark banding
                 let hash = (((x * 73856093) ^ (y * 19349663)) & 0xff) as f32 / 255.0 - 0.5;
 
-                let base_r = 7.0 + energy * (w_1 * d1[0] * 0.92 + w_2 * d2[0] * 0.74 + w_3 * d3[0] * 0.56);
-                let base_g = 7.5 + energy * (w_1 * d1[1] * 0.92 + w_2 * d2[1] * 0.74 + w_3 * d3[1] * 0.56);
-                let base_b = 11.0 + energy * (w_1 * d1[2] * 0.92 + w_2 * d2[2] * 0.74 + w_3 * d3[2] * 0.56);
+                let base_r =
+                    7.0 + energy * (w_1 * d1[0] * 0.92 + w_2 * d2[0] * 0.74 + w_3 * d3[0] * 0.56);
+                let base_g =
+                    7.5 + energy * (w_1 * d1[1] * 0.92 + w_2 * d2[1] * 0.74 + w_3 * d3[1] * 0.56);
+                let base_b =
+                    11.0 + energy * (w_1 * d1[2] * 0.92 + w_2 * d2[2] * 0.74 + w_3 * d3[2] * 0.56);
 
                 let r = (base_r * vig + hash * 1.1).clamp(0.0, 255.0) as u8;
                 let g = (base_g * vig + hash * 1.1).clamp(0.0, 255.0) as u8;

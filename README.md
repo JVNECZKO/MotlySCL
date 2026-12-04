@@ -64,7 +64,7 @@
 
 ## Overview
 
-MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud. *(Currently shipped for Windows x64, with Linux & macOS targeted on the [Roadmap](#roadmap-to-v20).)*
+MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud. Windows x64 and Linux x86_64 AppImage builds are available; native macOS remains on the [Roadmap](#roadmap-to-v20).
 
 - **Browser-Guided Authentication & Open-Source Auth API:** Supports **1-click Browser OAuth Allow sign-in** via Motly's open-source OAuth 2.1 + PKCE gateway ([`motlysuana.org`](https://motlysuana.org) · [Go source](https://github.com/motly-suana/motly-auth-api)), automatic **Firefox / Zen / LibreWolf cookie import**, smart Cookie/cURL/JSON token paste, or direct `oauth_token` entry talking straight to `api-v2.soundcloud.com` over TLS (`rustls`). Zero telemetry, zero analytics, and zero password collection.
 - **Audio Quality & Partial Go+ Support (No Widevine/PlayReady CDM):** Plays all standard SoundCloud streams (MP3, pure-Rust Ogg Opus, AAC, **AES-128-CBC `encrypted-hls`**) plus **non-DRM Go+ HQ (`256kbps` / `160kbps AAC`)** streams when your signed-in account has Go+ and SoundCloud provides non-CENC transcodings. Major-label Go+ tracks encrypted with **Widevine / PlayReady CENC DRM** cannot be decrypted by a pure native Rust client (no Chromium/WebView2 CDM), so MotlySCL cleanly plays SoundCloud's **official 30-second preview** with a clear amber **`PREVIEW 30S`** badge instead of failing.
@@ -111,6 +111,8 @@ One unified view of MotlySCL's Liquid Glass workspace — **Liked Tracks & Playl
 1. Download `motly-scl.exe` from the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) (single portable Windows x64 MSVC executable, no installer required — verify with `SHA256SUMS.txt` or inspect the [VirusTotal Report](https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc)).
 2. Run `motly-scl.exe`. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
 
+Linux x86_64 AppImages are available from the **Actions → Linux AppImage** workflow. Download `MotlySCL-x86_64.AppImage`, make it executable (`chmod +x MotlySCL-x86_64.AppImage`), then launch it. Linux builds support X11/Wayland, system window decorations and resizing, MPRIS controls, and StatusNotifier tray integration where available. Noto Sans is embedded in the Linux binary so Vietnamese glyphs render consistently across distributions. On Wayland sessions with XWayland available, MotlySCL uses XWayland by default for reliable window resizing; set `MOTLY_FORCE_WAYLAND=1` to force native Wayland. The audio output defaults to the system device and reopens when the default route changes. Credentials are stored through Secret Service (GNOME Keyring or KWallet); without it, credentials are not persisted.
+
 ### Signing In (Browser-Guided Login & Motly Auth API)
 
 Open **Settings -> Account & General** (or click **Sign in with SoundCloud** from Liked Tracks / Playlists) and pick the tab matching your browser:
@@ -143,14 +145,16 @@ MotlySCL is built to be auditable end-to-end across both the desktop client and 
 Inspired by leading native desktop music players like [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) and [`soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod):
 
 ### `v1.7` — Security, Rich Presence & Compact Mode
-- [x] **Windows DPAPI Token Encryption (`v1.7.0` / `v1.7.1`):** Encrypt stored `oauth_token` and `oauth_session_id` in `config.json` via **Windows DPAPI** (`CryptProtectData`) bound to the current Windows user (`Secret Service` / Keychain tracked alongside Unix builds in `v1.8`). Native Windows MSVC CI release builds + `PREVIEW 30S` handling for Widevine CENC Go+ previews shipped in `v1.7.1`.
+- [x] **Windows DPAPI Token Encryption (`v1.7.0` / `v1.7.1`):** Encrypt stored `oauth_token` and `oauth_session_id` in `config.json` via **Windows DPAPI** (`CryptProtectData`) bound to the current Windows user. Linux `v1.8.0` stores credentials in Secret Service. Native Windows MSVC CI release builds + `PREVIEW 30S` handling for Widevine CENC Go+ previews shipped in `v1.7.1`.
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Live Discord track status (cover art, artist, elapsed/remaining timestamps) and opt-in playback scrobbling.
 - [ ] **Compact Mini Player & Remappable Hotkeys:** Always-on-top mini bar / hover corner pill (`Ctrl+M`) and customizable global shortcuts in Settings.
 
-### `v1.8` — Linux & macOS Cross-Platform Releases
-- [ ] **Native Linux Builds (`AppImage`, `.deb`, `.rpm`):** X11 & Wayland support on the pure Rust `egui`/`winit`/`glutin`/`cpal` stack (zero WebKitGTK), **MPRIS D-Bus** media controls, and `StatusNotifierItem` tray integration.
-- [ ] **Native macOS Builds (`.app` Universal):** Menu bar tray controls and native `MPNowPlayingInfoCenter` hardware media key support.
+### `v1.8.0` — Linux Release (Unreleased)
+- [x] **Linux x86_64 AppImage:** X11 & Wayland, **MPRIS D-Bus** media controls, `StatusNotifierItem` tray, and Secret Service credentials. `.deb` and `.rpm` packages remain planned separately.
 - [ ] **Opt-In Update Checker:** Non-intrusive release badge inside **About** checking GitHub Releases only when enabled.
+
+### Future — macOS
+- [ ] **Native macOS Builds (`.app` Universal):** Menu bar tray controls and native `MPNowPlayingInfoCenter` hardware media key support.
 
 ### `v1.9` — Playback Depth, Offline Library & Lyrics
 - [ ] **Gapless Playback, Crossfade & Loudness Normalization:** Next-track prefetch for zero-gap transitions, smooth track-end crossfade, ReplayGain / EBU R128 normalization, A-B loop repeat, and Sleep Timer.

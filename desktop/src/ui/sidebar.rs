@@ -7,7 +7,7 @@ use egui::{
 };
 
 use crate::artwork::ArtworkCache;
-use crate::i18n::{tracks_count, tr, Language};
+use crate::i18n::{tr, tracks_count, Language};
 use crate::models::{NavTab, Playlist};
 use crate::ui::icons::{
     paint_brand_mark, paint_heart, paint_lucide, LUCIDE_MENU, LUCIDE_PLAYLISTS, LUCIDE_QUEUE,
@@ -115,7 +115,12 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                 } else {
                     s.sidebar_collapse
                 });
-            let mh = ease_out_cubic(anim_bool(ctx, menu_resp.id.with("h"), menu_resp.hovered(), 0.14));
+            let mh = ease_out_cubic(anim_bool(
+                ctx,
+                menu_resp.id.with("h"),
+                menu_resp.hovered(),
+                0.14,
+            ));
             if mh > 0.01 {
                 body.painter()
                     .circle_filled(menu_center, 16.0, glass(0.10 * mh * panel_alpha));
@@ -240,7 +245,8 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
             }
 
             body.add_space(10.0);
-            let (div, _) = body.allocate_exact_size(vec2(body.available_width(), 1.0), Sense::hover());
+            let (div, _) =
+                body.allocate_exact_size(vec2(body.available_width(), 1.0), Sense::hover());
             body.painter()
                 .rect_filled(div.shrink2(vec2(6.0, 0.0)), 0.0, glass(0.08 * panel_alpha));
             body.add_space(8.0);
@@ -301,7 +307,10 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                                 ui.painter().rect_stroke(
                                     rect,
                                     CornerRadius::same(11),
-                                    Stroke::new(1.0_f32, with_alpha(props.accent, 0.34 * panel_alpha)),
+                                    Stroke::new(
+                                        1.0_f32,
+                                        with_alpha(props.accent, 0.34 * panel_alpha),
+                                    ),
                                     StrokeKind::Inside,
                                 );
                             } else if h > 0.01 {
@@ -351,12 +360,17 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
 
             // ── Bottom Pinned Settings Row ───────────────────────────────────
             body.add_space(4.0);
-            let (div2, _) = body.allocate_exact_size(vec2(body.available_width(), 1.0), Sense::hover());
-            body.painter()
-                .rect_filled(div2.shrink2(vec2(6.0, 0.0)), 0.0, glass(0.08 * panel_alpha));
+            let (div2, _) =
+                body.allocate_exact_size(vec2(body.available_width(), 1.0), Sense::hover());
+            body.painter().rect_filled(
+                div2.shrink2(vec2(6.0, 0.0)),
+                0.0,
+                glass(0.08 * panel_alpha),
+            );
             body.add_space(6.0);
 
-            let settings_selected = !props.now_playing_open && *props.active_tab == NavTab::Settings;
+            let settings_selected =
+                !props.now_playing_open && *props.active_tab == NavTab::Settings;
             if render_nav_row(
                 &mut body,
                 NavTab::Settings,
@@ -415,14 +429,14 @@ fn render_nav_row(
             pos2(rect.left() + 3.0, rect.center().y),
             vec2(3.0, 18.0 * s),
         );
-        ui.painter()
-            .rect_filled(bar, CornerRadius::same(2), with_alpha(accent, s * panel_alpha));
-    } else if !selected && h > 0.01 {
         ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(12),
-            glass(0.065 * h * panel_alpha),
+            bar,
+            CornerRadius::same(2),
+            with_alpha(accent, s * panel_alpha),
         );
+    } else if !selected && h > 0.01 {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(12), glass(0.065 * h * panel_alpha));
     }
 
     let icon_center = pos2(rect.left() + 24.0, rect.center().y);
@@ -432,12 +446,22 @@ fn render_nav_row(
     );
 
     match tab {
-        NavTab::Search => {
-            paint_lucide(ui.ctx(), ui.painter(), LUCIDE_SEARCH, icon_center, 18.0, icon_col)
-        }
-        NavTab::Likes => {
-            paint_heart(ui.ctx(), ui.painter(), icon_center, 16.5, selected, icon_col)
-        }
+        NavTab::Search => paint_lucide(
+            ui.ctx(),
+            ui.painter(),
+            LUCIDE_SEARCH,
+            icon_center,
+            18.0,
+            icon_col,
+        ),
+        NavTab::Likes => paint_heart(
+            ui.ctx(),
+            ui.painter(),
+            icon_center,
+            16.5,
+            selected,
+            icon_col,
+        ),
         NavTab::Playlists => paint_lucide(
             ui.ctx(),
             ui.painter(),
@@ -446,9 +470,14 @@ fn render_nav_row(
             18.0,
             icon_col,
         ),
-        NavTab::Queue => {
-            paint_lucide(ui.ctx(), ui.painter(), LUCIDE_QUEUE, icon_center, 18.0, icon_col)
-        }
+        NavTab::Queue => paint_lucide(
+            ui.ctx(),
+            ui.painter(),
+            LUCIDE_QUEUE,
+            icon_center,
+            18.0,
+            icon_col,
+        ),
         NavTab::Settings => paint_lucide(
             ui.ctx(),
             ui.painter(),
@@ -465,7 +494,11 @@ fn render_nav_row(
             pos2(rect.left() + 48.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
-            if selected { semibold(14.0) } else { regular(14.0) },
+            if selected {
+                semibold(14.0)
+            } else {
+                regular(14.0)
+            },
             with_alpha(fg, label_alpha),
         );
 

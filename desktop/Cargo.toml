@@ -1,11 +1,11 @@
 [package]
 name = "motly-scl"
-version = "1.7.1"
+version = "1.8.0"
 edition = "2021"
 license = "GPL-3.0"
 repository = "https://github.com/motly-suana/MotlySCL"
 homepage = "https://motlysuana.org"
-description = "Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows"
+description = "Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows and Linux"
 
 [features]
 demo-capture = []
@@ -43,6 +43,9 @@ egui-winit = { version = "0.33", default-features = false, features = ["x11", "w
 glutin = { version = "0.32", default-features = false, features = ["glx", "x11", "wayland", "egl"] }
 glutin-winit = { version = "0.5", default-features = false, features = ["glx", "x11", "wayland", "egl"] }
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
+souvlaki = "0.8"
+tray-icon = { version = "0.25.1", default-features = false, features = ["ksni"] }
+keyring = { version = "2.3", default-features = false, features = ["linux-secret-service"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 glutin = { version = "0.32", default-features = false, features = ["wgl"] }

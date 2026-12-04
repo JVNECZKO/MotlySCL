@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -49,8 +49,10 @@ struct LoadedArtwork {
 /// and tiny `ArtworkPalette` structs (12 bytes/track) for the moving Liquid Glass backdrop.
 pub struct ArtworkCache {
     textures: lru::LruCache<String, TextureHandle>,
-    accents: HashMap<String, Color32>,
-    palettes: HashMap<String, ArtworkPalette>,
+    /// Bounded LRU of extracted colors: an unbounded `HashMap` here grew
+    /// forever, including accents of long-gone hero artworks.
+    accents: lru::LruCache<String, Color32>,
+    palettes: lru::LruCache<String, ArtworkPalette>,
     hero: Option<(String, TextureHandle)>,
     hero_inflight: Option<String>,
     inflight: HashSet<String>,
@@ -72,8 +74,8 @@ impl ArtworkCache {
         let (tx, rx) = crossbeam_channel::unbounded();
         Self {
             textures: lru::LruCache::new(NonZeroUsize::new(ARTWORK_LRU_CAPACITY).unwrap()),
-            accents: HashMap::new(),
-            palettes: HashMap::new(),
+            accents: lru::LruCache::new(NonZeroUsize::new(MAX_PALETTE_CACHE).unwrap()),
+            palettes: lru::LruCache::new(NonZeroUsize::new(MAX_PALETTE_CACHE).unwrap()),
             hero: None,
             hero_inflight: None,
             inflight: HashSet::new(),
@@ -110,6 +112,13 @@ impl ArtworkCache {
                         TextureOptions::LINEAR,
                     );
                     self.hero = Some((item.url.clone(), handle));
+                } else {
+                    // Never retry a failed hero fetch on every frame; the fallback
+                    // (compact thumbnail via get_or_request below) still renders.
+                    if self.failed.len() >= MAX_FAILED_CACHE {
+                        self.failed.clear();
+                    }
+                    self.failed.insert(item.url.clone());
                 }
                 self.record_color_meta(&item.url, item.accent, item.palette);
                 continue;
@@ -120,7 +129,7 @@ impl ArtworkCache {
                 let handle = ctx.load_texture(&item.url, color_img, TextureOptions::LINEAR);
                 if let Some((evicted_url, _)) = self.textures.push(item.url.clone(), handle) {
                     if evicted_url != item.url {
-                        self.accents.remove(&evicted_url);
+                        self.accents.pop(&evicted_url);
                     }
                 }
                 self.record_color_meta(&item.url, item.accent, item.palette);
@@ -140,13 +149,10 @@ impl ArtworkCache {
         palette: Option<ArtworkPalette>,
     ) {
         if let Some(acc) = accent {
-            self.accents.insert(url.to_string(), acc);
+            self.accents.put(url.to_string(), acc);
         }
         if let Some(pal) = palette {
-            if self.palettes.len() >= MAX_PALETTE_CACHE {
-                self.palettes.clear();
-            }
-            self.palettes.insert(url.to_string(), pal);
+            self.palettes.put(url.to_string(), pal);
         }
     }
 
@@ -181,11 +187,11 @@ impl ArtworkCache {
     }
 
     /// Returns the extracted dominant accent color for a track's artwork if decoded.
-    pub fn accent_for(&self, raw_url: Option<&str>) -> Option<Color32> {
+    pub fn accent_for(&mut self, raw_url: Option<&str>) -> Option<Color32> {
         let raw = raw_url?;
         if let Some(compact) = compact_artwork_url(Some(raw)) {
-            if let Some(&c) = self.accents.get(&compact) {
-                return Some(c);
+            if let Some(c) = self.accents.get(&compact) {
+                return Some(*c);
             }
         }
         let hero = hero_artwork_url(raw);
@@ -193,11 +199,11 @@ impl ArtworkCache {
     }
 
     /// Returns the 3-color k-means palette for the moving cover-color backdrop if decoded.
-    pub fn palette_for(&self, raw_url: Option<&str>) -> Option<ArtworkPalette> {
+    pub fn palette_for(&mut self, raw_url: Option<&str>) -> Option<ArtworkPalette> {
         let raw = raw_url?;
         if let Some(compact) = compact_artwork_url(Some(raw)) {
-            if let Some(&p) = self.palettes.get(&compact) {
-                return Some(p);
+            if let Some(p) = self.palettes.get(&compact) {
+                return Some(*p);
             }
         }
         let hero = hero_artwork_url(raw);
@@ -297,7 +303,14 @@ impl ArtworkCache {
 
 fn hero_artwork_url(raw: &str) -> String {
     let trimmed = raw.trim();
-    for pat in ["-large.", "-t200x200.", "-t300x300.", "-badge.", "-small.", "-tiny."] {
+    for pat in [
+        "-large.",
+        "-t200x200.",
+        "-t300x300.",
+        "-badge.",
+        "-small.",
+        "-tiny.",
+    ] {
         if trimmed.contains(pat) {
             return trimmed.replace(pat, "-t500x500.");
         }
@@ -378,11 +391,7 @@ pub fn extract_artwork_palette(img: &ColorImage) -> ArtworkPalette {
 
     const K: usize = 3;
     let n = samples.len();
-    let mut centroids = [
-        samples[0],
-        samples[n / 3],
-        samples[(2 * n) / 3],
-    ];
+    let mut centroids = [samples[0], samples[n / 3], samples[(2 * n) / 3]];
     let mut assignments = vec![0usize; n];
 
     for _ in 0..6 {

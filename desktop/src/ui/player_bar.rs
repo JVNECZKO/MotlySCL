@@ -103,9 +103,14 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             let seek_left = dock.left() + 24.0;
             let seek_right = dock.right() - 24.0;
             let seek_w = (seek_right - seek_left).max(60.0);
-            let hit_rect = Rect::from_min_size(pos2(seek_left, dock.top() + 3.0), vec2(seek_w, 16.0));
+            let hit_rect =
+                Rect::from_min_size(pos2(seek_left, dock.top() + 3.0), vec2(seek_w, 16.0));
             let seek_resp = ui
-                .interact(hit_rect, Id::new("motly_seek_line"), Sense::click_and_drag())
+                .interact(
+                    hit_rect,
+                    Id::new("motly_seek_line"),
+                    Sense::click_and_drag(),
+                )
                 .on_hover_cursor(if duration > 0.0 {
                     CursorIcon::PointingHand
                 } else {
@@ -171,22 +176,26 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     over.circle_filled(knob, 2.5 * sh, Color32::WHITE);
 
                     if let Some(hp) = seek_resp.hover_pos() {
-                        let hover_t = ((hp.x - seek_left) / seek_w).clamp(0.0, 1.0) as f64 * duration;
+                        let hover_t =
+                            ((hp.x - seek_left) / seek_w).clamp(0.0, 1.0) as f64 * duration;
                         let tip_str = format_duration_secs(hover_t);
-                        let g = ui
-                            .painter()
-                            .layout_no_wrap(tip_str, semibold(11.5), Color32::WHITE);
+                        let g =
+                            ui.painter()
+                                .layout_no_wrap(tip_str, semibold(11.5), Color32::WHITE);
                         let tip_w = g.size().x + 16.0;
                         let tip_h = g.size().y + 8.0;
-                        let tip_x = hp
-                            .x
-                            .clamp(seek_left + tip_w * 0.5, seek_right - tip_w * 0.5);
+                        let tip_x =
+                            hp.x.clamp(seek_left + tip_w * 0.5, seek_right - tip_w * 0.5);
                         let bg = Rect::from_center_size(
                             pos2(tip_x, dock.top() - 12.0),
                             vec2(tip_w, tip_h),
                         );
                         soft_shadow(&over, bg, 8.0, 12.0, 0.40 * sh);
-                        over.rect_filled(bg, CornerRadius::same(8), with_alpha(GLASS_MODAL, 0.94 * sh));
+                        over.rect_filled(
+                            bg,
+                            CornerRadius::same(8),
+                            with_alpha(GLASS_MODAL, 0.94 * sh),
+                        );
                         over.rect_stroke(
                             bg,
                             CornerRadius::same(8),
@@ -226,8 +235,11 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             );
             let disc_r = 20.0 * play_sc;
             if props.snap.is_playing {
-                ui.painter()
-                    .circle_filled(play_center, disc_r + 4.0, with_alpha(props.accent, 0.22));
+                ui.painter().circle_filled(
+                    play_center,
+                    disc_r + 4.0,
+                    with_alpha(props.accent, 0.22),
+                );
             }
             ui.painter()
                 .circle_filled(play_center, disc_r, Color32::WHITE);
@@ -245,7 +257,12 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     Color32::from_rgb(16, 16, 20),
                 );
             } else if props.snap.is_playing {
-                paint_pause(ui.painter(), play_center, 8.0, Color32::from_rgb(14, 14, 18));
+                paint_pause(
+                    ui.painter(),
+                    play_center,
+                    8.0,
+                    Color32::from_rgb(14, 14, 18),
+                );
             } else {
                 paint_play(
                     ui.painter(),
@@ -322,7 +339,8 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             // ── 3. Left: Active Track Cover + Metadata + Heart + Quality ─────
             let left_limit = cx - transport_half - 16.0;
             if let Some(track) = props.current_track {
-                let art_rect = Rect::from_center_size(pos2(row.left() + 24.0, cy), Vec2::splat(48.0));
+                let art_rect =
+                    Rect::from_center_size(pos2(row.left() + 24.0, cy), Vec2::splat(48.0));
                 let art_resp = ui
                     .interact(art_rect, Id::new("motly_bar_art"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand)
@@ -337,7 +355,13 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     art_resp.hovered(),
                     0.14,
                 ));
-                paint_artwork(ui, props.artwork, track.artwork_url.as_deref(), art_rect, 11.0);
+                paint_artwork(
+                    ui,
+                    props.artwork,
+                    track.artwork_url.as_deref(),
+                    art_rect,
+                    11.0,
+                );
                 if ah > 0.02 {
                     ui.painter()
                         .rect_filled(art_rect, CornerRadius::same(11), shade(0.45 * ah));
@@ -420,8 +444,12 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                                 pos2(q_x, artist_rect.center().y - 10.0),
                                 vec2(w, 20.0),
                             );
-                            ui.interact(pill_rect, Id::new("motly_bar_preview_pill"), Sense::hover())
-                                .on_hover_text(s.preview_badge_tip);
+                            ui.interact(
+                                pill_rect,
+                                Id::new("motly_bar_preview_pill"),
+                                Sense::hover(),
+                            )
+                            .on_hover_text(s.preview_badge_tip);
                         }
                         text_right = text_right.max(q_x + w);
                     }
@@ -434,7 +462,11 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     let hresp = ui
                         .interact(heart_r, Id::new("motly_bar_like"), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(if track.liked { s.unlike_tip } else { s.like_tip });
+                        .on_hover_text(if track.liked {
+                            s.unlike_tip
+                        } else {
+                            s.like_tip
+                        });
                     let hh = ease_out_cubic(anim_bool(
                         ctx,
                         Id::new("motly_bar_like_h"),
@@ -448,8 +480,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                         hresp.is_pointer_button_down_on(),
                     );
                     if hh > 0.01 {
-                        ui.painter()
-                            .circle_filled(heart_c, 15.0, glass(0.11 * hh));
+                        ui.painter().circle_filled(heart_c, 15.0, glass(0.11 * hh));
                     }
                     let hcol = if track.liked {
                         props.accent
@@ -507,9 +538,14 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             cursor_x -= 36.0;
 
             let vol_w = 82.0;
-            let vol_rect = Rect::from_center_size(pos2(cursor_x - vol_w * 0.5, cy), vec2(vol_w, 22.0));
+            let vol_rect =
+                Rect::from_center_size(pos2(cursor_x - vol_w * 0.5, cy), vec2(vol_w, 22.0));
             let vol_resp = ui
-                .interact(vol_rect, Id::new("motly_vol_slider"), Sense::click_and_drag())
+                .interact(
+                    vol_rect,
+                    Id::new("motly_vol_slider"),
+                    Sense::click_and_drag(),
+                )
                 .on_hover_cursor(CursorIcon::PointingHand);
             let vh = ease_out_cubic(anim_bool(
                 ctx,

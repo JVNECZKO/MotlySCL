@@ -291,10 +291,7 @@ impl GrowingReader {
             let have = self.live.written();
             let state = self.live.state.load(Ordering::Acquire);
             if state == STATE_ABORTED {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "stream aborted",
-                ));
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "stream aborted"));
             }
             if have >= want {
                 return Ok(have);
@@ -392,11 +389,10 @@ pub struct DiskStreamSink {
 impl DiskStreamSink {
     pub fn create(part_path: PathBuf, live: Arc<LiveDownload>) -> Result<Self, String> {
         if let Some(parent) = part_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create cache dir: {e}"))?;
+            fs::create_dir_all(parent).map_err(|e| format!("Failed to create cache dir: {e}"))?;
         }
-        let file = File::create(&part_path)
-            .map_err(|e| format!("Failed to create part file: {e}"))?;
+        let file =
+            File::create(&part_path).map_err(|e| format!("Failed to create part file: {e}"))?;
         Ok(Self {
             part_path,
             writer: Mutex::new(Some(BufWriter::with_capacity(WRITE_BUF_CAPACITY, file))),
@@ -653,8 +649,8 @@ impl AudioCache {
     /// Removes all cached audio files except an optional currently playing track.
     pub fn clear(&self, protected_track_id: Option<u64>) -> Result<usize, String> {
         let protected_name = protected_track_id.map(track_filename);
-        let entries = fs::read_dir(&self.dir)
-            .map_err(|e| format!("Failed to read cache directory: {e}"))?;
+        let entries =
+            fs::read_dir(&self.dir).map_err(|e| format!("Failed to read cache directory: {e}"))?;
         let mut removed = 0usize;
         for entry in entries.flatten() {
             let path = entry.path();
@@ -793,7 +789,10 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(100));
 
         drop(guard);
-        assert!(!is_stream_waiting(), "RAII waiting guard must clear on exit");
+        assert!(
+            !is_stream_waiting(),
+            "RAII waiting guard must clear on exit"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -821,7 +820,10 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(150));
 
         drop(guard);
-        assert!(!is_stream_waiting(), "RAII waiting guard must clear on exit");
+        assert!(
+            !is_stream_waiting(),
+            "RAII waiting guard must clear on exit"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

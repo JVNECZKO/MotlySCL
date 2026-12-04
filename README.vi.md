@@ -64,7 +64,7 @@
 
 ## Tổng quan
 
-MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập viết hoàn toàn bằng Native Rust (`winit` + `glutin` + `egui_glow`/`egui` OpenGL, `rodio`/`symphonia` và `rustls`). Ứng dụng loại bỏ hoàn toàn Electron, Chromium, WebView2 cũng như vòng lặp poll của `eframe` — giữ mức tiêu thụ RAM thấp, triệt tiêu quay vòng CPU khi ẩn xuống khay hệ thống và phát trực tiếp luồng nhạc chất lượng cao từ SoundCloud. *(Hiện phát hành cho Windows x64; bản Linux & macOS nằm trong [Lộ trình v1.8](#l%E1%BB%99-tr%C3%ACnh-ph%C3%A1t-tri%E1%BB%83n-t%E1%BB%9Bi-v20).)*
+MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập viết hoàn toàn bằng Native Rust (`winit` + `glutin` + `egui_glow`/`egui` OpenGL, `rodio`/`symphonia` và `rustls`). Ứng dụng loại bỏ hoàn toàn Electron, Chromium, WebView2 cũng như vòng lặp poll của `eframe` — giữ mức tiêu thụ RAM thấp, triệt tiêu quay vòng CPU khi ẩn xuống khay hệ thống và phát trực tiếp luồng nhạc chất lượng cao từ SoundCloud. Bản Windows x64 và Linux x86_64 AppImage hiện có; macOS vẫn nằm trong [lộ trình](#l%E1%BB%99-tr%C3%ACnh-ph%C3%A1t-tri%E1%BB%83n-t%E1%BB%9Bi-v20).
 
 - **Đăng nhập phân theo trình duyệt & Motly Auth API mã nguồn mở:** Hỗ trợ **Đăng nhập 1-click qua trình duyệt (Browser Allow)** qua máy chủ OAuth 2.1 + PKCE mã nguồn mở ([`motlysuana.org`](https://motlysuana.org) · [mã nguồn Go](https://github.com/motly-suana/motly-auth-api)), **tự động nhập cookie Firefox / Zen / LibreWolf**, dán thông minh từ Cookie header / cURL / JSON, hoặc nhập trực tiếp `oauth_token` kết nối thẳng tới `api-v2.soundcloud.com` qua TLS (`rustls`). Không telemetry, không thu thập mật khẩu.
 - **Chất lượng âm thanh & Hỗ trợ một phần Go+ (Không có Widevine/PlayReady CDM):** Phát đầy đủ nhạc SoundCloud thường (MP3, Ogg Opus thuần Rust, AAC, **AES-128-CBC `encrypted-hls`**) cùng các luồng **Go+ HQ không khóa DRM (`256kbps` / `160kbps AAC`)** khi tài khoản của bạn có Go+ và SoundCloud cấp luồng không CENC. Các bài Go+ của hãng đĩa lớn bị mã hóa **Widevine / PlayReady CENC DRM** không thể giải mã bằng app Rust thuần (do không nhúng nhân Chromium/WebView2 CDM), nên MotlySCL sẽ tự phát **bản nghe thử 30s chính chủ** kèm nhãn vàng **`PREVIEW 30S`** rõ ràng thay vì báo lỗi trắng.
@@ -111,6 +111,8 @@ Tổng hợp 4 khu vực chính trong cùng không gian **Liquid Glass** — **T
 1. Tải tệp `motly-scl.exe` tại trang [Releases](https://github.com/motly-suana/MotlySCL/releases/latest) (một tệp chạy Windows x64 MSVC duy nhất, không cần cài đặt — kiểm tra chéo với `SHA256SUMS.txt` hoặc xem [Kết quả quét VirusTotal](https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc)).
 2. Mở `motly-scl.exe`. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe các luồng không DRM theo quyền tài khoản SoundCloud của bạn (**hỗ trợ một phần Go+**: bài Go+ không khóa CENC phát full 256kbps; bài khóa Widevine/PlayReady CENC phát thử 30s chính chủ kèm nhãn `PREVIEW 30S`).
 
+Bản AppImage Linux x86_64 có trong workflow **Actions → Linux AppImage**. Tải `MotlySCL-x86_64.AppImage`, cấp quyền chạy (`chmod +x MotlySCL-x86_64.AppImage`) rồi mở tệp. Bản Linux hỗ trợ X11/Wayland, viền cửa sổ hệ thống có thể thu phóng, điều khiển MPRIS và khay StatusNotifier nếu desktop có cung cấp. Noto Sans được nhúng trực tiếp trong binary Linux để tiếng Việt hiển thị nhất quán trên mọi bản phân phối. Trong phiên Wayland có XWayland, MotlySCL mặc định dùng XWayland để cửa sổ thu phóng ổn định; đặt `MOTLY_FORCE_WAYLAND=1` để ép dùng Wayland native. Thiết bị âm thanh mặc định theo hệ thống và tự mở lại khi tuyến âm thanh mặc định thay đổi. Token được lưu qua Secret Service (GNOME Keyring hoặc KWallet); nếu dịch vụ không sẵn sàng, ứng dụng không lưu token.
+
 ### Đăng nhập (Phân theo trình duyệt & Motly Auth API)
 
 Vào **Settings -> Account & General** (hoặc bấm **Sign in with SoundCloud** ở tab Likes/Playlists) và chọn đúng tab trình duyệt của bạn:
@@ -143,14 +145,16 @@ MotlySCL được thiết kế để cộng đồng có thể kiểm chứng ho�
 Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) và [`soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) để mở rộng hệ sinh thái thuần Rust:
 
 ### `v1.7` — Bảo mật cục bộ, Discord RPC & Mini Player
-- [x] **Mã hóa token bằng Windows DPAPI (`v1.7.0` / `v1.7.1`):** Tự động mã hóa `oauth_token` và `oauth_session_id` trong `config.json` bằng **Windows DPAPI** (`CryptProtectData`) gắn với người dùng Windows hiện tại (`Secret Service`/Keychain sẽ đi cùng bản Unix ở `v1.8`). Bản `v1.7.1` bổ sung build native Windows MSVC và phát thử `PREVIEW 30S` rõ ràng cho bài Go+ khóa Widevine CENC.
+- [x] **Mã hóa token bằng Windows DPAPI (`v1.7.0` / `v1.7.1`):** Tự động mã hóa `oauth_token` và `oauth_session_id` trong `config.json` bằng **Windows DPAPI** (`CryptProtectData`) gắn với người dùng Windows hiện tại. Bản Linux `v1.8.0` lưu thông tin đăng nhập qua Secret Service. Bản `v1.7.1` bổ sung build native Windows MSVC và phát thử `PREVIEW 30S` rõ ràng cho bài Go+ khóa Widevine CENC.
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Hiển thị bài đang nghe, ảnh bìa và thời gian thực lên Discord cùng hỗ trợ scrobble tùy chọn.
 - [ ] **Chế độ Mini Player & Tùy biến phím tắt toàn cục:** Thanh phát thu gọn nổi trên màn hình (`Ctrl+M`) và cài đặt lại tổ hợp phím tắt hệ thống.
 
-### `v1.8` — Hỗ trợ đa nền tảng Linux & macOS
-- [ ] **Bản cài Linux chính thức (`AppImage`, `.deb`, `.rpm`):** Chạy thuần X11 / Wayland trên nền Rust `egui`/`winit`/`glutin`/`cpal` (không WebKitGTK), tích hợp phím media **MPRIS D-Bus** và System Tray (`StatusNotifierItem`).
-- [ ] **Bản macOS (`.app` Universal):** Hỗ trợ thanh menu và phím media chuẩn `MPNowPlayingInfoCenter`.
+### `v1.8.0` — Bản Linux (Chưa phát hành)
+- [x] **Linux x86_64 AppImage:** Hỗ trợ X11/Wayland, điều khiển media **MPRIS D-Bus**, khay `StatusNotifierItem` và lưu thông tin đăng nhập qua Secret Service. Gói `.deb`/`.rpm` vẫn nằm trong kế hoạch riêng.
 - [ ] **Thông báo cập nhật tùy chọn (Opt-in):** Kiểm tra phiên bản mới từ GitHub Releases ngay trong mục About khi người dùng bật.
+
+### Tương lai — macOS
+- [ ] **Bản macOS (`.app` Universal):** Hỗ trợ thanh menu và phím media chuẩn `MPNowPlayingInfoCenter`.
 
 ### `v1.9` — Trình phát nâng cao, Lưu Offline & Lời bài hát
 - [ ] **Gapless Playback, Crossfade & Chuẩn hóa âm lượng:** Nạp trước bài kế tiếp phát liền mạch không ngắt quãng, chuyển bài mượt crossfade, cân bằng âm lượng ReplayGain / EBU R128, lặp đoạn A-B và hẹn giờ tắt (Sleep Timer).

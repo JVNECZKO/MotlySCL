@@ -230,8 +230,9 @@ pub enum AppEvent {
         append: bool,
     },
     UserSearchFailed(String),
+    CookieImported(Option<String>),
     ProfileLoaded {
-        user_id: u64,
+        gen: u64,
         profile: Box<UserProfile>,
         popular: Vec<Track>,
         tracks: Vec<Track>,
@@ -239,13 +240,17 @@ pub enum AppEvent {
         playlists: Vec<Playlist>,
     },
     ProfileFailed {
-        user_id: u64,
+        gen: u64,
         error: String,
     },
     ProfileTracksPage {
-        user_id: u64,
+        gen: u64,
         tracks: Vec<Track>,
         next_href: Option<String>,
+    },
+    ProfileTracksFailed {
+        gen: u64,
+        error: String,
     },
     ProfileLikesPage {
         user_id: u64,

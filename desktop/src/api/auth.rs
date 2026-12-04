@@ -1,4 +1,5 @@
-use regex::Regex;
+use std::sync::OnceLock;
+
 use reqwest::{Client, Method};
 use serde::Deserialize;
 
@@ -75,11 +76,7 @@ fn detect_go_plus_product(prod_id: &str, prod_name: &str) -> (bool, Option<Strin
     (go_plus, label)
 }
 
-fn collect_product_dto(
-    prod: &MeProductDto,
-    is_go_plus: &mut bool,
-    plan_name: &mut Option<String>,
-) {
+fn collect_product_dto(prod: &MeProductDto, is_go_plus: &mut bool, plan_name: &mut Option<String>) {
     let prod_id = prod.id.as_deref().unwrap_or("");
     let prod_name = prod.name.as_deref().unwrap_or("");
     let (go_plus, label) = detect_go_plus_product(prod_id, prod_name);
@@ -139,18 +136,24 @@ fn me_dto_to_user(me: MeDto) -> User {
 
 /// Pulls SoundCloud's public web `client_id` from `window.__sc_hydration` HTML.
 pub fn extract_client_id_from_hydration(html: &str) -> Option<String> {
-    static PATTERN: &str =
-        r#""hydratable"[ \t\r\n]*:[ \t\r\n]*"apiClient"[ \t\r\n]*,[ \t\r\n]*"data"[ \t\r\n]*:[ \t\r\n]*\{[ \t\r\n]*"id"[ \t\r\n]*:[ \t\r\n]*"([^"]+)""#;
-    let re = Regex::new(PATTERN).ok()?;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r#""hydratable"[ \t\r\n]*:[ \t\r\n]*"apiClient"[ \t\r\n]*,[ \t\r\n]*"data"[ \t\r\n]*:[ \t\r\n]*\{[ \t\r\n]*"id"[ \t\r\n]*:[ \t\r\n]*"([^"]+)""#,
+        )
+        .expect("static regex")
+    });
     let caps = re.captures(html)?;
     caps.get(1).map(|m| m.as_str().to_string())
 }
 
 /// Fallback: extracts SoundCloud asset script URLs from the homepage HTML.
 fn extract_asset_script_urls(html: &str) -> Vec<String> {
-    let Ok(re) = Regex::new(r#"src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)""#) else {
-        return Vec::new();
-    };
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r#"src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)""#)
+            .expect("static regex")
+    });
     re.captures_iter(html)
         .filter_map(|cap| cap.get(1).map(|m| m.as_str().to_string()))
         .collect()
@@ -158,7 +161,11 @@ fn extract_asset_script_urls(html: &str) -> Vec<String> {
 
 /// Fallback: extracts `client_id:"..."` from a SoundCloud JS asset bundle.
 pub fn extract_client_id_from_js(js: &str) -> Option<String> {
-    let re = Regex::new(r#"client_id[ \t\r\n]*:[ \t\r\n]*["']([a-zA-Z0-9]{24,40})["']"#).ok()?;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r#"client_id[ \t\r\n]*:[ \t\r\n]*["']([a-zA-Z0-9]{24,40})["']"#)
+            .expect("static regex")
+    });
     re.captures(js)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())
@@ -178,18 +185,29 @@ pub async fn scrape_client_id(client: &Client) -> Result<String, String> {
         return Ok(cid);
     }
 
-    // Fallback to scanning the last few JS asset bundles (where SoundCloud keeps config).
+    // Fetch the last 6 candidate JS bundles concurrently with a 10 s deadline.
     let scripts = extract_asset_script_urls(&html);
-    for script_url in scripts.into_iter().rev().take(6) {
-        let Ok(resp) = client.get(&script_url).send().await else {
-            continue;
-        };
-        let Ok(js) = resp.text().await else {
-            continue;
-        };
-        if let Some(cid) = extract_client_id_from_js(&js) {
-            return Ok(cid);
+    let candidates: Vec<_> = scripts.into_iter().rev().take(6).collect();
+    let fetches = candidates.into_iter().map(|script_url| {
+        let client = client.clone();
+        async move {
+            let Ok(resp) = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                client.get(&script_url).send(),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .ok_or(()) else {
+                return None;
+            };
+            let js = resp.text().await.ok()?;
+            extract_client_id_from_js(&js)
         }
+    });
+    let results = futures_util::future::join_all(fetches).await;
+    if let Some(cid) = results.into_iter().flatten().next() {
+        return Ok(cid);
     }
 
     Err("Could not extract SoundCloud client_id from homepage".to_string())
@@ -219,12 +237,10 @@ pub(crate) fn map_scnative_me(val: &serde_json::Value) -> Result<User, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("Free"))
         .map(str::to_string);
-    let mut is_go_plus = plan_raw
-        .as_deref()
-        .is_some_and(|p| {
-            let l = p.to_lowercase();
-            l.contains("go+") || l.contains("pro") || l.contains("high") || l.contains("next")
-        });
+    let mut is_go_plus = plan_raw.as_deref().is_some_and(|p| {
+        let l = p.to_lowercase();
+        l.contains("go+") || l.contains("pro") || l.contains("high") || l.contains("next")
+    });
     let mut subscription_plan = plan_raw;
     if let Some(prod) = val
         .get("consumer_subscription")

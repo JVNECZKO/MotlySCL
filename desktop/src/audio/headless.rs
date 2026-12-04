@@ -265,7 +265,11 @@ fn play_index_locked(
         (track, g.prefer_hq, g.cache_limit_mb)
     };
 
-    media.set_metadata(&track.title, &track.artist, track.duration_ms as f64 / 1000.0);
+    media.set_metadata(
+        &track.title,
+        &track.artist,
+        track.duration_ms as f64 / 1000.0,
+    );
     media.set_playback(true, 0.0);
 
     let gen = audio.play_track(

@@ -203,7 +203,11 @@ pub fn decrypt_aes128_cbc_pkcs7(
 }
 
 /// Computes the 16-byte CBC IV for segment index `seg_index` (or uses explicit IV if given).
-pub fn segment_iv(explicit_iv: Option<[u8; 16]>, media_sequence: u64, seg_index: usize) -> [u8; 16] {
+pub fn segment_iv(
+    explicit_iv: Option<[u8; 16]>,
+    media_sequence: u64,
+    seg_index: usize,
+) -> [u8; 16] {
     if let Some(iv) = explicit_iv {
         return iv;
     }
@@ -225,7 +229,10 @@ fn parse_attr(attrs: &str, key: &str) -> Option<String> {
 }
 
 fn parse_hex_iv(raw: &str) -> Option<[u8; 16]> {
-    let hex = raw.trim().strip_prefix("0x").or_else(|| raw.trim().strip_prefix("0X"))?;
+    let hex = raw
+        .trim()
+        .strip_prefix("0x")
+        .or_else(|| raw.trim().strip_prefix("0X"))?;
     if hex.is_empty() || hex.len() > 32 {
         return None;
     }
@@ -289,7 +296,9 @@ pub fn resolve_master_m3u8_variant(content: &str, base_url: &str) -> Option<Stri
             let resolved = if line.starts_with("http://") || line.starts_with("https://") {
                 line.to_string()
             } else {
-                base.join(line).map(|u| u.to_string()).unwrap_or_else(|_| line.to_string())
+                base.join(line)
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|_| line.to_string())
             };
             if best.as_ref().is_none_or(|(b, _)| bw >= *b) {
                 best = Some((bw, resolved));
@@ -336,12 +345,14 @@ pub fn unwrap_mpeg_ts_audio(data: &[u8]) -> Option<Vec<u8>> {
             let ptr_field = *payload.first()? as usize;
             let table = payload.get(1 + ptr_field..)?;
             if table.len() >= 12 && table[0] == 0x00 {
-                let sec_len = ((((table[1] & 0x0F) as usize) << 8) | table[2] as usize).min(table.len() - 3);
+                let sec_len =
+                    ((((table[1] & 0x0F) as usize) << 8) | table[2] as usize).min(table.len() - 3);
                 let mut pos = 8;
                 let end = 3 + sec_len.saturating_sub(4);
                 while pos + 4 <= end && pos + 4 <= table.len() {
                     let prog = u16::from_be_bytes([table[pos], table[pos + 1]]);
-                    let candidate_pid = (((table[pos + 2] & 0x1F) as u16) << 8) | table[pos + 3] as u16;
+                    let candidate_pid =
+                        (((table[pos + 2] & 0x1F) as u16) << 8) | table[pos + 3] as u16;
                     if prog != 0 {
                         pmt_pid = Some(candidate_pid);
                         break;
@@ -357,9 +368,10 @@ pub fn unwrap_mpeg_ts_audio(data: &[u8]) -> Option<Vec<u8>> {
             if let Some(&ptr_field) = payload.first() {
                 if let Some(table) = payload.get(1 + ptr_field as usize..) {
                     if table.len() >= 12 && table[0] == 0x02 {
-                        let sec_len =
-                            ((((table[1] & 0x0F) as usize) << 8) | table[2] as usize).min(table.len() - 3);
-                        let prog_info_len = (((table[10] & 0x0F) as usize) << 8) | table[11] as usize;
+                        let sec_len = ((((table[1] & 0x0F) as usize) << 8) | table[2] as usize)
+                            .min(table.len() - 3);
+                        let prog_info_len =
+                            (((table[10] & 0x0F) as usize) << 8) | table[11] as usize;
                         let mut pos = 12 + prog_info_len;
                         let end = 3 + sec_len.saturating_sub(4);
                         while pos + 5 <= end && pos + 5 <= table.len() {
@@ -468,7 +480,8 @@ mod tests {
     #[test]
     fn parses_ext_x_key_and_computes_implicit_iv() {
         let base = Url::parse("https://cdn.example.com/hls/playlist.m3u8").unwrap();
-        let line = r#"#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x0000000000000000000000000000002A"#;
+        let line =
+            r#"#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x0000000000000000000000000000002A"#;
         let dir = parse_ext_x_key(line, &base).unwrap();
         let mut expected_iv = [0u8; 16];
         expected_iv[15] = 0x2A;
@@ -494,7 +507,10 @@ low/playlist.m3u8
 high/playlist.m3u8
 ";
         let picked = resolve_master_m3u8_variant(master, "https://sc.example/abr/master.m3u8");
-        assert_eq!(picked.as_deref(), Some("https://sc.example/abr/high/playlist.m3u8"));
+        assert_eq!(
+            picked.as_deref(),
+            Some("https://sc.example/abr/high/playlist.m3u8")
+        );
     }
 
     #[test]
@@ -504,7 +520,7 @@ high/playlist.m3u8
         ts[1] = 0x41; // PUSI + PID 0x0100
         ts[2] = 0x00;
         ts[3] = 0x10; // payload only
-        // PES header: 00 00 01 C0 + 2 len + 2 flags + 1 hdr_len(0) = 9 bytes
+                      // PES header: 00 00 01 C0 + 2 len + 2 flags + 1 hdr_len(0) = 9 bytes
         ts[4..13].copy_from_slice(&[0x00, 0x00, 0x01, 0xC0, 0x00, 0x00, 0x80, 0x00, 0x00]);
         ts[13..19].copy_from_slice(b"ADTS99");
         let extracted = unwrap_mpeg_ts_audio(&ts).expect("audio extracted");

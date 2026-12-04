@@ -113,7 +113,10 @@ pub fn is_streamable_audio_prefix(bytes: &[u8]) -> bool {
         return false;
     }
     let head = &bytes[..bytes.len().min(2048)];
-    if head.windows(4).any(|w| matches!(w, b"enca" | b"sinf" | b"tenc")) {
+    if head
+        .windows(4)
+        .any(|w| matches!(w, b"enca" | b"sinf" | b"tenc"))
+    {
         return false;
     }
     head.starts_with(b"ID3")
@@ -185,7 +188,11 @@ fn transcoding_priority(t: &Transcoding, prefer_hq: bool, prefer_hls_for_seek: b
     let protocol_rank = if is_aes {
         2
     } else if prefer_hls_for_seek {
-        if is_progressive { 1 } else { 0 }
+        if is_progressive {
+            1
+        } else {
+            0
+        }
     } else if is_progressive {
         0
     } else {
@@ -262,9 +269,8 @@ pub fn rank_preview_transcodings(transcodings: &[Transcoding]) -> Vec<&Transcodi
                 .and_then(|f| f.protocol.as_deref())
                 .unwrap_or("");
             let preset = t.preset.as_deref().unwrap_or("");
-            let is_preview = t.snipped.unwrap_or(false)
-                || is_preview_url(&t.url)
-                || t.url.contains("/preview");
+            let is_preview =
+                t.snipped.unwrap_or(false) || is_preview_url(&t.url) || t.url.contains("/preview");
             !is_hardware_drm_protocol(proto, &t.url) && is_preview && !preset.starts_with("abr")
         })
         .collect();
@@ -468,7 +474,12 @@ async fn fetch_segment_with_retry(client: &Client, url: &str) -> Result<Vec<u8>,
         Ok(b) => Ok(b),
         Err(err) => {
             if let Some(code_str) = err.strip_prefix("HTTP ") {
-                if let Ok(code) = code_str.split_whitespace().next().unwrap_or("").parse::<u16>() {
+                if let Ok(code) = code_str
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .parse::<u16>()
+                {
                     if (400..500).contains(&code) && code != 408 && code != 429 {
                         return Err(err);
                     }
@@ -500,7 +511,14 @@ async fn fetch_hls_aes_key(sc: &SoundCloudClient, key_url: &str) -> Result<[u8; 
         }
     }
 
-    let is_sc_host = host.ends_with("soundcloud.com") || host.ends_with("soundcloud.cloud");
+    // Exact well-known hosts only: a bare `ends_with("soundcloud.com")` also
+    // matched attacker-registrable domains like `fakesoundcloud.com`, which
+    // then received the OAuth token.
+    let is_sc_host = host == "api-v2.soundcloud.com"
+        || host == "soundcloud.com"
+        || host == "secure.soundcloud.com"
+        || host.ends_with(".soundcloud.com")
+        || host.ends_with(".soundcloud.cloud");
     let mut req = if is_sc_host {
         sc.http.get(&target)
     } else {
@@ -542,7 +560,15 @@ pub async fn stream_progressive_from_offset(
     duration_hint_secs: f64,
     sink: &dyn StreamSink,
 ) -> Result<(f64, bool), String> {
-    stream_progressive_from_offset_inner(client, url, start_offset_secs, duration_hint_secs, sink, false).await
+    stream_progressive_from_offset_inner(
+        client,
+        url,
+        start_offset_secs,
+        duration_hint_secs,
+        sink,
+        false,
+    )
+    .await
 }
 
 async fn stream_progressive_from_offset_inner(
@@ -708,7 +734,15 @@ pub async fn stream_hls_from_offset(
     expected_duration_secs: f64,
     sink: &dyn StreamSink,
 ) -> Result<(f64, bool, Option<f64>), String> {
-    stream_hls_from_offset_inner(sc, m3u8_url, start_offset_secs, expected_duration_secs, sink, false).await
+    stream_hls_from_offset_inner(
+        sc,
+        m3u8_url,
+        start_offset_secs,
+        expected_duration_secs,
+        sink,
+        false,
+    )
+    .await
 }
 
 async fn stream_hls_from_offset_inner(
@@ -1000,11 +1034,12 @@ impl SoundCloudClient {
         start_offset_secs: f64,
         sink: &dyn StreamSink,
     ) -> Option<OffsetStreamOutcome> {
-        let preview_offset = if start_offset_secs > 0.5 && start_offset_secs < preview_dur_secs - 0.5 {
-            start_offset_secs
-        } else {
-            0.0
-        };
+        let preview_offset =
+            if start_offset_secs > 0.5 && start_offset_secs < preview_dur_secs - 0.5 {
+                start_offset_secs
+            } else {
+                0.0
+            };
         for t in candidates {
             let Ok(media_url) = self
                 .resolve_transcoding_media_url_inner(&t.url, track_auth, send_auth)
@@ -1182,10 +1217,7 @@ impl SoundCloudClient {
                 }
             }
 
-            let transcodings = track
-                .media
-                .and_then(|m| m.transcodings)
-                .unwrap_or_default();
+            let transcodings = track.media.and_then(|m| m.transcodings).unwrap_or_default();
             initial_auth = track.track_authorization.clone();
 
             let all_locked_or_snipped = !transcodings.is_empty()
@@ -1253,8 +1285,9 @@ impl SoundCloudClient {
                 };
                 match res {
                     Ok((_actual_start_secs, is_complete_from_zero, hls_dur)) => {
-                        let resolved_duration_secs = hls_dur
-                            .or_else(|| (effective_duration_secs > 1.0).then_some(effective_duration_secs));
+                        let resolved_duration_secs = hls_dur.or_else(|| {
+                            (effective_duration_secs > 1.0).then_some(effective_duration_secs)
+                        });
                         return Ok(OffsetStreamOutcome {
                             quality: quality_for_transcoding(t),
                             is_complete_from_zero,
@@ -1433,7 +1466,9 @@ seg2.m4s
 
     #[test]
     fn is_streamable_audio_prefix_rejects_cenc_and_html() {
-        assert!(!is_streamable_audio_prefix(b"<html><body>403</body></html>"));
+        assert!(!is_streamable_audio_prefix(
+            b"<html><body>403</body></html>"
+        ));
         let mut enca = Vec::new();
         enca.extend_from_slice(&28u32.to_be_bytes());
         enca.extend_from_slice(b"ftypiso5");

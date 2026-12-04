@@ -3,19 +3,25 @@
 
 use std::sync::OnceLock;
 
-use egui::{pos2, vec2, Color32, ColorImage, Id, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+use egui::{
+    pos2, vec2, Color32, ColorImage, Id, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2,
+};
 
 // ── Lucide 24×24 SVG paths (ISC license) ──────────────────────────────────────
 pub const LUCIDE_SEARCH: &str = "M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM21 21l-4.35-4.35";
-pub const LUCIDE_PLAYLISTS: &str = "M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5a2.5 2.5 0 1 0 0 5zM12 12H3M16 6H3M12 18H3";
+pub const LUCIDE_PLAYLISTS: &str =
+    "M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5a2.5 2.5 0 1 0 0 5zM12 12H3M16 6H3M12 18H3";
 pub const LUCIDE_QUEUE: &str = "M3 12h12M3 6h18M3 18h8M19 14v8M15 18h8";
 pub const LUCIDE_SETTINGS: &str = "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41";
-pub const LUCIDE_SLIDERS: &str = "M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4";
+pub const LUCIDE_SLIDERS: &str =
+    "M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4";
 pub const LUCIDE_SHUFFLE: &str = "M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22M18 2l4 4-4 4M2 6h1.9c1.5 0 2.9.9 3.6 2.2M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8M18 14l4 4-4 4";
-pub const LUCIDE_REPEAT: &str = "M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3";
+pub const LUCIDE_REPEAT: &str =
+    "M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3";
 pub const LUCIDE_SKIP_BACK: &str = "M19 20L9 12l10-8v16zM5 19V5";
 pub const LUCIDE_SKIP_FORWARD: &str = "M5 4l10 8-10 8V4zM19 5v14";
-pub const LUCIDE_VOLUME_HIGH: &str = "M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14";
+pub const LUCIDE_VOLUME_HIGH: &str =
+    "M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14";
 pub const LUCIDE_VOLUME_LOW: &str = "M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 0 1 0 7.07";
 pub const LUCIDE_VOLUME_MUTE: &str = "M11 5L6 9H2v6h4l5 4V5zM22 9l-6 6M16 9l6 6";
 pub const LUCIDE_CHEVRON_UP: &str = "M18 15l-6-6-6 6";
@@ -25,13 +31,18 @@ pub const LUCIDE_PLUS: &str = "M12 5v14M5 12h14";
 pub const LUCIDE_X: &str = "M18 6L6 18M6 6l12 12";
 pub const LUCIDE_REFRESH: &str = "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5";
 pub const LUCIDE_MENU: &str = "M4 6h16M4 12h16M4 18h16";
-pub const LUCIDE_USER: &str = "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8z";
-pub const LUCIDE_COPY: &str = "M8 8h12v12H8zM4 16H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v1";
-pub const LUCIDE_TRASH: &str = "M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2";
+pub const LUCIDE_USER: &str =
+    "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8z";
+pub const LUCIDE_COPY: &str =
+    "M8 8h12v12H8zM4 16H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v1";
+pub const LUCIDE_TRASH: &str =
+    "M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2";
 pub const LUCIDE_SPEAKER: &str = "M4 4h16v16H4zM12 6h.01M12 10a4 4 0 1 0 0 8a4 4 0 1 0 0-8z";
-pub const LUCIDE_MUSIC: &str = "M9 18V5l12-2v13M6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 19a3 3 0 1 0 0-6a3 3 0 1 0 0 6z";
+pub const LUCIDE_MUSIC: &str =
+    "M9 18V5l12-2v13M6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6zM18 19a3 3 0 1 0 0-6a3 3 0 1 0 0 6z";
 pub const LUCIDE_CHECK: &str = "M20 6L9 17l-5-5";
-pub const LUCIDE_EXTERNAL_LINK: &str = "M15 3h6v6M10 14L21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
+pub const LUCIDE_EXTERNAL_LINK: &str =
+    "M15 3h6v6M10 14L21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
 
 // ── SVG Path Flattening + 4× Supersampled Coverage Rasterizer ─────────────────
 
@@ -83,7 +94,10 @@ impl Tokens<'_> {
             }
             self.i += 1;
         }
-        std::str::from_utf8(&self.s[begin..self.i]).ok()?.parse().ok()
+        std::str::from_utf8(&self.s[begin..self.i])
+            .ok()?
+            .parse()
+            .ok()
     }
 }
 
@@ -282,8 +296,7 @@ fn stroke_outline(lines: &[Vec<[f32; 2]>], width: f32) -> Vec<Vec<[f32; 2]>> {
             out.push(
                 (0..ROUND)
                     .map(|k| {
-                        let (s, c) =
-                            (-(k as f32) / ROUND as f32 * std::f32::consts::TAU).sin_cos();
+                        let (s, c) = (-(k as f32) / ROUND as f32 * std::f32::consts::TAU).sin_cos();
                         [a[0] + c * r, a[1] + s * r]
                     })
                     .collect(),
@@ -439,7 +452,10 @@ fn heart_curve() -> &'static [[f32; 2]] {
         (0..64)
             .map(|i| {
                 let t = i as f32 / 64.0 * std::f32::consts::TAU;
-                let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+                let y = 13.0 * t.cos()
+                    - 5.0 * (2.0 * t).cos()
+                    - 2.0 * (3.0 * t).cos()
+                    - (4.0 * t).cos();
                 [16.0 * t.sin().powi(3), -y - 2.5]
             })
             .collect()
@@ -536,7 +552,8 @@ pub fn paint_brand_mark(painter: &Painter, center: Pos2, radius: f32, accent: Co
     let cr = egui::CornerRadius::same((bar_w * 0.5).ceil() as u8);
     for (i, h) in heights.iter().enumerate() {
         let bh = radius * 1.55 * h;
-        let rect = Rect::from_center_size(pos2(start_x + i as f32 * step, center.y), vec2(bar_w, bh));
+        let rect =
+            Rect::from_center_size(pos2(start_x + i as f32 * step, center.y), vec2(bar_w, bh));
         painter.rect_filled(rect, cr, accent);
     }
 }
