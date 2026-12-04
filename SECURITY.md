@@ -14,7 +14,7 @@ Security fixes are backported to the latest release branch only. Always verify o
 
 | Version | Status | Notes |
 | :--- | :--- | :--- |
-| `1.7.x` | Supported | Current release (`Windows DPAPI` token encryption, `--locked` Cargo builds, `rustls-tls`, zero third-party audio fallback hosts) |
+| `1.7.x` | Supported | Current release (`Windows DPAPI` token encryption, `--locked` Cargo builds, `rustls-tls`, direct official SoundCloud playback) |
 | `< 1.7.0` | Unsupported | Older releases without DPAPI encryption — please upgrade to the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) |
 
 ---
@@ -74,7 +74,7 @@ SoundCloud's OAuth 2.1 Authorization Code + PKCE grant requires `SC_CLIENT_SECRE
 | `motlysuana.org` | Only in **1-Click Browser Allow** / active OAuth session mode | OAuth 2.1 + PKCE session setup, refresh, library wrapper, `302` CDN resolution |
 | Optional backup OAuth hosts (`api.scdinternal.site`, `api.scnative.space`) | Only if you manually click **Use Backup Auth Server** or `motlysuana.org` fails at initial login | Backup OAuth gateway (strictly isolated; `motlysuana.org` sessions never leak to backup hosts) |
 
-> **Removed in `v1.7.0` / Clarified in `v1.7.1`:** All legacy third-party audio fallback and external media helper modules have been completely removed from the codebase. Because native Rust intentionally includes no proprietary Widevine/PlayReady browser CDM, tracks encrypted with CENC DRM fall back solely to SoundCloud's own **official 30-second unencrypted preview** (`PREVIEW 30S` indicator, never cached permanently to disk).
+> **Official Playback & Preview Policy:** Audio streaming connects strictly to SoundCloud's own official APIs and CDNs — with zero third-party audio sources or external media downloaders. Because native Rust intentionally includes no proprietary Widevine/PlayReady browser CDM, tracks encrypted with CENC DRM fall back solely to SoundCloud's own **official 30-second unencrypted preview** (`PREVIEW 30S` indicator, never cached permanently to disk).
 
 ---
 
@@ -82,7 +82,7 @@ SoundCloud's OAuth 2.1 Authorization Code + PKCE grant requires `SC_CLIENT_SECRE
 
 1. **Windows DPAPI Local Credential Encryption (`desktop/src/platform/secrets.rs`, `config.rs`):**
    - On Windows (`v1.7.0+`), `oauth_token` and `oauth_session_id` written to `config.json` are encrypted at rest using **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`, serialized as `dpapi:v1:<base64>`) bound to the current Windows user account.
-   - Plaintext buffers decrypted into memory are explicitly zeroized via volatile writes before `LocalFree`, and legacy `<= v1.6.x` plaintext configs are automatically re-saved into DPAPI format on first startup. Non-sensitive UI preferences and public `client_id` remain readable JSON, and unreadable DPAPI blobs (e.g., if `config.json` is moved to a different Windows user/PC) clear cleanly rather than crashing.
+   - Plaintext buffers decrypted into memory are explicitly zeroized via volatile writes before `LocalFree`, and any unencrypted token fields are automatically sealed into DPAPI format on startup. Non-sensitive UI preferences and public `client_id` remain readable JSON, and unreadable DPAPI blobs (e.g., if `config.json` is moved to a different Windows user/PC) clear cleanly rather than crashing.
 2. **Reproducible Dependency Locking (`desktop/Cargo.lock`, `--locked`):**
    - `desktop/Cargo.lock` is committed in git and enforced in both CI (`ci.yml`) and release builds (`release.yml`) via `--locked`.
 3. **Media Codec & Playlist Isolation:**
@@ -114,5 +114,5 @@ Get-Content .\SHA256SUMS.txt
   - Muốn **không qua bất kỳ máy chủ trung gian nào**: dùng tab **Firefox / Zen Auto-Import** hoặc **Manual Token (F12)** — ứng dụng sẽ kết nối trực tiếp tới `api-v2.soundcloud.com`.
 - **Kiểm soát bảo mật từ `v1.7.0` / `v1.7.1`:**
   - `oauth_token` và `oauth_session_id` trong `config.json` trên Windows được **mã hóa khi lưu trữ bằng Windows DPAPI** (`CryptProtectData`, gắn với tài khoản Windows hiện tại) và tự động chuyển đổi minh bạch từ cấu hình cũ.
-  - Toàn bộ module fallback âm thanh và công cụ hỗ trợ tải bên thứ ba đã bị gỡ bỏ hoàn toàn — ứng dụng chỉ phát trực tiếp từ hệ thống SoundCloud chính thức (các bài khóa Widevine/PlayReady CENC phát thử **bản 30s chính chủ** kèm nhãn `PREVIEW 30S` và không lưu vào cache vĩnh viễn).
+  - **Phát trực tiếp từ nguồn SoundCloud chính thức:** Ứng dụng chỉ tải và phát âm thanh từ API và CDN chính thức của SoundCloud (các bài khóa Widevine/PlayReady CENC phát thử **bản 30s chính chủ** kèm nhãn `PREVIEW 30S` và không lưu vào cache vĩnh viễn).
   - `desktop/Cargo.lock` được commit trong repository và mọi pipeline CI / Release đều build với `--locked` (bản phát hành Windows biên dịch native bằng MSVC `windows-latest` từ `v1.7.1`, SHA-256 `9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc` · [VirusTotal](https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc)).
