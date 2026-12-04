@@ -39,7 +39,6 @@ jobs:
 
       - name: Build Windows MSVC release binary
         working-directory: desktop
-        shell: bash
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
       - name: Prepare release artifacts
