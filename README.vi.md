@@ -49,8 +49,8 @@
 | :--- | :--- | :--- | :--- |
 | **RAM (Thu nhỏ xuống Khay hệ thống)** | **5.2 MB** (`0%` CPU) | Tiến trình trình duyệt vẫn chạy nền | Runtime Chromium / WebView2 vẫn thường trực |
 | **RAM (Khi mở cửa sổ / Phát nhạc)** | **Dưới 80 MB** (thường `35–78 MB`) | Nguyên tab trình duyệt + JS VM + media stack | Tiến trình trình duyệt nhúng + âm thanh |
-| **Tệp tải xuống (Windows)** | **10.07 MiB** (1 tệp `.exe` duy nhất) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
-| **Dung lượng trên ổ đĩa** | **~10.07 MiB** (Portable, không cần cài) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
+| **Dung lượng tải xuống** | **10.14 MiB** (`.exe`) · **9.02 MiB** (AppImage) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
+| **Dung lượng trên ổ đĩa** | **~10.14 MiB** (`.exe`) / **~9.02 MiB** (AppImage) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
 | **Chạy nhân trình duyệt bên trong** | **Không** (Thuần Native Rust OpenGL) | Có | Có |
 
 | Trạng thái | Ảnh chụp thực tế Windows Task Manager |
@@ -219,18 +219,6 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
 Tệp thực thi đầu ra: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
-
----
-
-## Đóng góp (Contributors)
-
-Cảm ơn các thành viên đã cùng đóng góp cho MotlySCL — mọi PR được gộp đều giữ nguyên tác giả commit và hiển thị trực tiếp trong mục Contributors của GitHub:
-
-- **[@bnhminh1010](https://github.com/bnhminh1010)** — Đưa MotlySCL lên Linux x86_64 AppImage (MPRIS D-Bus, khay hệ thống `ksni`, Secret Service, nhúng font Noto Sans) cùng 20 bản vá bảo mật, âm thanh và cấu hình ([PR #1](https://github.com/motly-suana/MotlySCL/pull/1))
-
-<a href="https://github.com/motly-suana/MotlySCL/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=motly-suana/MotlySCL" alt="Đội ngũ đóng góp MotlySCL" />
-</a>
 
 ---
 

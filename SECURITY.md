@@ -10,7 +10,7 @@ MotlySCL takes security, credential isolation, and network transparency seriousl
 
 ## Supported Versions
 
-Security fixes are backported to the latest release branch only. Always verify official Windows binaries against the `SHA256SUMS.txt` published on each GitHub Release.
+Security fixes are backported to the latest release branch only. Always verify official release binaries against the `SHA256SUMS.txt` published on each GitHub Release.
 
 | Version | Status | Notes |
 | :--- | :--- | :--- |
@@ -92,14 +92,22 @@ SoundCloud's OAuth 2.1 Authorization Code + PKCE grant requires `SC_CLIENT_SECRE
 
 ## Release Integrity Verification
 
-Every Windows release publishes `SHA256SUMS.txt` alongside `motly-scl.exe`. Verify locally in PowerShell before running:
+Every release publishes `SHA256SUMS.txt` alongside `motly-scl.exe` and `MotlySCL-x86_64.AppImage`. Verify locally before running:
 
 ```powershell
+# Windows (PowerShell)
 Get-FileHash .\motly-scl.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
-- **Latest `v1.7.5` Release Checksums:** See `SHA256SUMS.txt` on the [v1.7.5 Release](https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.5) for both `motly-scl.exe` (Windows x64 MSVC) and `MotlySCL-x86_64.AppImage` (Linux x86_64).
+```bash
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+- **Latest `v1.7.5` Release Checksums ([v1.7.5 Release](https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.5)):**
+  - `motly-scl.exe` (Windows x64 MSVC, `10,634,752` bytes / `10.14 MiB`): `ce6473ca3b34595d52b00b0a9589569b8c7c5fd0845972b0847c442dd5a3ab6b`
+  - `MotlySCL-x86_64.AppImage` (Linux x86_64, `9,456,120` bytes / `9.02 MiB`): `d14f2eea9d92a0eb65e3353d4c741cb3936d31f008a0965ac2bf086a11b91bcb`
 
 ---
 

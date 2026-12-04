@@ -49,8 +49,8 @@
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **5.2 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Open Window / Playback)** | **< 80 MB** (typically `35–78 MB`) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
-| **Windows Download** | **10.07 MiB** (single `.exe`) | Browser required | Full runtime installer |
-| **Installed Disk Size** | **~10.07 MiB** (Portable) | Browser installation + cache | Runtime + bundled web assets |
+| **Download Size** | **10.14 MiB** (`.exe`) · **9.02 MiB** (AppImage) | Browser required | Full runtime installer |
+| **Installed Disk Size** | **~10.14 MiB** (`.exe`) / **~9.02 MiB** (AppImage) | Browser installation + cache | Runtime + bundled web assets |
 | **Runs a Web Browser Inside** | **No** (Native Rust OpenGL) | Yes | Yes |
 
 | State | Windows Task Manager Capture |
@@ -219,18 +219,6 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
 Output binary: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
-
----
-
-## Contributors
-
-Thanks to everyone helping improve MotlySCL — commit history and GitHub Contributors automatically credit every merged PR:
-
-- **[@bnhminh1010](https://github.com/bnhminh1010)** — Native Linux x86_64 AppImage port (MPRIS D-Bus, `ksni` tray, Secret Service storage, bundled Noto Sans) plus 20 security, audio, and config hardening fixes ([PR #1](https://github.com/motly-suana/MotlySCL/pull/1))
-
-<a href="https://github.com/motly-suana/MotlySCL/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=motly-suana/MotlySCL" alt="MotlySCL Contributors" />
-</a>
 
 ---
 
