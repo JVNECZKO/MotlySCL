@@ -88,10 +88,7 @@ async fn stream_existing_response(
     if received < 4096 {
         return Err("OAuth stream body too small".to_string());
     }
-    if duration_hint_secs >= 50.0
-        && is_mpeg
-        && received < MIN_FULL_MP3_PREVIEW_THRESHOLD_BYTES
-    {
+    if duration_hint_secs >= 50.0 && is_mpeg && received < MIN_FULL_MP3_PREVIEW_THRESHOLD_BYTES {
         return Err("Rejected 30s preview stream body".to_string());
     }
     Ok(())
@@ -118,14 +115,9 @@ async fn consume_oauth_media_response(
     let is_hls = ct.contains("mpegurl") || final_url.to_ascii_lowercase().contains(".m3u8");
     if is_hls {
         drop(resp);
-        if let Ok((_, complete, hls_dur)) = stream_hls_from_offset(
-            sc,
-            &final_url,
-            start_offset_secs,
-            duration_hint_secs,
-            sink,
-        )
-        .await
+        if let Ok((_, complete, hls_dur)) =
+            stream_hls_from_offset(sc, &final_url, start_offset_secs, duration_hint_secs, sink)
+                .await
         {
             return Some(OffsetStreamOutcome {
                 quality: detected_quality,
@@ -187,19 +179,20 @@ pub(crate) async fn try_stream_oauth_endpoint(
             if status == reqwest::StatusCode::UNAUTHORIZED {
                 return None;
             }
-            if matches!(
-                status,
-                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::FORBIDDEN
-            ) {
+            if status == reqwest::StatusCode::NOT_FOUND {
                 break;
+            }
+            // 403 on the hq tier (HQ gated for this account) must fall through
+            // to the sq tier on this host instead of skipping it everywhere.
+            if status == reqwest::StatusCode::FORBIDDEN {
+                if *q_str == "quality=sq" {
+                    break;
+                }
+                continue;
             }
 
             if status.is_redirection() {
-                let Some(loc) = resp
-                    .headers()
-                    .get(LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                else {
+                let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
                     continue;
                 };
                 let target_url = Url::parse(&url)
@@ -282,19 +275,31 @@ mod tests {
     #[test]
     fn infers_oauth_stream_quality_from_cdn_url() {
         assert_eq!(
-            infer_oauth_stream_quality("https://cf-hls-media.sndcdn.com/aac_256.m3u8", StreamQuality::Standard),
+            infer_oauth_stream_quality(
+                "https://cf-hls-media.sndcdn.com/aac_256.m3u8",
+                StreamQuality::Standard
+            ),
             StreamQuality::Hq256
         );
         assert_eq!(
-            infer_oauth_stream_quality("https://cf-hls-media.sndcdn.com/aac_160.mp4", StreamQuality::Standard),
+            infer_oauth_stream_quality(
+                "https://cf-hls-media.sndcdn.com/aac_160.mp4",
+                StreamQuality::Standard
+            ),
             StreamQuality::Hq160
         );
         assert_eq!(
-            infer_oauth_stream_quality("https://cf-media.sndcdn.com/track.128.mp3", StreamQuality::Standard),
+            infer_oauth_stream_quality(
+                "https://cf-media.sndcdn.com/track.128.mp3",
+                StreamQuality::Standard
+            ),
             StreamQuality::SqMp3
         );
         assert_eq!(
-            infer_oauth_stream_quality("https://cf-media.sndcdn.com/track.64.opus", StreamQuality::Standard),
+            infer_oauth_stream_quality(
+                "https://cf-media.sndcdn.com/track.64.opus",
+                StreamQuality::Standard
+            ),
             StreamQuality::SqOpus
         );
         assert_eq!(

@@ -1,7 +1,7 @@
 //! One-click browser SoundCloud OAuth ("Allow") flow and local Firefox-family cookie import.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -71,8 +71,14 @@ pub async fn run_browser_oauth_flow(
             return;
         }
         let endpoint = format!("{host}/auth/login");
-        match http.get(&endpoint).timeout(Duration::from_secs(8)).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.json::<StartLoginResponse>().await {
+        match http
+            .get(&endpoint)
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => match resp.json::<StartLoginResponse>().await
+            {
                 Ok(parsed) => {
                     started = Some((host, parsed));
                     break;
@@ -127,7 +133,12 @@ pub async fn run_browser_oauth_flow(
             return;
         }
 
-        let Ok(resp) = http.get(&status_url).timeout(Duration::from_secs(8)).send().await else {
+        let Ok(resp) = http
+            .get(&status_url)
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+        else {
             continue;
         };
         if !resp.status().is_success() {
@@ -245,18 +256,7 @@ pub fn import_firefox_oauth_token() -> Option<String> {
             if !candidate_path.is_file() {
                 continue;
             }
-            let tmp = std::env::temp_dir().join(format!(
-                "motly_sc_cookies_{}.tmp",
-                std::process::id()
-            ));
-            let copy_ok = fs::copy(&candidate_path, &tmp).is_ok();
-            let bytes = if copy_ok {
-                let data = fs::read(&tmp).ok();
-                let _ = fs::remove_file(&tmp);
-                data
-            } else {
-                fs::read(&candidate_path).ok()
-            };
+            let bytes = read_cookie_db_private(&candidate_path);
             if let Some(raw) = bytes {
                 if let Some(tok) = scan_bytes_for_oauth_token(&raw) {
                     return Some(tok);
@@ -267,13 +267,51 @@ pub fn import_firefox_oauth_token() -> Option<String> {
     None
 }
 
+/// Copies the SQLite cookie DB to a 0600, O_EXCL temp file and reads it back.
+/// A predictable world-readable `/tmp` copy previously leaked every browser
+/// cookie to any local user during the scan window; on failure we fall back
+/// to a direct read (the browser may not be running).
+fn read_cookie_db_private(src: &Path) -> Option<Vec<u8>> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "motly_sc_ck_{}_{}.tmp",
+        std::process::id(),
+        nanos
+    ));
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp);
+    if let Ok(file) = created {
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        if std::fs::copy(src, &tmp).is_ok() {
+            let data = std::fs::read(&tmp).ok();
+            let _ = std::fs::remove_file(&tmp);
+            return data;
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+    std::fs::read(src).ok()
+}
+
 /// Scans binary SQLite cookie records for a valid SoundCloud `oauth_token` string near `oauth_token`.
 pub fn scan_bytes_for_oauth_token(raw: &[u8]) -> Option<String> {
     let mut search_from = 0usize;
     let needle = b"oauth_token";
     let mut best: Option<String> = None;
 
-    while let Some(rel) = raw[search_from..].windows(needle.len()).position(|w| w == needle) {
+    while let Some(rel) = raw[search_from..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+    {
         let pos = search_from + rel;
         let win_end = (pos + 220).min(raw.len());
         let win = &raw[pos..win_end];
@@ -296,7 +334,9 @@ mod tests {
     #[test]
     fn scans_sqlite_like_payload_for_soundcloud_oauth_token() {
         let mut fake_sqlite = b"random header noise ".to_vec();
-        fake_sqlite.extend_from_slice(b"oauth_token\x02\x002-298612-102030-ValidToken9999\x00soundcloud.com");
+        fake_sqlite.extend_from_slice(
+            b"oauth_token\x02\x002-298612-102030-ValidToken9999\x00soundcloud.com",
+        );
         assert_eq!(
             scan_bytes_for_oauth_token(&fake_sqlite).as_deref(),
             Some("2-298612-102030-ValidToken9999")
@@ -317,17 +357,15 @@ mod tests {
         .expect("StartLoginResponse snake_case");
         assert_eq!(start_snake.login_request_id, "s2");
 
-        let motly_status: LoginStatusResponse = serde_json::from_str(
-            r#"{"status":"completed","session_id":"motly_sid_123"}"#,
-        )
-        .expect("motly-auth-api snake_case session_id");
+        let motly_status: LoginStatusResponse =
+            serde_json::from_str(r#"{"status":"completed","session_id":"motly_sid_123"}"#)
+                .expect("motly-auth-api snake_case session_id");
         assert_eq!(motly_status.status, "completed");
         assert_eq!(motly_status.session_id.as_deref(), Some("motly_sid_123"));
 
-        let legacy_status: LoginStatusResponse = serde_json::from_str(
-            r#"{"status":"completed","sessionId":"legacy_sid_456"}"#,
-        )
-        .expect("legacy camelCase sessionId");
+        let legacy_status: LoginStatusResponse =
+            serde_json::from_str(r#"{"status":"completed","sessionId":"legacy_sid_456"}"#)
+                .expect("legacy camelCase sessionId");
         assert_eq!(legacy_status.session_id.as_deref(), Some("legacy_sid_456"));
     }
 

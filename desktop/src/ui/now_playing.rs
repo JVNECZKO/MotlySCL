@@ -3,7 +3,9 @@
 //! backdrop with large shadowed album art + metadata on the left and a sleek
 //! scrollable Up Next queue panel on the right.
 
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, ScrollArea, Sense, Ui, Vec2};
+use egui::{
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, ScrollArea, Sense, Ui, Vec2,
+};
 
 use crate::artwork::ArtworkCache;
 use crate::i18n::{tr, view_artist_profile_tip, Language};
@@ -73,7 +75,12 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
         .interact(close_rect, Id::new("motly_np_close"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(s.close_now_playing_esc_tip);
-    let ch = anim_bool(ui.ctx(), close_resp.id.with("h"), close_resp.hovered(), 0.14);
+    let ch = anim_bool(
+        ui.ctx(),
+        close_resp.id.with("h"),
+        close_resp.hovered(),
+        0.14,
+    );
     ui.painter()
         .circle_filled(close_rect.center(), 17.0, glass(0.08 + 0.08 * ch));
     paint_lucide(
@@ -138,7 +145,13 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
 
         let (art_rect, _) = ui.allocate_exact_size(Vec2::splat(art_side), Sense::hover());
         soft_shadow(ui.painter(), art_rect, 20.0, 34.0, 0.56);
-        paint_artwork_hero(ui, props.artwork, track.artwork_url.as_deref(), art_rect, 20.0);
+        paint_artwork_hero(
+            ui,
+            props.artwork,
+            track.artwork_url.as_deref(),
+            art_rect,
+            20.0,
+        );
 
         ui.add_space(22.0);
         ui.add(
@@ -192,7 +205,12 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
             if let Some(q) = props.current_quality {
                 let pill_w = if q.is_preview() { 92.0 } else { 66.0 };
                 let (qr, qresp) = ui.allocate_exact_size(vec2(pill_w, 26.0), Sense::hover());
-                quality_pill(ui.painter(), pos2(qr.left(), qr.center().y), q, props.accent);
+                quality_pill(
+                    ui.painter(),
+                    pos2(qr.left(), qr.center().y),
+                    q,
+                    props.accent,
+                );
                 if q.is_preview() {
                     qresp.on_hover_text(s.preview_badge_tip);
                 }
@@ -275,10 +293,8 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
 
     // ── Right Column: Up Next Liquid Glass Panel ─────────────────────────────
     if wide {
-        let right_rect = Rect::from_min_max(
-            pos2(left_rect.right() + 28.0, content.top()),
-            content.max,
-        );
+        let right_rect =
+            Rect::from_min_max(pos2(left_rect.right() + 28.0, content.top()), content.max);
         paint_liquid_glass_card(ui.painter(), right_rect, 18, 0.25, None);
 
         let inner = right_rect.shrink2(vec2(16.0, 14.0));
@@ -296,7 +312,8 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                     .on_hover_text(s.clear_queue_tip);
                 let th = anim_bool(ui.ctx(), tresp.id.with("h"), tresp.hovered(), 0.12);
                 if th > 0.01 {
-                    ui.painter().circle_filled(tr_r.center(), 14.0, glass(0.10 * th));
+                    ui.painter()
+                        .circle_filled(tr_r.center(), 14.0, glass(0.10 * th));
                 }
                 paint_lucide(
                     ui.ctx(),
@@ -317,7 +334,8 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                     .on_hover_text(s.shuffle_upcoming_tip);
                 let sh = anim_bool(ui.ctx(), sresp.id.with("h"), sresp.hovered(), 0.12);
                 if sh > 0.01 {
-                    ui.painter().circle_filled(sr.center(), 14.0, glass(0.10 * sh));
+                    ui.painter()
+                        .circle_filled(sr.center(), 14.0, glass(0.10 * sh));
                 }
                 paint_lucide(
                     ui.ctx(),

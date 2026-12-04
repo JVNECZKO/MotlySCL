@@ -72,11 +72,14 @@ pub struct PanicSafeSource<S: Source> {
 
 impl<S: Source> PanicSafeSource<S> {
     pub fn try_new(source: S) -> Result<Self, String> {
-        let (channels, sample_rate, total_duration) =
-            catch_unwind(AssertUnwindSafe(|| {
-                (source.channels(), source.sample_rate(), source.total_duration())
-            }))
-            .map_err(|_| "Audio source metadata probe panicked".to_string())?;
+        let (channels, sample_rate, total_duration) = catch_unwind(AssertUnwindSafe(|| {
+            (
+                source.channels(),
+                source.sample_rate(),
+                source.total_duration(),
+            )
+        }))
+        .map_err(|_| "Audio source metadata probe panicked".to_string())?;
 
         Ok(Self {
             inner: Some(source),
@@ -304,11 +307,10 @@ impl<R: Read + Seek> Source for OpusSource<R> {
             .unwrap_or(0);
 
         let channels = self.channels.get() as usize;
-        self.decoder = OpusDecoder::new(OPUS_SAMPLE_RATE, channels).map_err(|_| {
-            SeekError::NotSupported {
+        self.decoder =
+            OpusDecoder::new(OPUS_SAMPLE_RATE, channels).map_err(|_| SeekError::NotSupported {
                 underlying_source: "opus decoder reinit failed",
-            }
-        })?;
+            })?;
         self.buf_len = 0;
         self.buf_pos = 0;
         self.pre_skip = skip_frames as usize * channels;
@@ -438,7 +440,10 @@ mod tests {
             eq,
             true,
         );
-        assert!(res.is_err(), "partial header without audio must return Err cleanly");
+        assert!(
+            res.is_err(),
+            "partial header without audio must return Err cleanly"
+        );
     }
 
     #[test]

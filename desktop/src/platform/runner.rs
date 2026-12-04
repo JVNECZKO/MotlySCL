@@ -28,7 +28,9 @@ use glutin::context::{
     PossiblyCurrentGlContext as _,
 };
 use glutin::display::{GetGlDisplay as _, GlDisplay as _};
-use glutin::surface::{GlSurface as _, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface};
+use glutin::surface::{
+    GlSurface as _, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface,
+};
 use glutin_winit::{ApiPreference, DisplayBuilder};
 use raw_window_handle::HasWindowHandle as _;
 use winit::application::ApplicationHandler;
@@ -61,13 +63,8 @@ pub trait NativeApp {
     fn on_exit(&mut self);
 }
 
-pub type AppFactory = Box<
-    dyn FnOnce(
-        &egui::Context,
-        &Window,
-        Arc<dyn Fn() + Send + Sync>,
-    ) -> Box<dyn NativeApp>,
->;
+pub type AppFactory =
+    Box<dyn FnOnce(&egui::Context, &Window, Arc<dyn Fn() + Send + Sync>) -> Box<dyn NativeApp>>;
 
 // Drop order matters: GL context & surface MUST be destroyed BEFORE the native Window!
 struct GlState {
@@ -221,7 +218,11 @@ pub struct MotlyRunner {
 }
 
 impl MotlyRunner {
-    fn enter_tray_mode(st: &mut ActiveRunner, hidden: &Arc<AtomicBool>, event_loop: &ActiveEventLoop) {
+    fn enter_tray_mode(
+        st: &mut ActiveRunner,
+        hidden: &Arc<AtomicBool>,
+        event_loop: &ActiveEventLoop,
+    ) {
         if hidden.load(Ordering::Acquire) {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
@@ -268,11 +269,7 @@ impl MotlyRunner {
         }
     }
 
-    fn paint_frame(
-        st: &mut ActiveRunner,
-        hidden: &Arc<AtomicBool>,
-        event_loop: &ActiveEventLoop,
-    ) {
+    fn paint_frame(st: &mut ActiveRunner, hidden: &Arc<AtomicBool>, event_loop: &ActiveEventLoop) {
         st.redraw_queued = false;
         if hidden.load(Ordering::Acquire) {
             return;
@@ -330,7 +327,10 @@ impl MotlyRunner {
                     st.egui_winit.egui_input_mut().events.push(egui::Event::Cut);
                 }
                 ActionRequested::Copy => {
-                    st.egui_winit.egui_input_mut().events.push(egui::Event::Copy);
+                    st.egui_winit
+                        .egui_input_mut()
+                        .events
+                        .push(egui::Event::Copy);
                 }
                 ActionRequested::Paste => {
                     if let Some(text) = st.egui_winit.clipboard_text() {
@@ -359,7 +359,10 @@ impl MotlyRunner {
         }
 
         if st.app.take_hide_request()
-            || (close_cmd && !cancel_close && st.app.should_close_to_tray() && !st.app.explicit_quit_requested())
+            || (close_cmd
+                && !cancel_close
+                && st.app.should_close_to_tray()
+                && !st.app.explicit_quit_requested())
         {
             for &id in &textures_delta.free {
                 st.painter.free_texture(id);
@@ -466,7 +469,9 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         let ppp = egui_winit::pixels_per_point(&egui_ctx, &gl_state.window);
         egui_ctx.input_mut(|i| {
             i.pixels_per_point = ppp;
-            i.raw.viewports.insert(ViewportId::ROOT, viewport_info.clone());
+            i.raw
+                .viewports
+                .insert(ViewportId::ROOT, viewport_info.clone());
         });
 
         let proxy_repaint = self.proxy.clone();
@@ -644,7 +649,8 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             return;
         }
 
-        if self.window_hidden.load(Ordering::Acquire) || st.gl_state.window.is_minimized() == Some(true)
+        if self.window_hidden.load(Ordering::Acquire)
+            || st.gl_state.window.is_minimized() == Some(true)
         {
             st.next_repaint = None;
             st.redraw_queued = false;

@@ -177,9 +177,18 @@ mod imp {
     }
 
     pub fn unprotect_secret(stored: &str) -> Result<String, String> {
-        let Some(b64) = stored.strip_prefix(DPAPI_PREFIX) else {
-            return Ok(stored.to_string());
-        };
+        if let Some(b64) = stored.strip_prefix(DPAPI_PREFIX) {
+            return unprotect_dpapi(b64);
+        }
+        if stored.starts_with(super::SECRET_SERVICE_PREFIX) {
+            return Err(
+                "Linux Secret Service secret cannot be decrypted on Windows".to_string(),
+            );
+        }
+        Ok(stored.to_string())
+    }
+
+    fn unprotect_dpapi(b64: &str) -> Result<String, String> {
         let mut cipher = decode_base64(b64)?;
         if cipher.is_empty() {
             return Err("Encrypted secret payload is empty".to_string());

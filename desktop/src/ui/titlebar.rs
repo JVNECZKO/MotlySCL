@@ -168,7 +168,10 @@ pub fn render_window_controls(ctx: &egui::Context, frameless: bool, lang: Langua
                             StrokeKind::Middle,
                         );
                         let back = Rect::from_center_size(c + vec2(1.2, -1.2), vec2(7.5, 7.5));
-                        p.line_segment([pos2(back.left() + 2.0, back.top()), back.right_top()], stroke);
+                        p.line_segment(
+                            [pos2(back.left() + 2.0, back.top()), back.right_top()],
+                            stroke,
+                        );
                         p.line_segment(
                             [back.right_top(), pos2(back.right(), back.bottom() - 2.0)],
                             stroke,
@@ -182,9 +185,15 @@ pub fn render_window_controls(ctx: &egui::Context, frameless: bool, lang: Langua
 
                 if resp.clicked() {
                     match kind {
-                        BtnKind::Minimize => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
-                        BtnKind::Maximize => ctx.send_viewport_cmd(ViewportCommand::Maximized(true)),
-                        BtnKind::Restore => ctx.send_viewport_cmd(ViewportCommand::Maximized(false)),
+                        BtnKind::Minimize => {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true))
+                        }
+                        BtnKind::Maximize => {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(true))
+                        }
+                        BtnKind::Restore => {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(false))
+                        }
                         BtnKind::Close => ctx.send_viewport_cmd(ViewportCommand::Close),
                     }
                 }
@@ -215,10 +224,18 @@ pub fn handle_resize_edges(ctx: &egui::Context, frameless: bool) {
     let near_bottom = pos.y > s.bottom() - CORNER;
 
     let dir = match (left, right, top, bottom) {
-        (true, _, true, _) | (true, _, _, _) if near_top && left => Some(ResizeDirection::NorthWest),
-        (_, true, true, _) | (_, true, _, _) if near_top && right => Some(ResizeDirection::NorthEast),
-        (true, _, _, true) | (true, _, _, _) if near_bottom && left => Some(ResizeDirection::SouthWest),
-        (_, true, _, true) | (_, true, _, _) if near_bottom && right => Some(ResizeDirection::SouthEast),
+        (true, _, true, _) | (true, _, _, _) if near_top && left => {
+            Some(ResizeDirection::NorthWest)
+        }
+        (_, true, true, _) | (_, true, _, _) if near_top && right => {
+            Some(ResizeDirection::NorthEast)
+        }
+        (true, _, _, true) | (true, _, _, _) if near_bottom && left => {
+            Some(ResizeDirection::SouthWest)
+        }
+        (_, true, _, true) | (_, true, _, _) if near_bottom && right => {
+            Some(ResizeDirection::SouthEast)
+        }
         (_, _, true, _) if near_left => Some(ResizeDirection::NorthWest),
         (_, _, true, _) if near_right => Some(ResizeDirection::NorthEast),
         (_, _, _, true) if near_left => Some(ResizeDirection::SouthWest),

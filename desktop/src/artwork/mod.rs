@@ -110,6 +110,13 @@ impl ArtworkCache {
                         TextureOptions::LINEAR,
                     );
                     self.hero = Some((item.url.clone(), handle));
+                } else {
+                    // Never retry a failed hero fetch on every frame; the fallback
+                    // (compact thumbnail via get_or_request below) still renders.
+                    if self.failed.len() >= MAX_FAILED_CACHE {
+                        self.failed.clear();
+                    }
+                    self.failed.insert(item.url.clone());
                 }
                 self.record_color_meta(&item.url, item.accent, item.palette);
                 continue;
@@ -297,7 +304,14 @@ impl ArtworkCache {
 
 fn hero_artwork_url(raw: &str) -> String {
     let trimmed = raw.trim();
-    for pat in ["-large.", "-t200x200.", "-t300x300.", "-badge.", "-small.", "-tiny."] {
+    for pat in [
+        "-large.",
+        "-t200x200.",
+        "-t300x300.",
+        "-badge.",
+        "-small.",
+        "-tiny.",
+    ] {
         if trimmed.contains(pat) {
             return trimmed.replace(pat, "-t500x500.");
         }
@@ -378,11 +392,7 @@ pub fn extract_artwork_palette(img: &ColorImage) -> ArtworkPalette {
 
     const K: usize = 3;
     let n = samples.len();
-    let mut centroids = [
-        samples[0],
-        samples[n / 3],
-        samples[(2 * n) / 3],
-    ];
+    let mut centroids = [samples[0], samples[n / 3], samples[(2 * n) / 3]];
     let mut assignments = vec![0usize; n];
 
     for _ in 0..6 {

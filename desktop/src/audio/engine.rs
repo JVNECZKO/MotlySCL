@@ -89,8 +89,7 @@ pub fn is_poisoned_preview_cache(
     fallback_duration_secs: f64,
     decoded_duration_secs: Option<f64>,
 ) -> bool {
-    fallback_duration_secs >= 50.0
-        && decoded_duration_secs.is_some_and(|d| d > 0.0 && d <= 34.0)
+    fallback_duration_secs >= 50.0 && decoded_duration_secs.is_some_and(|d| d > 0.0 && d <= 34.0)
 }
 
 /// Lists available OS audio output device names for the Settings device selector.
@@ -491,9 +490,7 @@ impl AudioEngine {
 
                     let pos_ms = (updated_song_secs * 1000.0) as u64;
                     let now = Instant::now();
-                    if !playing
-                        || pos_ms > last_pos_ms
-                        || pos_ms < last_pos_ms.saturating_sub(500)
+                    if !playing || pos_ms > last_pos_ms || pos_ms < last_pos_ms.saturating_sub(500)
                     {
                         last_pos_ms = pos_ms;
                         last_progress = now;
@@ -533,9 +530,9 @@ impl AudioEngine {
     }
 
     fn clear_loading_if(&self, generation: u64) {
-        let _ = self
-            .loading_gen
-            .compare_exchange(generation, 0, Ordering::Release, Ordering::Relaxed);
+        let _ =
+            self.loading_gen
+                .compare_exchange(generation, 0, Ordering::Release, Ordering::Relaxed);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -656,7 +653,9 @@ impl AudioEngine {
     }
 
     pub fn set_output_device(&self, device_name: Option<String>) {
-        let _ = self.audio_tx.send(AudioThreadCmd::SwitchDevice(device_name));
+        let _ = self
+            .audio_tx
+            .send(AudioThreadCmd::SwitchDevice(device_name));
     }
 
     pub fn set_speed(&self, speed: f32) {
@@ -736,7 +735,9 @@ impl AudioEngine {
                             let _ = std::fs::remove_file(&cached);
                             let _ = std::fs::remove_file(engine.cache.quality_path(req.track_id));
                         } else {
-                            let dur = decoded_dur.unwrap_or(fallback_duration).max(fallback_duration);
+                            let dur = decoded_dur
+                                .unwrap_or(fallback_duration)
+                                .max(fallback_duration);
                             let quality = engine.cache.read_quality(req.track_id);
                             engine.commit_player(
                                 generation,
@@ -754,9 +755,10 @@ impl AudioEngine {
                                 },
                                 0.0,
                             );
-                            let _ = engine
-                                .event_tx
-                                .send(AppEvent::TrackLoadReady { generation, quality });
+                            let _ = engine.event_tx.send(AppEvent::TrackLoadReady {
+                                generation,
+                                quality,
+                            });
                             (engine.repaint_notify)();
                             return;
                         }
@@ -792,6 +794,12 @@ impl AudioEngine {
         if !target_secs.is_finite() {
             return;
         }
+        // A newer track load is in flight: seeking now would rebuild the OLD
+        // track's player and clear the new load's generation, resurrecting the
+        // previous track as the active source.
+        if self.loading_gen.load(Ordering::Acquire) != 0 {
+            return;
+        }
         let Some((src, was_paused)) = ({
             let active = lock_unpoisoned(&self.active);
             let paused = lock_unpoisoned(&self.player)
@@ -803,7 +811,44 @@ impl AudioEngine {
             return;
         };
 
-        let clamped = target_secs.clamp(0.0, src.duration_secs.max(target_secs));
+        // Clamp to the real duration: a seek past the end used to open a range
+        // request beyond the track and kill playback with TrackLoadFailed.
+        let clamped = if src.duration_secs > 0.0 {
+            target_secs.min(src.duration_secs)
+        } else {
+            target_secs.max(0.0)
+        };
+        // Seeking to (or past) the end finishes the track instead of streaming
+        // at an out-of-range offset.
+        if src.duration_secs > 0.0 && target_secs >= src.duration_secs - 0.75 {
+            let sgen = self.seek_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            self.suppress_ended();
+            if let Some(old) = lock_unpoisoned(&self.player).take() {
+                old.stop();
+            }
+            *lock_unpoisoned(&self.position_secs) = src.duration_secs;
+            self.ended_notified.store(false, Ordering::Relaxed);
+            // Fire the normal ended routing (tray/headless vs UI) after the
+            // suppress window so the queue advances exactly like natural end.
+            let engine = self.clone();
+            self.rt.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(ENDED_SUPPRESS_MS + 150)).await;
+                if engine.seek_gen.load(Ordering::Acquire) != sgen {
+                    return;
+                }
+                if !engine.ended_notified.swap(true, Ordering::Relaxed) {
+                    if engine.window_hidden.load(Ordering::Acquire) {
+                        if let Some(ref tx) = *lock_unpoisoned(&engine.bg_tx) {
+                            let _ = tx.send(BgAction::AudioEnded);
+                        }
+                    } else {
+                        let _ = engine.event_tx.send(AppEvent::AudioEnded);
+                        (engine.repaint_notify)();
+                    }
+                }
+            });
+            return;
+        }
         let sgen = self.seek_gen.fetch_add(1, Ordering::AcqRel) + 1;
         self.suppress_ended();
         *lock_unpoisoned(&self.pending_seek) = Some((sgen, Instant::now()));
@@ -932,9 +977,10 @@ impl AudioEngine {
             Ok(s) => Arc::new(s),
             Err(err) => {
                 self.clear_loading_if(generation);
-                let _ = self
-                    .event_tx
-                    .send(AppEvent::TrackLoadFailed { generation, error: err });
+                let _ = self.event_tx.send(AppEvent::TrackLoadFailed {
+                    generation,
+                    error: err,
+                });
                 (self.repaint_notify)();
                 return;
             }
@@ -1119,7 +1165,11 @@ impl AudioEngine {
                     if let Some(ref mut act) = *lock_unpoisoned(&self.active) {
                         if act.track_id == track_id {
                             if outcome.quality.is_preview() {
-                                act.duration_secs = if resolved_dur > 1.0 { resolved_dur } else { 30.0 };
+                                act.duration_secs = if resolved_dur > 1.0 {
+                                    resolved_dur
+                                } else {
+                                    30.0
+                                };
                             } else {
                                 if outcome.is_complete_from_zero {
                                     act.cached_path = Some(final_path.clone());
@@ -1198,7 +1248,9 @@ impl AudioEngine {
                                 player,
                                 ActiveSource {
                                     track_id,
-                                    cached_path: outcome.is_complete_from_zero.then_some(final_path),
+                                    cached_path: outcome
+                                        .is_complete_from_zero
+                                        .then_some(final_path),
                                     duration_secs: dur,
                                     base_offset_secs: origin,
                                     last_wall_pos_secs: 0.0,

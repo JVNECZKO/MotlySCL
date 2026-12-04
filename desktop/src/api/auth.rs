@@ -75,11 +75,7 @@ fn detect_go_plus_product(prod_id: &str, prod_name: &str) -> (bool, Option<Strin
     (go_plus, label)
 }
 
-fn collect_product_dto(
-    prod: &MeProductDto,
-    is_go_plus: &mut bool,
-    plan_name: &mut Option<String>,
-) {
+fn collect_product_dto(prod: &MeProductDto, is_go_plus: &mut bool, plan_name: &mut Option<String>) {
     let prod_id = prod.id.as_deref().unwrap_or("");
     let prod_name = prod.name.as_deref().unwrap_or("");
     let (go_plus, label) = detect_go_plus_product(prod_id, prod_name);
@@ -139,8 +135,7 @@ fn me_dto_to_user(me: MeDto) -> User {
 
 /// Pulls SoundCloud's public web `client_id` from `window.__sc_hydration` HTML.
 pub fn extract_client_id_from_hydration(html: &str) -> Option<String> {
-    static PATTERN: &str =
-        r#""hydratable"[ \t\r\n]*:[ \t\r\n]*"apiClient"[ \t\r\n]*,[ \t\r\n]*"data"[ \t\r\n]*:[ \t\r\n]*\{[ \t\r\n]*"id"[ \t\r\n]*:[ \t\r\n]*"([^"]+)""#;
+    static PATTERN: &str = r#""hydratable"[ \t\r\n]*:[ \t\r\n]*"apiClient"[ \t\r\n]*,[ \t\r\n]*"data"[ \t\r\n]*:[ \t\r\n]*\{[ \t\r\n]*"id"[ \t\r\n]*:[ \t\r\n]*"([^"]+)""#;
     let re = Regex::new(PATTERN).ok()?;
     let caps = re.captures(html)?;
     caps.get(1).map(|m| m.as_str().to_string())
@@ -219,12 +214,10 @@ pub(crate) fn map_scnative_me(val: &serde_json::Value) -> Result<User, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("Free"))
         .map(str::to_string);
-    let mut is_go_plus = plan_raw
-        .as_deref()
-        .is_some_and(|p| {
-            let l = p.to_lowercase();
-            l.contains("go+") || l.contains("pro") || l.contains("high") || l.contains("next")
-        });
+    let mut is_go_plus = plan_raw.as_deref().is_some_and(|p| {
+        let l = p.to_lowercase();
+        l.contains("go+") || l.contains("pro") || l.contains("high") || l.contains("next")
+    });
     let mut subscription_plan = plan_raw;
     if let Some(prod) = val
         .get("consumer_subscription")

@@ -129,8 +129,13 @@ pub fn user_card(
             .unwrap_or('S')
             .to_uppercase()
             .to_string();
-        ui.painter()
-            .text(av_rect.center(), Align2::CENTER_CENTER, init, bold(av_side * 0.36), Color32::WHITE);
+        ui.painter().text(
+            av_rect.center(),
+            Align2::CENTER_CENTER,
+            init,
+            bold(av_side * 0.36),
+            Color32::WHITE,
+        );
     }
 
     if user.verified {
@@ -142,7 +147,14 @@ pub fn user_card(
             11.0,
             Stroke::new(1.5_f32, Color32::from_rgb(12, 14, 20)),
         );
-        paint_lucide(ui.ctx(), ui.painter(), LUCIDE_CHECK, badge_c, 12.0, Color32::WHITE);
+        paint_lucide(
+            ui.ctx(),
+            ui.painter(),
+            LUCIDE_CHECK,
+            badge_c,
+            12.0,
+            Color32::WHITE,
+        );
     }
 
     let text_x = rect.left() + 10.0;
@@ -417,11 +429,7 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
                         };
                         if let Some(l) = loc {
                             ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(l)
-                                    .font(regular(11.5))
-                                    .color(TEXT_MUTED),
-                            );
+                            ui.label(egui::RichText::new(l).font(regular(11.5)).color(TEXT_MUTED));
                         }
                     });
 
@@ -614,11 +622,7 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
         }
         ProfileTab::Playlists => {
             if props.playlists.is_empty() {
-                empty_state(
-                    ui,
-                    s.prof_no_playlists_title,
-                    s.prof_no_playlists_sub,
-                );
+                empty_state(ui, s.prof_no_playlists_title, s.prof_no_playlists_sub);
             } else {
                 ScrollArea::vertical()
                     .id_salt(("motly_prof_pl_grid", p.id))

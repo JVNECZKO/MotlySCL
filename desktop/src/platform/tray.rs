@@ -391,6 +391,15 @@ mod linux {
                     None
                 };
                 if let Some(action) = action {
+                    // Quit must always be routed to the event loop and wake it, even
+                    // while the window is hidden (ControlFlow::Wait); otherwise the
+                    // app never exits when Quit is chosen from the tray.
+                    if action == TrayAction::Quit {
+                        menu_hidden.store(false, Ordering::Release);
+                        let _ = action_tx.send(action);
+                        menu_wake();
+                        return;
+                    }
                     let background = menu_hidden.load(Ordering::Acquire)
                         && action != TrayAction::ShowRequested
                         && action != TrayAction::HideRequested;

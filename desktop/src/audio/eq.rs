@@ -30,13 +30,28 @@ pub type Gains = [f32; 10];
 /// Built-in equalizer presets.
 pub const PRESETS: [(&str, Gains); 8] = [
     ("Flat", [0.0; 10]),
-    ("Bass Boost", [6.0, 5.0, 3.5, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]),
-    ("Vocal", [-2.0, -2.0, -1.0, 0.0, 2.5, 3.5, 3.0, 2.0, 0.0, -1.0]),
-    ("Electronic", [5.0, 4.0, 1.0, 0.0, -2.0, 0.0, 1.5, 2.5, 4.0, 5.0]),
+    (
+        "Bass Boost",
+        [6.0, 5.0, 3.5, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ),
+    (
+        "Vocal",
+        [-2.0, -2.0, -1.0, 0.0, 2.5, 3.5, 3.0, 2.0, 0.0, -1.0],
+    ),
+    (
+        "Electronic",
+        [5.0, 4.0, 1.0, 0.0, -2.0, 0.0, 1.5, 2.5, 4.0, 5.0],
+    ),
     ("Rock", [4.0, 3.0, 1.5, 0.0, -1.0, -0.5, 1.5, 2.5, 3.5, 4.0]),
     ("Pop", [-1.0, 1.5, 2.5, 3.0, 2.0, 0.0, -1.0, -0.5, 1.5, 1.5]),
-    ("Acoustic", [3.0, 2.5, 2.0, 1.0, 1.0, 1.0, 2.0, 3.0, 2.0, 1.5]),
-    ("Late Night", [4.5, 3.5, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 2.5, 3.5]),
+    (
+        "Acoustic",
+        [3.0, 2.5, 2.0, 1.0, 1.0, 1.0, 2.0, 3.0, 2.0, 1.5],
+    ),
+    (
+        "Late Night",
+        [4.5, 3.5, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 2.5, 3.5],
+    ),
 ];
 
 pub fn preset_name(gains: &Gains) -> Option<&'static str> {
@@ -102,9 +117,7 @@ fn phi(f: f64, rate: f64) -> f64 {
 impl Coefs {
     fn power(&self, phi: f64) -> f64 {
         let half = |b0: f64, b1: f64, b2: f64| {
-            (b0 + b1 + b2).powi(2)
-                - phi * (b0 * b1 + b1 * b2 + 4.0 * b0 * b2)
-                + phi * phi * b0 * b2
+            (b0 + b1 + b2).powi(2) - phi * (b0 * b1 + b1 * b2 + 4.0 * b0 * b2) + phi * phi * b0 * b2
         };
         half(self.b0, self.b1, self.b2) / half(1.0, self.a1, self.a2)
     }
@@ -293,11 +306,7 @@ impl EqFilter {
             }
         }
 
-        if !moving
-            && !ringing
-            && self.cur_pre == 0.0
-            && self.cur_gains.iter().all(|g| *g == 0.0)
-        {
+        if !moving && !ringing && self.cur_pre == 0.0 && self.cur_gains.iter().all(|g| *g == 0.0) {
             self.active = false;
             self.pre_linear = 1.0;
             self.state.fill([[0.0; 2]; 10]);
@@ -447,7 +456,10 @@ mod tests {
 
         let at_1k = sine_gain_db(&mut eq, 1000.0, 48_000.0);
         let at_62 = sine_gain_db(&mut eq, 62.5, 48_000.0);
-        assert!((at_1k - 6.0).abs() < 0.35, "expected ~+6 dB at 1kHz, got {at_1k}");
+        assert!(
+            (at_1k - 6.0).abs() < 0.35,
+            "expected ~+6 dB at 1kHz, got {at_1k}"
+        );
         assert!(at_62.abs() < 0.35, "expected ~0 dB at 62.5Hz, got {at_62}");
     }
 
@@ -464,7 +476,10 @@ mod tests {
                 peak = peak.max(y);
             }
         }
-        assert!(peak <= 1.0, "auto-headroom must prevent clipping, peak={peak}");
+        assert!(
+            peak <= 1.0,
+            "auto-headroom must prevent clipping, peak={peak}"
+        );
     }
 
     #[test]

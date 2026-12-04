@@ -105,14 +105,11 @@ fn render_signed_in_profile(
                     .font(semibold(15.5))
                     .color(TEXT_PRIMARY),
             );
-            let plan = u
-                .subscription_plan
-                .as_deref()
-                .unwrap_or(if u.is_go_plus {
-                    "SoundCloud Go+"
-                } else {
-                    s.standard_account
-                });
+            let plan = u.subscription_plan.as_deref().unwrap_or(if u.is_go_plus {
+                "SoundCloud Go+"
+            } else {
+                s.standard_account
+            });
             let mode_tag = if props.config.oauth_token.is_some() {
                 s.mode_direct_api
             } else if props.has_session_auth {
@@ -127,7 +124,11 @@ fn render_signed_in_profile(
             ui.label(
                 egui::RichText::new(format!("{plan}  ·  {mode_tag}"))
                     .font(regular(12.5))
-                    .color(if u.is_go_plus { GREEN_GO } else { TEXT_SECONDARY }),
+                    .color(if u.is_go_plus {
+                        GREEN_GO
+                    } else {
+                        TEXT_SECONDARY
+                    }),
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -200,11 +201,7 @@ fn render_signed_out_browser_tabs(
     }
 }
 
-fn render_chromium_tab(
-    ui: &mut Ui,
-    action: &mut SettingsAction,
-    props: &LoginViewProps<'_>,
-) {
+fn render_chromium_tab(ui: &mut Ui, action: &mut SettingsAction, props: &LoginViewProps<'_>) {
     let s = tr(props.lang);
 
     ui.horizontal_wrapped(|ui| {
@@ -214,9 +211,9 @@ fn render_chromium_tab(
                 .font(semibold(13.5))
                 .color(TEXT_PRIMARY),
         );
-        let badge_galley = ui
-            .painter()
-            .layout_no_wrap(s.recommended_badge.to_string(), bold(9.5), GREEN_GO);
+        let badge_galley =
+            ui.painter()
+                .layout_no_wrap(s.recommended_badge.to_string(), bold(9.5), GREEN_GO);
         let badge_sz = badge_galley.size() + vec2(14.0, 6.0);
         let (br, _) = ui.allocate_exact_size(badge_sz, Sense::hover());
         ui.painter()
@@ -227,8 +224,11 @@ fn render_chromium_tab(
             Stroke::new(1.0_f32, with_alpha(GREEN_GO, 0.38)),
             StrokeKind::Inside,
         );
-        ui.painter()
-            .galley(br.center() - badge_galley.size() * 0.5, badge_galley, GREEN_GO);
+        ui.painter().galley(
+            br.center() - badge_galley.size() * 0.5,
+            badge_galley,
+            GREEN_GO,
+        );
     });
 
     ui.add_space(6.0);
@@ -262,7 +262,11 @@ fn render_chromium_tab(
             let sg = ui.painter().layout_no_wrap(
                 server_badge.to_string(),
                 semibold(11.0),
-                if is_primary_host { GREEN_GO } else { TEXT_SECONDARY },
+                if is_primary_host {
+                    GREEN_GO
+                } else {
+                    TEXT_SECONDARY
+                },
             );
             let ssz = sg.size() + vec2(12.0, 6.0);
             let (srect, _) = ui.allocate_exact_size(ssz, Sense::hover());
@@ -278,7 +282,11 @@ fn render_chromium_tab(
             ui.painter().galley(
                 srect.center() - sg.size() * 0.5,
                 sg,
-                if is_primary_host { GREEN_GO } else { TEXT_SECONDARY },
+                if is_primary_host {
+                    GREEN_GO
+                } else {
+                    TEXT_SECONDARY
+                },
             );
         });
         ui.add_space(10.0);
@@ -323,11 +331,7 @@ fn render_chromium_tab(
     }
 }
 
-fn render_firefox_tab(
-    ui: &mut Ui,
-    action: &mut SettingsAction,
-    props: &mut LoginViewProps<'_>,
-) {
+fn render_firefox_tab(ui: &mut Ui, action: &mut SettingsAction, props: &mut LoginViewProps<'_>) {
     let s = tr(props.lang);
 
     ui.label(
@@ -362,11 +366,7 @@ fn render_firefox_tab(
     });
 }
 
-fn render_manual_tab(
-    ui: &mut Ui,
-    action: &mut SettingsAction,
-    props: &mut LoginViewProps<'_>,
-) {
+fn render_manual_tab(ui: &mut Ui, action: &mut SettingsAction, props: &mut LoginViewProps<'_>) {
     let s = tr(props.lang);
 
     ui.label(
