@@ -16,8 +16,9 @@ use crate::i18n::{tr, view_artist_profile_tip, Language};
 use crate::models::{RepeatMode, StreamQuality, Track};
 use crate::ui::icons::{
     paint_heart, paint_lucide, paint_pause, paint_play, paint_repeat_one, LUCIDE_CHEVRON_DOWN,
-    LUCIDE_CHEVRON_UP, LUCIDE_QUEUE, LUCIDE_REPEAT, LUCIDE_SHUFFLE, LUCIDE_SKIP_BACK,
-    LUCIDE_SKIP_FORWARD, LUCIDE_SLIDERS, LUCIDE_VOLUME_HIGH, LUCIDE_VOLUME_LOW, LUCIDE_VOLUME_MUTE,
+    LUCIDE_CHEVRON_UP, LUCIDE_MIC, LUCIDE_PIP, LUCIDE_QUEUE, LUCIDE_REPEAT, LUCIDE_SHUFFLE,
+    LUCIDE_SKIP_BACK, LUCIDE_SKIP_FORWARD, LUCIDE_SLIDERS, LUCIDE_VOLUME_HIGH, LUCIDE_VOLUME_LOW,
+    LUCIDE_VOLUME_MUTE,
 };
 use crate::ui::theme::{
     anim_bool, ease_out_cubic, format_duration_secs, glass, lerp_color, regular, semibold, shade,
@@ -39,6 +40,7 @@ pub struct PlayerBarProps<'a> {
     pub repeat: RepeatMode,
     pub eq_or_speed_active: bool,
     pub now_playing_open: bool,
+    pub lyrics_open: bool,
     pub queue_open: bool,
     pub drag_seek: &'a mut Option<f64>,
     pub volume: &'a mut f32,
@@ -61,6 +63,8 @@ pub struct PlayerBarAction {
     pub volume_committed: Option<f32>,
     pub toggle_like: Option<(u64, bool)>,
     pub toggle_now_playing: bool,
+    pub toggle_lyrics: bool,
+    pub toggle_miniplayer: bool,
     pub open_queue: bool,
     pub open_audio_settings: bool,
     pub open_artist: Option<u64>,
@@ -597,7 +601,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 action.open_queue = true;
             }
 
-            let eq_x = queue_x - 34.0;
+            let eq_x = queue_x - 32.0;
             if transport_icon(
                 ui,
                 pos2(eq_x, cy),
@@ -612,7 +616,45 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 action.open_audio_settings = true;
             }
 
-            let time_right = eq_x - 24.0;
+            let lyrics_x = eq_x - 32.0;
+            let lyrics_tip = match props.lang {
+                Language::Vietnamese => "Lời bài hát (Lyrics)",
+                Language::English => "Lyrics",
+            };
+            if transport_icon(
+                ui,
+                pos2(lyrics_x, cy),
+                30.0,
+                15.5,
+                "motly_bar_lyrics",
+                lyrics_tip,
+                props.lyrics_open,
+                props.accent,
+                |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_MIC, pt, sz, col),
+            ) {
+                action.toggle_lyrics = true;
+            }
+
+            let mini_x = lyrics_x - 32.0;
+            let mini_tip = match props.lang {
+                Language::Vietnamese => "Trình phát thu nhỏ (Ctrl+M)",
+                Language::English => "Floating Miniplayer (Ctrl+M)",
+            };
+            if transport_icon(
+                ui,
+                pos2(mini_x, cy),
+                30.0,
+                15.5,
+                "motly_bar_mini",
+                mini_tip,
+                false,
+                props.accent,
+                |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_PIP, pt, sz, col),
+            ) {
+                action.toggle_miniplayer = true;
+            }
+
+            let time_right = mini_x - 22.0;
             let right_min = cx + transport_half + 14.0;
             if duration > 0.0 && time_right - right_min > 86.0 {
                 let time_str = format!(

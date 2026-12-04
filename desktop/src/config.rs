@@ -22,14 +22,17 @@ pub enum BackdropStyle {
     AmbientGlow,
     /// Minimal solid deep charcoal background.
     SolidDark,
+    /// Pure #000000 OLED true black background.
+    Oled,
 }
 
 impl BackdropStyle {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Kawarp,
         Self::StaticCover,
         Self::AmbientGlow,
         Self::SolidDark,
+        Self::Oled,
     ];
 
     pub fn label(self, lang: Language) -> &'static str {
@@ -38,10 +41,75 @@ impl BackdropStyle {
             (Language::English, Self::StaticCover) => "Static Cover Blur",
             (Language::English, Self::AmbientGlow) => "Ambient Color Glow",
             (Language::English, Self::SolidDark) => "Solid Dark",
+            (Language::English, Self::Oled) => "OLED True Black",
             (Language::Vietnamese, Self::Kawarp) => "Nền chuyển động ảnh bìa",
             (Language::Vietnamese, Self::StaticCover) => "Nền ảnh bìa mờ tĩnh",
             (Language::Vietnamese, Self::AmbientGlow) => "Ánh sáng màu tỏa nhẹ",
             (Language::Vietnamese, Self::SolidDark) => "Nền tối đơn giản",
+            (Language::Vietnamese, Self::Oled) => "OLED Đen tuyệt đối",
+        }
+    }
+}
+
+/// Visual theme preset controlling panel surface colors, contrast, and layout feel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreset {
+    #[default]
+    LiquidGlass,
+    OledBlack,
+    MidnightBlue,
+    NordDark,
+    RosePine,
+    FlatMinimal,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 6] = [
+        Self::LiquidGlass,
+        Self::OledBlack,
+        Self::MidnightBlue,
+        Self::NordDark,
+        Self::RosePine,
+        Self::FlatMinimal,
+    ];
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::LiquidGlass => 0,
+            Self::OledBlack => 1,
+            Self::MidnightBlue => 2,
+            Self::NordDark => 3,
+            Self::RosePine => 4,
+            Self::FlatMinimal => 5,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::OledBlack,
+            2 => Self::MidnightBlue,
+            3 => Self::NordDark,
+            4 => Self::RosePine,
+            5 => Self::FlatMinimal,
+            _ => Self::LiquidGlass,
+        }
+    }
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (lang, self) {
+            (Language::English, Self::LiquidGlass) => "Liquid Glass",
+            (Language::English, Self::OledBlack) => "OLED Pitch Black",
+            (Language::English, Self::MidnightBlue) => "Midnight Navy",
+            (Language::English, Self::NordDark) => "Nord Arctic",
+            (Language::English, Self::RosePine) => "Rosé Pine",
+            (Language::English, Self::FlatMinimal) => "Flat Minimal",
+            (Language::Vietnamese, Self::LiquidGlass) => "Kính mờ (Mặc định)",
+            (Language::Vietnamese, Self::OledBlack) => "OLED Đen sâu",
+            (Language::Vietnamese, Self::MidnightBlue) => "Xanh đêm Midnight",
+            (Language::Vietnamese, Self::NordDark) => "Xám lạnh Nord",
+            (Language::Vietnamese, Self::RosePine) => "Tím trầm Rosé Pine",
+            (Language::Vietnamese, Self::FlatMinimal) => "Phẳng tối giản",
         }
     }
 }
@@ -58,16 +126,24 @@ pub enum AccentMode {
     Violet,
     Emerald,
     Sky,
+    Gold,
+    Rose,
+    Cyan,
+    Monochrome,
 }
 
 impl AccentMode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::Dynamic,
         Self::SoundCloudOrange,
         Self::Crimson,
         Self::Violet,
         Self::Emerald,
         Self::Sky,
+        Self::Gold,
+        Self::Rose,
+        Self::Cyan,
+        Self::Monochrome,
     ];
 
     pub fn label(self, lang: Language) -> &'static str {
@@ -78,12 +154,20 @@ impl AccentMode {
             (Language::English, Self::Violet) => "Violet",
             (Language::English, Self::Emerald) => "Emerald",
             (Language::English, Self::Sky) => "Sky Blue",
+            (Language::English, Self::Gold) => "Warm Gold",
+            (Language::English, Self::Rose) => "Neon Rose",
+            (Language::English, Self::Cyan) => "Cyber Cyan",
+            (Language::English, Self::Monochrome) => "OLED White",
             (Language::Vietnamese, Self::Dynamic) => "Tự động (Ảnh bìa)",
             (Language::Vietnamese, Self::SoundCloudOrange) => "Cam SoundCloud",
             (Language::Vietnamese, Self::Crimson) => "Đỏ thẫm",
             (Language::Vietnamese, Self::Violet) => "Tím",
             (Language::Vietnamese, Self::Emerald) => "Xanh ngọc",
             (Language::Vietnamese, Self::Sky) => "Xanh da trời",
+            (Language::Vietnamese, Self::Gold) => "Vàng ấm",
+            (Language::Vietnamese, Self::Rose) => "Hồng Neon",
+            (Language::Vietnamese, Self::Cyan) => "Xanh Cyan",
+            (Language::Vietnamese, Self::Monochrome) => "Trắng OLED",
         }
     }
 
@@ -95,6 +179,10 @@ impl AccentMode {
             Self::Violet => Some([168, 85, 247]),
             Self::Emerald => Some([52, 211, 153]),
             Self::Sky => Some([56, 189, 248]),
+            Self::Gold => Some([245, 190, 56]),
+            Self::Rose => Some([244, 114, 182]),
+            Self::Cyan => Some([34, 211, 238]),
+            Self::Monochrome => Some([238, 240, 246]),
         }
     }
 }
@@ -129,6 +217,8 @@ pub struct AppConfig {
     pub output_device: Option<String>,
     #[serde(default = "default_one")]
     pub playback_speed: f32,
+    #[serde(default)]
+    pub playback_pitch: f32,
     pub eq_enabled: bool,
     pub eq_gains: [f32; 10],
     #[serde(default = "default_true")]
@@ -137,6 +227,8 @@ pub struct AppConfig {
     // Appearance & Language
     #[serde(default)]
     pub language: Language,
+    #[serde(default)]
+    pub theme_preset: ThemePreset,
     pub backdrop_style: BackdropStyle,
     #[serde(default = "default_one")]
     pub bg_brightness: f32,
@@ -163,10 +255,12 @@ impl Default for AppConfig {
             audio_cache_limit_mb: DEFAULT_CACHE_LIMIT_MB,
             output_device: None,
             playback_speed: 1.0,
+            playback_pitch: 0.0,
             eq_enabled: false,
             eq_gains: [0.0; 10],
             eq_no_clip: true,
             language: Language::default(),
+            theme_preset: ThemePreset::LiquidGlass,
             backdrop_style: BackdropStyle::Kawarp,
             bg_brightness: 1.0,
             accent_mode: AccentMode::Dynamic,

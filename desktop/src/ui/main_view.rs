@@ -9,6 +9,7 @@ use egui::{
     Stroke, StrokeKind, Ui, Vec2,
 };
 
+use crate::api::lyrics::TrackLyrics;
 use crate::artwork::ArtworkCache;
 use crate::config::AppConfig;
 use crate::i18n::{tracks_count, tr, Language};
@@ -56,6 +57,24 @@ pub struct MainViewProps<'a> {
     pub current_track: Option<&'a Track>,
     pub current_quality: Option<StreamQuality>,
     pub is_playing: bool,
+    pub position_secs: f64,
+    pub show_lyrics: &'a mut bool,
+    pub lyrics: Option<&'a TrackLyrics>,
+    pub lyrics_busy: bool,
+    pub lyrics_error: Option<&'a str>,
+    pub discover_kind: &'a mut String,
+    pub discover_genre: &'a mut String,
+    pub discover_tracks: &'a [Track],
+    pub discover_playlists: &'a [Playlist],
+    pub selected_discover_playlist: Option<&'a Playlist>,
+    pub discover_busy: bool,
+    pub discover_error: Option<&'a str>,
+    pub import_open: &'a mut bool,
+    pub import_input: &'a mut String,
+    pub import_name: &'a mut String,
+    pub import_busy: bool,
+    pub import_progress: Option<(usize, usize)>,
+    pub import_error: Option<&'a str>,
     pub search_query: &'a mut String,
     pub search_mode: &'a mut SearchMode,
     pub search_results: &'a [Track],
@@ -103,6 +122,11 @@ pub struct MainViewAction {
     pub submit_search: Option<String>,
     pub search_mode_changed: bool,
     pub load_more_search: bool,
+    pub refresh_discover: bool,
+    pub open_discover_playlist: Option<Playlist>,
+    pub play_discover_playlist: Option<Playlist>,
+    pub close_discover_playlist: bool,
+    pub start_import_playlist: Option<(String, String)>,
     pub play_track_in_list: Option<(usize, Vec<Track>)>,
     pub play_shuffled_list: Option<Vec<Track>>,
     pub play_queue_index: Option<usize>,
@@ -163,8 +187,13 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                         current_track: props.current_track,
                         current_quality: props.current_quality,
                         is_playing: props.is_playing,
+                        position_secs: props.position_secs,
                         queue: props.queue,
                         queue_index: props.queue_index,
+                        show_lyrics: props.show_lyrics,
+                        lyrics: props.lyrics,
+                        lyrics_busy: props.lyrics_busy,
+                        lyrics_error: props.lyrics_error,
                         compact_rows: props.config.compact_rows,
                         accent: props.accent,
                         time: props.time,
@@ -176,16 +205,19 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                 return;
             }
 
-            // Frameless top drag strip across the top of the rounded stage
+            // Frameless top drag strip across the top of the rounded stage (excluding top-right controls)
+            let right_win_w = right_controls_width(props.frameless);
             drag_area(
                 ui,
-                Rect::from_min_size(stage.min, vec2(stage.width(), TITLEBAR_HEIGHT)),
+                Rect::from_min_size(
+                    stage.min,
+                    vec2((stage.width() - right_win_w - 8.0).max(80.0), TITLEBAR_HEIGHT),
+                ),
                 "main_top",
                 props.frameless,
             );
 
             // ── Top Bar: Floating Glass Search Pill + Account Avatar ─────────
-            let right_win_w = right_controls_width(props.frameless);
             let top_rect = Rect::from_min_size(
                 pos2(stage.left() + 20.0, stage.top() + 12.0),
                 vec2((stage.width() - 40.0 - right_win_w).max(200.0), 38.0),
@@ -283,6 +315,25 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                 );
             } else {
                 match props.active_tab {
+                    NavTab::Discover => render_discover_tab(
+                        &mut body,
+                        props.discover_kind,
+                        props.discover_genre,
+                        props.discover_tracks,
+                        props.discover_playlists,
+                        props.selected_discover_playlist,
+                        props.playlists_busy,
+                        props.discover_busy,
+                        props.discover_error,
+                        current_id,
+                        props.is_playing,
+                        compact,
+                        props.artwork,
+                        props.accent,
+                        props.time,
+                        lang,
+                        &mut action,
+                    ),
                     NavTab::Search => render_search_tab(
                         &mut body,
                         props.search_mode,
@@ -325,6 +376,12 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                         props.selected_playlist,
                         props.playlists_busy,
                         props.playlists_error,
+                        props.import_open,
+                        props.import_input,
+                        props.import_name,
+                        props.import_busy,
+                        props.import_progress,
+                        props.import_error,
                         current_id,
                         props.is_playing,
                         compact,
@@ -952,11 +1009,14 @@ fn render_likes_tab(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_playlists_tab(
+fn render_discover_tab(
     ui: &mut Ui,
-    user: Option<&User>,
-    playlists: &[Playlist],
-    selected: Option<&Playlist>,
+    kind: &mut String,
+    genre: &mut String,
+    tracks: &[Track],
+    discover_playlists: &[Playlist],
+    selected_discover_playlist: Option<&Playlist>,
+    pl_tracks_busy: bool,
     busy: bool,
     error: Option<&str>,
     current_id: Option<u64>,
@@ -969,25 +1029,239 @@ fn render_playlists_tab(
     action: &mut MainViewAction,
 ) {
     let s = tr(lang);
-    if user.is_none() {
-        empty_state(
+    let title = match lang {
+        Language::Vietnamese => "Khám phá âm nhạc",
+        Language::English => "Discover",
+    };
+
+    if let Some(pl) = selected_discover_playlist {
+        let d = render_playlist_detail(
             ui,
-            s.playlists_signin_title,
-            s.playlists_signin_sub,
+            title,
+            pl,
+            pl_tracks_busy,
+            current_id,
+            is_playing,
+            compact,
+            artwork,
+            accent,
+            time,
+            lang,
         );
-        ui.add_space(14.0);
-        ui.vertical_centered(|ui| {
-            ui.horizontal(|ui| {
-                if pill_button(ui, s.signin_with_soundcloud, true, accent).clicked() {
-                    action.start_browser_oauth = true;
-                }
-                if pill_button(ui, s.account_settings_btn, false, accent).clicked() {
-                    action.open_account_settings = true;
-                }
-            });
-        });
+        if d.back {
+            action.close_discover_playlist = true;
+        }
+        if let Some(cid) = d.open_creator {
+            action.open_artist = Some(cid);
+        }
+        if let Some(list) = d.play_all {
+            action.play_track_in_list = Some((0, list));
+        }
+        if let Some(list) = d.play_shuffled {
+            action.play_shuffled_list = Some(list);
+        }
+        if let Some(pair) = d.play_track_at {
+            action.play_track_in_list = Some(pair);
+        }
+        action.toggle_like = d.toggle_like;
+        action.enqueue_track = d.enqueue_track;
+        if let Some(aid) = d.open_artist {
+            action.open_artist = Some(aid);
+        }
         return;
     }
+
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(title).font(bold(22.0)).color(TEXT_PRIMARY));
+        ui.add_space(10.0);
+        let (trend_lbl, top_lbl) = match lang {
+            Language::Vietnamese => ("Thịnh hành", "Top 50"),
+            Language::English => ("Trending", "Top 50"),
+        };
+        if chip_toggle(ui, trend_lbl, kind == "trending", accent).clicked() && kind != "trending" {
+            *kind = "trending".to_string();
+            action.refresh_discover = true;
+        }
+        if chip_toggle(ui, top_lbl, kind == "top", accent).clicked() && kind != "top" {
+            *kind = "top".to_string();
+            action.refresh_discover = true;
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+            let rresp = rresp.on_hover_cursor(CursorIcon::PointingHand);
+            ui.painter().circle_filled(
+                rr.center(),
+                15.0,
+                glass(if rresp.hovered() { 0.14 } else { 0.06 }),
+            );
+            paint_lucide(ui.ctx(), ui.painter(), LUCIDE_REFRESH, rr.center(), 15.0, TEXT_PRIMARY);
+            if rresp.clicked() && !busy {
+                action.refresh_discover = true;
+            }
+            if !tracks.is_empty() {
+                if pill_button(ui, s.shuffle_btn, false, accent).clicked() {
+                    action.play_shuffled_list = Some(tracks.to_vec());
+                }
+                if pill_button(ui, s.play_btn, true, accent).clicked() {
+                    action.play_track_in_list = Some((0, tracks.to_vec()));
+                }
+            }
+        });
+    });
+
+    ui.add_space(8.0);
+    let genres: &[(&str, &str, &str)] = &[
+        ("all-music", "All Music", "Tất cả"),
+        ("electronic", "Electronic", "Electronic"),
+        ("hiphoprap", "Hip-Hop & Rap", "Hip-Hop & Rap"),
+        ("pop", "Pop", "Pop"),
+        ("rbsoul", "R&B & Soul", "R&B & Soul"),
+        ("rock", "Rock", "Rock"),
+        ("indie", "Indie", "Indie"),
+        ("ambient", "Ambient / Lo-Fi", "Ambient / Lo-Fi"),
+        ("danceedm", "Dance & EDM", "Dance & EDM"),
+        ("house", "House", "House"),
+        ("jazzblues", "Jazz & Blues", "Jazz & Blues"),
+    ];
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for &(slug, en, vi) in genres {
+            let lbl = match lang {
+                Language::Vietnamese => vi,
+                Language::English => en,
+            };
+            if chip_toggle(ui, lbl, genre == slug, accent).clicked() && genre != slug {
+                *genre = slug.to_string();
+                action.refresh_discover = true;
+            }
+        }
+    });
+
+    if let Some(err) = error {
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(err).font(regular(13.0)).color(ERROR_RED));
+    }
+    ui.add_space(8.0);
+
+    if tracks.is_empty() {
+        if busy {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                paint_spinner(ui.painter(), r.center(), 11.0, time, accent);
+            });
+        } else {
+            empty_state(
+                ui,
+                title,
+                match lang {
+                    Language::Vietnamese => "Bấm làm mới để tải bảng xếp hạng SoundCloud.",
+                    Language::English => "Click refresh to load SoundCloud charts.",
+                },
+            );
+        }
+        return;
+    }
+
+    ScrollArea::vertical()
+        .id_salt(("motly_discover_scroll", kind.as_str(), genre.as_str()))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if !discover_playlists.is_empty() {
+                ui.label(
+                    egui::RichText::new(match lang {
+                        Language::Vietnamese => "Playlist gợi ý cho bạn",
+                        Language::English => "Recommended Playlists",
+                    })
+                    .font(crate::ui::theme::semibold(15.5))
+                    .color(TEXT_PRIMARY),
+                );
+                ui.add_space(8.0);
+                ScrollArea::horizontal()
+                    .id_salt(("motly_discover_pls_h", genre.as_str()))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            for pl in discover_playlists {
+                                let card_act = playlist_card(ui, pl, 158.0, artwork, accent, lang);
+                                if card_act.play {
+                                    action.play_discover_playlist = Some(pl.clone());
+                                } else if card_act.open {
+                                    action.open_discover_playlist = Some(pl.clone());
+                                }
+                            }
+                        });
+                    });
+                ui.add_space(16.0);
+                ui.label(
+                    egui::RichText::new(match lang {
+                        Language::Vietnamese => "Bảng xếp hạng & Thịnh hành",
+                        Language::English => "Charts & Trending",
+                    })
+                    .font(crate::ui::theme::semibold(15.5))
+                    .color(TEXT_PRIMARY),
+                );
+                ui.add_space(6.0);
+            }
+
+            for (idx, track) in tracks.iter().enumerate() {
+                let r = track_row(
+                    ui,
+                    ("disc", idx, track.id),
+                    idx,
+                    track,
+                    current_id == Some(track.id),
+                    is_playing,
+                    false,
+                    compact,
+                    artwork,
+                    accent,
+                    time,
+                    lang,
+                );
+                if r.play {
+                    action.play_track_in_list = Some((idx, tracks.to_vec()));
+                }
+                if r.toggle_like {
+                    action.toggle_like = Some((track.id, !track.liked));
+                }
+                if r.enqueue {
+                    action.enqueue_track = Some(track.clone());
+                }
+                if let Some(aid) = r.open_artist {
+                    action.open_artist = Some(aid);
+                }
+            }
+            ui.add_space(20.0);
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_playlists_tab(
+    ui: &mut Ui,
+    user: Option<&User>,
+    playlists: &[Playlist],
+    selected: Option<&Playlist>,
+    busy: bool,
+    error: Option<&str>,
+    import_open: &mut bool,
+    import_input: &mut String,
+    import_name: &mut String,
+    import_busy: bool,
+    import_progress: Option<(usize, usize)>,
+    import_error: Option<&str>,
+    current_id: Option<u64>,
+    is_playing: bool,
+    compact: bool,
+    artwork: &mut ArtworkCache,
+    accent: Color32,
+    time: f64,
+    lang: Language,
+    action: &mut MainViewAction,
+) {
+    let s = tr(lang);
 
     if let Some(pl) = selected {
         let d = render_playlist_detail(
@@ -1026,13 +1300,21 @@ fn render_playlists_tab(
         return;
     }
 
-    // ── Playlists Responsive Card Grid ───────────────────────────────────────
+    // ── Playlists Header + 3rd-Party Import Toggle ───────────────────────────
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(s.playlists_title)
                 .font(bold(22.0))
                 .color(TEXT_PRIMARY),
         );
+        ui.add_space(10.0);
+        let import_lbl = match lang {
+            Language::Vietnamese => "+ Nhập Playlist (Spotify, Apple, Deezer...)",
+            Language::English => "+ Import Playlist (Spotify, Apple, Deezer...)",
+        };
+        if chip_toggle(ui, import_lbl, *import_open, accent).clicked() {
+            *import_open = !*import_open;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
             let rresp = rresp
@@ -1050,6 +1332,105 @@ fn render_playlists_tab(
         });
     });
 
+    if *import_open {
+        ui.add_space(10.0);
+        egui::Frame::NONE
+            .fill(glass(0.06))
+            .corner_radius(CornerRadius::same(14))
+            .stroke(Stroke::new(1.0_f32, glass(0.10)))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(match lang {
+                        Language::Vietnamese => "Đồng bộ Playlist từ Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso",
+                        Language::English => "Import Playlist from Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso",
+                    })
+                    .font(crate::ui::theme::semibold(14.0))
+                    .color(TEXT_PRIMARY),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(match lang {
+                        Language::Vietnamese => "Dán link playlist công khai HOẶC danh sách bài hát (mỗi dòng: Nghệ sĩ - Tên bài hát hoặc CSV):",
+                        Language::English => "Paste a public playlist URL OR a track list (one per line: Artist - Title or CSV):",
+                    })
+                    .font(regular(12.0))
+                    .color(TEXT_SECONDARY),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(match lang {
+                            Language::Vietnamese => "Tên playlist (tuỳ chọn):",
+                            Language::English => "Playlist name (optional):",
+                        })
+                        .font(regular(12.5))
+                        .color(TEXT_SECONDARY),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(import_name)
+                            .desired_width(240.0)
+                            .hint_text("My Imported Mix"),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::multiline(import_input)
+                        .desired_rows(3)
+                        .desired_width(ui.available_width())
+                        .hint_text("https://open.spotify.com/playlist/...  hoặc  Artist - Track Title"),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let btn_lbl = if import_busy {
+                        if let Some((cur, tot)) = import_progress {
+                            format!("Matching {cur}/{tot}...")
+                        } else {
+                            "Importing...".to_string()
+                        }
+                    } else {
+                        match lang {
+                            Language::Vietnamese => "Bắt đầu đồng bộ",
+                            Language::English => "Import to MotlySCL",
+                        }
+                        .to_string()
+                    };
+                    if pill_button(ui, &btn_lbl, true, accent).clicked()
+                        && !import_busy
+                        && !import_input.trim().is_empty()
+                    {
+                        action.start_import_playlist =
+                            Some((import_input.clone(), import_name.clone()));
+                    }
+                    if let Some(err) = import_error {
+                        ui.label(egui::RichText::new(err).font(regular(12.5)).color(ERROR_RED));
+                    }
+                });
+            });
+    }
+
+    if user.is_none() && playlists.is_empty() {
+        ui.add_space(16.0);
+        empty_state(
+            ui,
+            s.playlists_signin_title,
+            s.playlists_signin_sub,
+        );
+        ui.add_space(14.0);
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                if pill_button(ui, s.signin_with_soundcloud, true, accent).clicked() {
+                    action.start_browser_oauth = true;
+                }
+                if pill_button(ui, s.account_settings_btn, false, accent).clicked() {
+                    action.open_account_settings = true;
+                }
+            });
+        });
+        return;
+    }
+
+    // ── Playlists Responsive Card Grid ───────────────────────────────────────
     if let Some(err) = error {
         ui.add_space(6.0);
         ui.label(egui::RichText::new(err).font(regular(13.0)).color(ERROR_RED));

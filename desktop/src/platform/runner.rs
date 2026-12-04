@@ -121,6 +121,23 @@ impl GlState {
                 .map_err(|e| format!("finalize_window failed: {e}"))?,
         };
 
+        // Ensure frameless Windows windows support native taskbar minimize/restore animations
+        #[cfg(target_os = "windows")]
+        if !cfg.decorations {
+            if let Ok(wh) = window.window_handle() {
+                if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
+                    use windows_sys::Win32::UI::WindowsAndMessaging::{
+                        GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_MINIMIZEBOX,
+                    };
+                    let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
+                    unsafe {
+                        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                        SetWindowLongPtrW(hwnd, GWL_STYLE, style | (WS_MINIMIZEBOX as isize));
+                    }
+                }
+            }
+        }
+
         let raw_wh = window
             .window_handle()
             .map_err(|e| format!("window_handle failed: {e}"))?
@@ -205,6 +222,10 @@ struct ActiveRunner {
     next_repaint: Option<Instant>,
     redraw_queued: bool,
     first_frame_shown: bool,
+    is_maximized: bool,
+    normal_bounds: Option<(i32, i32, i32, i32)>,
+    #[cfg(target_os = "windows")]
+    active_resize: Option<(egui::ResizeDirection, (i32, i32), (i32, i32, i32, i32))>,
     #[cfg(feature = "demo-capture")]
     frame_count: u64,
     #[cfg(feature = "demo-capture")]
@@ -285,8 +306,23 @@ impl MotlyRunner {
         }
 
         let win = &st.gl_state.window;
+        #[cfg(target_os = "windows")]
+        if let Ok(wh) = win.window_handle() {
+            if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
+                use windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed;
+                let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
+                if unsafe { IsZoomed(hwnd) != 0 } && !st.is_maximized {
+                    st.is_maximized = true;
+                    crate::ui::titlebar::set_window_maximized(true);
+                }
+            }
+        }
         egui_winit::update_viewport_info(&mut st.viewport_info, &st.egui_ctx, win, false);
-        let raw_input = st.egui_winit.take_egui_input(win);
+        st.viewport_info.maximized = Some(st.is_maximized);
+        let mut raw_input = st.egui_winit.take_egui_input(win);
+        raw_input
+            .viewports
+            .insert(ViewportId::ROOT, st.viewport_info.clone());
 
         let full_output = st.egui_ctx.run(raw_input, |ctx| {
             st.app.update(ctx, win);
@@ -311,6 +347,140 @@ impl MotlyRunner {
                 match cmd {
                     ViewportCommand::Close => close_cmd = true,
                     ViewportCommand::CancelClose => cancel_close = true,
+                    ViewportCommand::Minimized(true) => {
+                        #[cfg(target_os = "windows")]
+                        {
+                            if let Ok(wh) = win.window_handle() {
+                                if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
+                                    use windows_sys::Win32::UI::WindowsAndMessaging::{
+                                        ShowWindow, SW_MINIMIZE,
+                                    };
+                                    unsafe {
+                                        ShowWindow(
+                                            h.hwnd.get() as *mut std::ffi::c_void,
+                                            SW_MINIMIZE,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        win.set_minimized(true);
+                    }
+                    ViewportCommand::Maximized(want_max) => {
+                        #[cfg(target_os = "windows")]
+                        if let Ok(wh) = win.window_handle() {
+                            if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
+                                use windows_sys::Win32::Foundation::RECT;
+                                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                                    GetWindowRect, IsZoomed, SetWindowPos, ShowWindow,
+                                    SystemParametersInfoW, SPI_GETWORKAREA, SWP_FRAMECHANGED,
+                                    SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE,
+                                };
+                                let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
+                                let mut work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+                                unsafe {
+                                    SystemParametersInfoW(
+                                        SPI_GETWORKAREA,
+                                        0,
+                                        &mut work as *mut RECT as *mut std::ffi::c_void,
+                                        0,
+                                    );
+                                }
+                                let work_w = (work.right - work.left).max(800);
+                                let work_h = (work.bottom - work.top).max(600);
+
+                                if want_max {
+                                    let mut cur = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                                    if unsafe { GetWindowRect(hwnd, &mut cur) } != 0 {
+                                        let cw = cur.right - cur.left;
+                                        let ch = cur.bottom - cur.top;
+                                        if cw < work_w - 24 || ch < work_h - 24 {
+                                            st.normal_bounds = Some((
+                                                cur.left,
+                                                cur.top,
+                                                cw.max(620),
+                                                ch.max(400),
+                                            ));
+                                        }
+                                    }
+                                    unsafe {
+                                        SetWindowPos(
+                                            hwnd,
+                                            std::ptr::null_mut(),
+                                            work.left,
+                                            work.top,
+                                            work_w,
+                                            work_h,
+                                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                                        );
+                                    }
+                                    st.is_maximized = true;
+                                    crate::ui::titlebar::set_window_maximized(true);
+                                    st.next_repaint = Some(Instant::now());
+                                } else {
+                                    if unsafe { IsZoomed(hwnd) != 0 } {
+                                        unsafe {
+                                            ShowWindow(hwnd, SW_RESTORE);
+                                        }
+                                    }
+                                    let fallback_w = (work_w * 72 / 100).clamp(640, (work_w - 40).max(640));
+                                    let fallback_h = (work_h * 76 / 100).clamp(440, (work_h - 40).max(440));
+                                    let fallback = (
+                                        work.left + (work_w - fallback_w) / 2,
+                                        work.top + (work_h - fallback_h) / 2,
+                                        fallback_w,
+                                        fallback_h,
+                                    );
+                                    let (x, y, w, hh) = match st.normal_bounds.take() {
+                                        Some(b) if b.2 < work_w - 24 || b.3 < work_h - 24 => b,
+                                        _ => fallback,
+                                    };
+                                    unsafe {
+                                        SetWindowPos(
+                                            hwnd,
+                                            std::ptr::null_mut(),
+                                            x,
+                                            y,
+                                            w,
+                                            hh,
+                                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                                        );
+                                    }
+                                    st.is_maximized = false;
+                                    crate::ui::titlebar::set_window_maximized(false);
+                                    st.next_repaint = Some(Instant::now());
+                                }
+                            }
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            win.set_maximized(want_max);
+                            st.is_maximized = want_max;
+                        }
+                    }
+                    #[cfg(target_os = "windows")]
+                    ViewportCommand::BeginResize(dir) => {
+                        if let Ok(wh) = win.window_handle() {
+                            if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
+                                use windows_sys::Win32::Foundation::{POINT, RECT};
+                                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                                    GetCursorPos, GetWindowRect,
+                                };
+                                let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
+                                let mut pt = POINT { x: 0, y: 0 };
+                                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                                if unsafe { GetCursorPos(&mut pt) != 0 && GetWindowRect(hwnd, &mut rc) != 0 } {
+                                    st.active_resize = Some((
+                                        dir,
+                                        (pt.x, pt.y),
+                                        (rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top),
+                                    ));
+                                    st.is_maximized = false;
+                                    crate::ui::titlebar::set_window_maximized(false);
+                                }
+                            }
+                        }
+                    }
                     other => filtered.push(other),
                 }
             }
@@ -505,6 +675,10 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             next_repaint: Some(Instant::now()),
             redraw_queued: true,
             first_frame_shown: false,
+            is_maximized: false,
+            normal_bounds: None,
+            #[cfg(target_os = "windows")]
+            active_resize: None,
             #[cfg(feature = "demo-capture")]
             frame_count: 0,
             #[cfg(feature = "demo-capture")]
@@ -577,6 +751,68 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         }
         if let DeviceEvent::MouseMotion { delta } = event {
             if let Some(st) = self.state.as_mut() {
+                #[cfg(target_os = "windows")]
+                if let Some((dir, (sx, sy), (rx, ry, rw, rh))) = st.active_resize {
+                    if let Ok(wh) = st.gl_state.window.window_handle() {
+                        if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
+                            use windows_sys::Win32::Foundation::POINT;
+                            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                                GetCursorPos, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+                            };
+                            let mut pt = POINT { x: 0, y: 0 };
+                            if unsafe { GetCursorPos(&mut pt) } != 0 {
+                                let dx = pt.x - sx;
+                                let dy = pt.y - sy;
+                                let min_w = (620.0 * st.gl_state.window.scale_factor()) as i32;
+                                let min_h = (400.0 * st.gl_state.window.scale_factor()) as i32;
+                                let (mut nx, mut ny, mut nw, mut nh) = (rx, ry, rw, rh);
+                                match dir {
+                                    egui::ResizeDirection::East
+                                    | egui::ResizeDirection::NorthEast
+                                    | egui::ResizeDirection::SouthEast => {
+                                        nw = (rw + dx).max(min_w);
+                                    }
+                                    egui::ResizeDirection::West
+                                    | egui::ResizeDirection::NorthWest
+                                    | egui::ResizeDirection::SouthWest => {
+                                        let new_w = (rw - dx).max(min_w);
+                                        nx = rx + (rw - new_w);
+                                        nw = new_w;
+                                    }
+                                    _ => {}
+                                }
+                                match dir {
+                                    egui::ResizeDirection::South
+                                    | egui::ResizeDirection::SouthEast
+                                    | egui::ResizeDirection::SouthWest => {
+                                        nh = (rh + dy).max(min_h);
+                                    }
+                                    egui::ResizeDirection::North
+                                    | egui::ResizeDirection::NorthEast
+                                    | egui::ResizeDirection::NorthWest => {
+                                        let new_h = (rh - dy).max(min_h);
+                                        ny = ry + (rh - new_h);
+                                        nh = new_h;
+                                    }
+                                    _ => {}
+                                }
+                                unsafe {
+                                    SetWindowPos(
+                                        h.hwnd.get() as *mut std::ffi::c_void,
+                                        std::ptr::null_mut(),
+                                        nx,
+                                        ny,
+                                        nw,
+                                        nh,
+                                        SWP_NOZORDER | SWP_NOACTIVATE,
+                                    );
+                                }
+                                st.next_repaint = Some(Instant::now());
+                            }
+                        }
+                    }
+                    return;
+                }
                 if st.gl_state.window.has_focus() {
                     st.egui_winit.on_mouse_motion(delta);
                 }
@@ -615,6 +851,17 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         // Critical: while hidden in System Tray, ignore ALL focus/move/occlusion/redraw events!
         if self.window_hidden.load(Ordering::Acquire) {
             return;
+        }
+
+        #[cfg(target_os = "windows")]
+        if matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: winit::event::ElementState::Released,
+                ..
+            } | WindowEvent::Focused(false)
+        ) {
+            st.active_resize = None;
         }
 
         if let WindowEvent::Resized(size) = &event {

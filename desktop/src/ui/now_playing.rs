@@ -5,6 +5,7 @@
 
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, ScrollArea, Sense, Ui, Vec2};
 
+use crate::api::lyrics::TrackLyrics;
 use crate::artwork::ArtworkCache;
 use crate::i18n::{tr, view_artist_profile_tip, Language};
 use crate::models::{StreamQuality, Track};
@@ -17,7 +18,8 @@ use crate::ui::theme::{
 };
 use crate::ui::titlebar::{drag_area, right_controls_width, TITLEBAR_HEIGHT};
 use crate::ui::widgets::{
-    paint_artwork_hero, paint_liquid_glass_card, quality_pill, soft_shadow, track_row,
+    chip_toggle, paint_artwork_hero, paint_liquid_glass_card, paint_spinner, quality_pill,
+    soft_shadow, track_row,
 };
 
 pub struct NowPlayingProps<'a> {
@@ -25,8 +27,13 @@ pub struct NowPlayingProps<'a> {
     pub current_track: Option<&'a Track>,
     pub current_quality: Option<StreamQuality>,
     pub is_playing: bool,
+    pub position_secs: f64,
     pub queue: &'a [Track],
     pub queue_index: Option<usize>,
+    pub show_lyrics: &'a mut bool,
+    pub lyrics: Option<&'a TrackLyrics>,
+    pub lyrics_busy: bool,
+    pub lyrics_error: Option<&'a str>,
     pub compact_rows: bool,
     pub accent: Color32,
     pub time: f64,
@@ -45,6 +52,9 @@ pub struct NowPlayingAction {
     pub shuffle_queue: bool,
     pub clear_queue: bool,
     pub open_artist: Option<u64>,
+    pub seek_secs: Option<f64>,
+    pub fetch_lyrics: bool,
+    pub start_radio: bool,
 }
 
 pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlayingAction {
@@ -53,17 +63,20 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
     let slide_offset = (1.0 - props.slide_t.clamp(0.0, 1.0)) * 30.0;
     let area = ui.max_rect().translate(vec2(0.0, slide_offset));
 
-    // Top drag strip for frameless window
+    // Top drag strip for frameless window (excluding top-right controls)
+    let right_reserve = right_controls_width(props.frameless) + 12.0;
     drag_area(
         ui,
-        Rect::from_min_size(ui.max_rect().min, vec2(area.width(), TITLEBAR_HEIGHT)),
+        Rect::from_min_size(
+            ui.max_rect().min,
+            vec2((area.width() - right_reserve).max(80.0), TITLEBAR_HEIGHT),
+        ),
         "now_playing",
         props.frameless,
     );
 
     // ── Header Bar (Close Chevron + Track Context) ───────────────────────────
     let top_pad = 12.0;
-    let right_reserve = right_controls_width(props.frameless) + 12.0;
     let header_rect = Rect::from_min_size(
         pos2(area.left() + 20.0, area.top() + top_pad),
         vec2((area.width() - 20.0 - right_reserve).max(160.0), 36.0),
@@ -273,7 +286,7 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
         }
     });
 
-    // ── Right Column: Up Next Liquid Glass Panel ─────────────────────────────
+    // ── Right Column: Up Next / Synced Lyrics Liquid Glass Panel ─────────────
     if wide {
         let right_rect = Rect::from_min_max(
             pos2(left_rect.right() + 28.0, content.top()),
@@ -284,90 +297,225 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
         let inner = right_rect.shrink2(vec2(16.0, 14.0));
         let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
         rui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("{}  ·  {}", s.up_next, props.queue.len()))
-                    .font(semibold(14.5))
-                    .color(TEXT_PRIMARY),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (tr_r, tresp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-                let tresp = tresp
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(s.clear_queue_tip);
-                let th = anim_bool(ui.ctx(), tresp.id.with("h"), tresp.hovered(), 0.12);
-                if th > 0.01 {
-                    ui.painter().circle_filled(tr_r.center(), 14.0, glass(0.10 * th));
+            let queue_lbl = format!("{} ({})", s.up_next, props.queue.len());
+            let lyrics_lbl = match props.lang {
+                Language::Vietnamese => "Lời bài hát",
+                Language::English => "Lyrics",
+            };
+            if chip_toggle(ui, &queue_lbl, !*props.show_lyrics, props.accent).clicked() {
+                *props.show_lyrics = false;
+            }
+            if chip_toggle(ui, lyrics_lbl, *props.show_lyrics, props.accent).clicked() {
+                *props.show_lyrics = true;
+                if props.lyrics.is_none() && !props.lyrics_busy {
+                    action.fetch_lyrics = true;
                 }
-                paint_lucide(
-                    ui.ctx(),
-                    ui.painter(),
-                    LUCIDE_TRASH,
-                    tr_r.center(),
-                    14.5,
-                    lerp_color(TEXT_SECONDARY, Color32::WHITE, th),
-                );
-                if tresp.clicked() {
-                    action.clear_queue = true;
-                }
+            }
+            if !*props.show_lyrics {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (tr_r, tresp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                    let tresp = tresp
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(s.clear_queue_tip);
+                    let th = anim_bool(ui.ctx(), tresp.id.with("h"), tresp.hovered(), 0.12);
+                    if th > 0.01 {
+                        ui.painter().circle_filled(tr_r.center(), 14.0, glass(0.10 * th));
+                    }
+                    paint_lucide(
+                        ui.ctx(),
+                        ui.painter(),
+                        LUCIDE_TRASH,
+                        tr_r.center(),
+                        14.5,
+                        lerp_color(TEXT_SECONDARY, Color32::WHITE, th),
+                    );
+                    if tresp.clicked() {
+                        action.clear_queue = true;
+                    }
 
-                ui.add_space(4.0);
-                let (sr, sresp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-                let sresp = sresp
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(s.shuffle_upcoming_tip);
-                let sh = anim_bool(ui.ctx(), sresp.id.with("h"), sresp.hovered(), 0.12);
-                if sh > 0.01 {
-                    ui.painter().circle_filled(sr.center(), 14.0, glass(0.10 * sh));
-                }
-                paint_lucide(
-                    ui.ctx(),
-                    ui.painter(),
-                    LUCIDE_SHUFFLE,
-                    sr.center(),
-                    14.5,
-                    lerp_color(TEXT_SECONDARY, Color32::WHITE, sh),
-                );
-                if sresp.clicked() {
-                    action.shuffle_queue = true;
-                }
-            });
+                    ui.add_space(4.0);
+                    let (sr, sresp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                    let sresp = sresp
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(s.shuffle_upcoming_tip);
+                    let sh = anim_bool(ui.ctx(), sresp.id.with("h"), sresp.hovered(), 0.12);
+                    if sh > 0.01 {
+                        ui.painter().circle_filled(sr.center(), 14.0, glass(0.10 * sh));
+                    }
+                    paint_lucide(
+                        ui.ctx(),
+                        ui.painter(),
+                        LUCIDE_SHUFFLE,
+                        sr.center(),
+                        14.5,
+                        lerp_color(TEXT_SECONDARY, Color32::WHITE, sh),
+                    );
+                    if sresp.clicked() {
+                        action.shuffle_queue = true;
+                    }
+
+                    ui.add_space(4.0);
+                    let radio_lbl = match props.lang {
+                        Language::Vietnamese => "Radio",
+                        Language::English => "Radio",
+                    };
+                    if chip_toggle(ui, radio_lbl, false, props.accent).clicked() {
+                        action.start_radio = true;
+                    }
+                });
+            }
         });
 
         rui.add_space(8.0);
-        ScrollArea::vertical()
-            .id_salt("motly_np_queue")
-            .auto_shrink([false, false])
-            .show(&mut rui, |ui| {
-                for (i, item) in props.queue.iter().enumerate() {
-                    let is_cur = props.queue_index == Some(i);
-                    let r = track_row(
-                        ui,
-                        ("np_q", i, item.id),
-                        i,
-                        item,
-                        is_cur,
-                        props.is_playing,
-                        true,
-                        props.compact_rows,
-                        props.artwork,
-                        props.accent,
-                        props.time,
-                        props.lang,
+        if *props.show_lyrics {
+            if props.lyrics_busy {
+                rui.add_space(40.0);
+                rui.vertical_centered(|ui| {
+                    let (sr, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                    paint_spinner(ui.painter(), sr.center(), 10.0, props.time, props.accent);
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(match props.lang {
+                            Language::Vietnamese => "Đang tìm lời bài hát...",
+                            Language::English => "Searching lyrics...",
+                        })
+                        .font(regular(13.0))
+                        .color(TEXT_SECONDARY),
                     );
-                    if r.play {
-                        action.play_queue_index = Some(i);
-                    }
-                    if r.toggle_like {
-                        action.toggle_like = Some((item.id, !item.liked));
-                    }
-                    if r.remove {
-                        action.remove_queue_index = Some(i);
-                    }
-                    if let Some(aid) = r.open_artist {
-                        action.open_artist = Some(aid);
-                    }
+                });
+            } else if let Some(lyr) = props.lyrics {
+                if lyr.instrumental {
+                    rui.add_space(48.0);
+                    rui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new(match props.lang {
+                                Language::Vietnamese => "♪ Nhạc không lời (Instrumental) ♪",
+                                Language::English => "♪ Instrumental Track ♪",
+                            })
+                            .font(semibold(16.0))
+                            .color(TEXT_SECONDARY),
+                        );
+                    });
+                } else if !lyr.synced.is_empty() {
+                    let active_idx = lyr
+                        .synced
+                        .iter()
+                        .rposition(|l| l.time_secs <= props.position_secs + 0.25);
+                    ScrollArea::vertical()
+                        .id_salt(("motly_np_lyrics", lyr.track_id))
+                        .auto_shrink([false, false])
+                        .show(&mut rui, |ui| {
+                            ui.add_space(12.0);
+                            for (i, line) in lyr.synced.iter().enumerate() {
+                                let is_active = active_idx == Some(i);
+                                let is_past = active_idx.is_some_and(|a| i < a);
+                                let col = if is_active {
+                                    Color32::WHITE
+                                } else if is_past {
+                                    TEXT_MUTED
+                                } else {
+                                    TEXT_SECONDARY
+                                };
+                                let font = if is_active { bold(19.0) } else { semibold(15.5) };
+                                let resp = ui
+                                    .add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&line.text).font(font).color(col),
+                                        )
+                                        .wrap()
+                                        .sense(Sense::click()),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                if is_active {
+                                    let bar = Rect::from_min_size(
+                                        pos2(resp.rect.left() - 8.0, resp.rect.top() + 2.0),
+                                        vec2(3.0, resp.rect.height() - 4.0),
+                                    );
+                                    ui.painter()
+                                        .rect_filled(bar, CornerRadius::same(2), props.accent);
+                                }
+                                if resp.clicked() {
+                                    action.seek_secs = Some(line.time_secs);
+                                }
+                                ui.add_space(10.0);
+                            }
+                            ui.add_space(40.0);
+                        });
+                } else if let Some(ref plain) = lyr.plain {
+                    ScrollArea::vertical()
+                        .id_salt(("motly_np_lyrics_plain", lyr.track_id))
+                        .auto_shrink([false, false])
+                        .show(&mut rui, |ui| {
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(plain)
+                                        .font(regular(15.0))
+                                        .color(TEXT_PRIMARY),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(32.0);
+                        });
                 }
-            });
+            } else {
+                rui.add_space(40.0);
+                rui.vertical_centered(|ui| {
+                    let msg = props.lyrics_error.unwrap_or(match props.lang {
+                        Language::Vietnamese => "Không tìm thấy lời bài hát cho bản nhạc này.",
+                        Language::English => "No lyrics found for this track.",
+                    });
+                    ui.label(
+                        egui::RichText::new(msg)
+                            .font(regular(13.5))
+                            .color(TEXT_MUTED),
+                    );
+                    ui.add_space(10.0);
+                    let retry_lbl = match props.lang {
+                        Language::Vietnamese => "Tìm lại lời bài hát",
+                        Language::English => "Retry Lyrics",
+                    };
+                    if chip_toggle(ui, retry_lbl, false, props.accent).clicked() {
+                        action.fetch_lyrics = true;
+                    }
+                });
+            }
+        } else {
+            ScrollArea::vertical()
+                .id_salt("motly_np_queue")
+                .auto_shrink([false, false])
+                .show(&mut rui, |ui| {
+                    for (i, item) in props.queue.iter().enumerate() {
+                        let is_cur = props.queue_index == Some(i);
+                        let r = track_row(
+                            ui,
+                            ("np_q", i, item.id),
+                            i,
+                            item,
+                            is_cur,
+                            props.is_playing,
+                            true,
+                            props.compact_rows,
+                            props.artwork,
+                            props.accent,
+                            props.time,
+                            props.lang,
+                        );
+                        if r.play {
+                            action.play_queue_index = Some(i);
+                        }
+                        if r.toggle_like {
+                            action.toggle_like = Some((item.id, !item.liked));
+                        }
+                        if r.remove {
+                            action.remove_queue_index = Some(i);
+                        }
+                        if let Some(aid) = r.open_artist {
+                            action.open_artist = Some(aid);
+                        }
+                    }
+                });
+        }
     }
 
     action

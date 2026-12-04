@@ -59,9 +59,10 @@ fn main() {
     };
 
     let status = Command::new(windres)
+        .current_dir(&assets_dir)
         .arg("-I")
-        .arg(&assets_dir)
-        .arg(&rc_path)
+        .arg(".")
+        .arg("app.rc")
         .arg("-O")
         .arg("coff")
         .arg("-o")

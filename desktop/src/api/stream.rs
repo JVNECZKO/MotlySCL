@@ -116,13 +116,29 @@ pub fn is_streamable_audio_prefix(bytes: &[u8]) -> bool {
     if head.windows(4).any(|w| matches!(w, b"enca" | b"sinf" | b"tenc")) {
         return false;
     }
-    head.starts_with(b"ID3")
-        || (head[0] == 0xff && (head[1] & 0xe0) == 0xe0)
-        || head.get(4..8) == Some(b"ftyp")
-        || head.starts_with(b"OggS")
-        || head.starts_with(b"RIFF")
-        || head.starts_with(b"fLaC")
-        || head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+    // Check MP4 ftyp box before trimming leading 0x00 length bytes
+    if head.get(4..8) == Some(b"ftyp") {
+        return true;
+    }
+    // Reject obvious HTML/JSON error pages
+    let trimmed = head
+        .iter()
+        .position(|&b| b != 0 && !b.is_ascii_whitespace())
+        .map(|i| &head[i..])
+        .unwrap_or(head);
+    if trimmed.starts_with(b"<") || trimmed.starts_with(b"{") {
+        return false;
+    }
+    if trimmed.len() < 4 {
+        return false;
+    }
+    trimmed.starts_with(b"ID3")
+        || (trimmed[0] == 0xff && (trimmed[1] & 0xe0) == 0xe0)
+        || trimmed.starts_with(b"OggS")
+        || trimmed.starts_with(b"RIFF")
+        || trimmed.starts_with(b"fLaC")
+        || trimmed.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+        || (trimmed[0] == 0x47 && trimmed.get(188) == Some(&0x47))
 }
 
 pub fn build_transcoding_target(
@@ -1217,8 +1233,18 @@ impl SoundCloudClient {
                 {
                     Ok(u) => u,
                     Err(e) => {
-                        last_err = e;
-                        continue;
+                        // Retry resolving this transcoding without OAuth header (some public tracks
+                        // fail authenticated resolve when token scopes or CDN signing differ).
+                        match self
+                            .resolve_transcoding_media_url_inner(&t.url, auth, false)
+                            .await
+                        {
+                            Ok(u) => u,
+                            Err(_) => {
+                                last_err = e;
+                                continue;
+                            }
+                        }
                     }
                 };
                 if is_preview_url(&media_url) {
@@ -1284,6 +1310,69 @@ impl SoundCloudClient {
                     outcome.resolved_duration_secs = Some(effective_duration_secs);
                 }
                 return Ok(outcome);
+            }
+        }
+
+        // Anonymous full-track fallback: some tracks playable on soundcloud.com return
+        // non-playable or restricted transcodings when queried with an OAuth header,
+        // but succeed cleanly via anonymous api-v2 lookup with a fresh client_id.
+        if self.has_direct_token().await || initial_transcodings.is_empty() {
+            if let Ok(anon_track) = self.fetch_anonymous_track_dto(track_id).await {
+                if let Some(fd) = anon_track.full_duration.filter(|&d| d > 0) {
+                    effective_duration_secs = effective_duration_secs.max(fd as f64 / 1000.0);
+                }
+                let anon_list = anon_track
+                    .media
+                    .and_then(|m| m.transcodings)
+                    .unwrap_or_default();
+                let seeking_mid = start_offset_secs > 0.5;
+                let anon_ranked = rank_transcodings_inner(&anon_list, prefer_hq, seeking_mid);
+                let anon_auth = anon_track.track_authorization.as_deref();
+                for t in anon_ranked {
+                    let Ok(media_url) = self
+                        .resolve_transcoding_media_url_inner(&t.url, anon_auth, false)
+                        .await
+                    else {
+                        continue;
+                    };
+                    if is_preview_url(&media_url) {
+                        continue;
+                    }
+                    let proto = t
+                        .format
+                        .as_ref()
+                        .and_then(|f| f.protocol.as_deref())
+                        .unwrap_or("");
+                    let res = if is_progressive_protocol(proto) {
+                        stream_progressive_from_offset(
+                            &self.media_http,
+                            &media_url,
+                            start_offset_secs,
+                            effective_duration_secs,
+                            sink,
+                        )
+                        .await
+                        .map(|(s, c)| (s, c, None))
+                    } else {
+                        stream_hls_from_offset(
+                            self,
+                            &media_url,
+                            start_offset_secs,
+                            effective_duration_secs,
+                            sink,
+                        )
+                        .await
+                    };
+                    if let Ok((_actual_start, is_complete_from_zero, hls_dur)) = res {
+                        let resolved_duration_secs = hls_dur
+                            .or_else(|| (effective_duration_secs > 1.0).then_some(effective_duration_secs));
+                        return Ok(OffsetStreamOutcome {
+                            quality: quality_for_transcoding(t),
+                            is_complete_from_zero,
+                            resolved_duration_secs,
+                        });
+                    }
+                }
             }
         }
 

@@ -102,6 +102,7 @@ pub enum ProfileTab {
 /// Primary sidebar navigation destinations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
+    Discover,
     Search,
     Likes,
     Playlists,
@@ -287,5 +288,25 @@ pub enum AppEvent {
         generation: u64,
         error: String,
     },
+    DiscoverLoaded {
+        tracks: Vec<Track>,
+        playlists: Vec<Playlist>,
+    },
+    DiscoverFailed(String),
+    RelatedTracksLoaded {
+        seed_track_id: u64,
+        tracks: Vec<Track>,
+    },
+    LyricsLoaded(crate::api::lyrics::TrackLyrics),
+    LyricsFailed {
+        track_id: u64,
+        error: String,
+    },
+    ImportProgress {
+        current: usize,
+        total: usize,
+    },
+    ImportCompleted(Playlist),
+    ImportFailed(String),
     AudioEnded,
 }

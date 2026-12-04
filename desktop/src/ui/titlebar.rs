@@ -1,6 +1,8 @@
 //! `ytm-rs`-style frameless integrated titlebar: draggable top bar, double-click
 //! maximize/restore, 8-way edge resizing, and sleek top-right window controls.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use egui::{
     pos2, vec2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, ResizeDirection, Sense, Stroke,
     StrokeKind, Ui, ViewportCommand,
@@ -9,12 +11,22 @@ use egui::{
 use crate::i18n::{tr, Language};
 use crate::ui::theme::{anim_bool, glass, lerp_color, TEXT_PRIMARY, TEXT_SECONDARY};
 
+static WINDOW_MAXIMIZED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_window_maximized(val: bool) {
+    WINDOW_MAXIMIZED.store(val, Ordering::Release);
+}
+
+pub fn is_window_maximized() -> bool {
+    WINDOW_MAXIMIZED.load(Ordering::Acquire)
+}
+
 pub const TITLEBAR_HEIGHT: f32 = 54.0;
 const BTN_W: f32 = 36.0;
 const BTN_H: f32 = 28.0;
 const BTN_GAP: f32 = 3.0;
-const EDGE: f32 = 5.0;
-const CORNER: f32 = 14.0;
+const EDGE: f32 = 8.0;
+const CORNER: f32 = 20.0;
 
 /// Width reserved at the top-right corner for the 3 custom window control buttons.
 pub fn right_controls_width(frameless: bool) -> f32 {
@@ -47,7 +59,7 @@ pub fn drag_area(ui: &Ui, rect: Rect, id_salt: &str, frameless: bool) {
         ui.ctx().data_mut(|d| d.remove::<bool>(pressed_key));
     }
     if resp.double_clicked() {
-        let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        let max = is_window_maximized();
         ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!max));
     } else if down
         && dragging
@@ -68,7 +80,7 @@ pub fn render_window_controls(ctx: &egui::Context, frameless: bool, lang: Langua
     }
     let s = tr(lang);
     let screen = ctx.content_rect();
-    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let maximized = is_window_maximized();
     let total_w = 3.0 * BTN_W + 2.0 * BTN_GAP + 12.0;
     let notch_h = BTN_H + 8.0;
     let inset = 10.0;
@@ -82,6 +94,7 @@ pub fn render_window_controls(ctx: &egui::Context, frameless: bool, lang: Langua
         .fixed_pos(notch_rect.min)
         .show(ctx, |ui| {
             ui.set_clip_rect(screen);
+            ui.allocate_rect(notch_rect, Sense::hover());
             let p = ui.painter();
             p.rect_filled(
                 notch_rect,
@@ -197,8 +210,7 @@ pub fn handle_resize_edges(ctx: &egui::Context, frameless: bool) {
     if !frameless {
         return;
     }
-    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    if maximized {
+    if is_window_maximized() {
         return;
     }
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {

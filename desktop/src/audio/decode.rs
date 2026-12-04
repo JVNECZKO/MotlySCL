@@ -11,6 +11,7 @@ use rodio::source::SeekError;
 use rodio::{Decoder, Player, Source};
 
 use crate::audio::eq::{EqParams, EqSource};
+use crate::audio::pitch::{TimePitchParams, TimePitchSource};
 
 const READ_BUF_CAPACITY: usize = 64 * 1024;
 const OPUS_SAMPLE_RATE: u32 = 48_000;
@@ -334,9 +335,10 @@ pub fn create_player_from_reader<R>(
     opus: bool,
     mixer: &Mixer,
     volume: f32,
-    speed: f32,
+    player_rate: f32,
     initial_seek_secs: f64,
     eq_params: Arc<EqParams>,
+    time_pitch: Arc<TimePitchParams>,
     start_paused: bool,
 ) -> Result<(Player, Option<f64>, f64), String>
 where
@@ -360,11 +362,11 @@ where
         let dur = safe.total_duration().map(|d| d.as_secs_f64());
         let player = Player::connect_new(mixer);
         player.set_volume(volume.clamp(0.0, 1.0));
-        player.set_speed(speed.clamp(0.5, 2.0));
+        player.set_speed(player_rate.clamp(0.25, 4.0));
         if start_paused {
             player.pause();
         }
-        player.append(EqSource::new(safe, eq_params));
+        player.append(TimePitchSource::new(EqSource::new(safe, eq_params), time_pitch));
         Ok((player, dur, applied_seek))
     } else {
         let enable_seek = seekable && byte_len > 0;
@@ -389,11 +391,11 @@ where
         let dur = safe.total_duration().map(|d| d.as_secs_f64());
         let player = Player::connect_new(mixer);
         player.set_volume(volume.clamp(0.0, 1.0));
-        player.set_speed(speed.clamp(0.5, 2.0));
+        player.set_speed(player_rate.clamp(0.25, 4.0));
         if start_paused {
             player.pause();
         }
-        player.append(EqSource::new(safe, eq_params));
+        player.append(TimePitchSource::new(EqSource::new(safe, eq_params), time_pitch));
         Ok((player, dur, applied_seek))
     }
 }
@@ -426,6 +428,7 @@ mod tests {
 
         let mixer = test_mixer();
         let eq = Arc::new(EqParams::default());
+        let tp = Arc::new(TimePitchParams::default());
         let res = create_player_from_reader(
             Cursor::new(ftyp),
             0,
@@ -436,6 +439,7 @@ mod tests {
             1.0,
             0.0,
             eq,
+            tp,
             true,
         );
         assert!(res.is_err(), "partial header without audio must return Err cleanly");
@@ -445,6 +449,7 @@ mod tests {
     fn corrupt_stream_returns_err_without_panic() {
         let mixer = test_mixer();
         let eq = Arc::new(EqParams::default());
+        let tp = Arc::new(TimePitchParams::default());
         let junk = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01, 0x02, 0x03];
         let res = create_player_from_reader(
             Cursor::new(junk),
@@ -456,6 +461,7 @@ mod tests {
             1.0,
             0.0,
             eq,
+            tp,
             true,
         );
         assert!(res.is_err());
@@ -472,6 +478,7 @@ mod tests {
 
         let mixer = test_mixer();
         let eq = Arc::new(EqParams::default());
+        let tp = Arc::new(TimePitchParams::default());
         let len = mp3.len() as u64;
         let (player, dur, applied_seek) = create_player_from_reader(
             Cursor::new(mp3),
@@ -483,6 +490,7 @@ mod tests {
             1.25,
             0.4,
             eq,
+            tp,
             true,
         )
         .expect("pre-append seek on MP3 must succeed");

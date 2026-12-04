@@ -10,8 +10,8 @@ use crate::artwork::ArtworkCache;
 use crate::i18n::{tracks_count, tr, Language};
 use crate::models::{NavTab, Playlist};
 use crate::ui::icons::{
-    paint_brand_mark, paint_heart, paint_lucide, LUCIDE_MENU, LUCIDE_PLAYLISTS, LUCIDE_QUEUE,
-    LUCIDE_SEARCH, LUCIDE_SETTINGS,
+    paint_brand_mark, paint_heart, paint_lucide, LUCIDE_COMPASS, LUCIDE_MENU, LUCIDE_PLAYLISTS,
+    LUCIDE_QUEUE, LUCIDE_SEARCH, LUCIDE_SETTINGS,
 };
 use crate::ui::theme::{
     anim_bool, bold, ease_in_out, ease_out_cubic, glass, lerp_color, regular, semibold, with_alpha,
@@ -153,7 +153,12 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
             body.add_space(14.0);
 
             // ── Animated Sliding Active Indicator & Primary Navigation ───────
+            let discover_label = match props.lang {
+                Language::Vietnamese => "Khám phá",
+                Language::English => "Discover",
+            };
             let nav_items = [
+                (NavTab::Discover, discover_label, None),
                 (NavTab::Search, s.nav_search, None),
                 (
                     NavTab::Likes,
@@ -177,10 +182,11 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
             let row_h = 40.0;
             let row_stride = row_h + body.spacing().item_spacing.y;
             let active_top_idx = match *props.active_tab {
-                NavTab::Search => Some(0usize),
-                NavTab::Likes => Some(1),
-                NavTab::Playlists if props.selected_playlist_id.is_none() => Some(2),
-                NavTab::Queue => Some(3),
+                NavTab::Discover => Some(0usize),
+                NavTab::Search => Some(1),
+                NavTab::Likes => Some(2),
+                NavTab::Playlists if props.selected_playlist_id.is_none() => Some(3),
+                NavTab::Queue => Some(4),
                 _ => None,
             };
             if !props.now_playing_open {
@@ -432,6 +438,9 @@ fn render_nav_row(
     );
 
     match tab {
+        NavTab::Discover => {
+            paint_lucide(ui.ctx(), ui.painter(), LUCIDE_COMPASS, icon_center, 18.0, icon_col)
+        }
         NavTab::Search => {
             paint_lucide(ui.ctx(), ui.painter(), LUCIDE_SEARCH, icon_center, 18.0, icon_col)
         }

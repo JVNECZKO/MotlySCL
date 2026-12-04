@@ -22,6 +22,7 @@ use crate::audio::cache::{
 use crate::audio::decode::{create_player_from_reader, is_ogg_opus};
 use crate::audio::eq::{EqParams, Gains};
 use crate::audio::headless::BgAction;
+use crate::audio::pitch::TimePitchParams;
 use crate::models::{AppEvent, StreamQuality};
 
 const STREAM_START_BYTES: u64 = 128 * 1024;
@@ -93,6 +94,15 @@ pub fn is_poisoned_preview_cache(
         && decoded_duration_secs.is_some_and(|d| d > 0.0 && d <= 34.0)
 }
 
+/// Returns the current OS default audio output device name (for hot-plug / default switch detection).
+pub fn default_output_device_name() -> Option<String> {
+    cpal::default_host()
+        .default_output_device()
+        .and_then(|d| d.description().ok())
+        .map(|desc| desc.name().trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// Lists available OS audio output device names for the Settings device selector.
 pub fn list_output_devices() -> Vec<String> {
     let host = cpal::default_host();
@@ -127,6 +137,7 @@ pub struct AudioEngine {
     speed: Arc<Mutex<f32>>,
     selected_device: Arc<Mutex<Option<String>>>,
     eq_params: Arc<EqParams>,
+    time_pitch: Arc<TimePitchParams>,
     active: Arc<Mutex<Option<ActiveSource>>>,
     position_secs: Arc<Mutex<f64>>,
     pending_seek: Arc<Mutex<Option<(u64, Instant)>>>,
@@ -233,6 +244,7 @@ impl AudioEngine {
         cache_dir: PathBuf,
         initial_volume: f32,
         initial_speed: f32,
+        initial_pitch: f32,
         initial_device: Option<String>,
         eq_params: Arc<EqParams>,
         event_tx: CbSender<AppEvent>,
@@ -331,6 +343,10 @@ impl AudioEngine {
                 }
             });
 
+        let time_pitch = Arc::new(TimePitchParams::default());
+        time_pitch.set_speed(initial_speed);
+        time_pitch.set_pitch_semitones(initial_pitch);
+
         let engine = Self {
             rt,
             player: Arc::new(Mutex::new(None)),
@@ -339,6 +355,7 @@ impl AudioEngine {
             speed: Arc::new(Mutex::new(initial_speed.clamp(0.5, 2.0))),
             selected_device,
             eq_params,
+            time_pitch,
             active: Arc::new(Mutex::new(None)),
             position_secs: Arc::new(Mutex::new(0.0)),
             pending_seek: Arc::new(Mutex::new(None)),
@@ -383,9 +400,29 @@ impl AudioEngine {
                 let mut last_pos_ms = 0u64;
                 let mut last_progress = Instant::now();
                 let mut stall_cooldown = Instant::now();
+                let mut last_default_dev = default_output_device_name();
+                let mut dev_poll_tick: u32 = 0;
 
                 loop {
                     std::thread::sleep(Duration::from_millis(WATCHER_INTERVAL_MS));
+
+                    // Detect OS default audio output device changes (plugging/unplugging headphones,
+                    // Bluetooth switch, or Windows Sound Settings switch) when using System Default.
+                    dev_poll_tick = dev_poll_tick.wrapping_add(1);
+                    if dev_poll_tick % 2 == 0 {
+                        let using_system_default = lock_unpoisoned(&engine.selected_device)
+                            .as_deref()
+                            .map(|s| s.trim().is_empty())
+                            .unwrap_or(true);
+                        if using_system_default {
+                            let cur_default = default_output_device_name();
+                            if cur_default != last_default_dev {
+                                last_default_dev = cur_default;
+                                engine.device_error.store(true, Ordering::Release);
+                                let _ = engine.audio_tx.send(AudioThreadCmd::Reconnect);
+                            }
+                        }
+                    }
 
                     if engine.device_reconnected.swap(false, Ordering::Acquire) {
                         engine.reload_on_current_device();
@@ -617,6 +654,8 @@ impl AudioEngine {
             File::open(path).map_err(|e| format!("Failed to reopen {}: {e}", path.display()))?;
         let mixer = lock_unpoisoned(&self.mixer).clone();
         let vol = *lock_unpoisoned(&self.volume);
+        let _ = target_speed;
+        let player_rate = self.time_pitch.pitch_ratio();
         create_player_from_reader(
             file,
             byte_len,
@@ -624,9 +663,10 @@ impl AudioEngine {
             opus,
             &mixer,
             vol,
-            target_speed,
+            player_rate,
             initial_seek_secs,
             self.eq_params.clone(),
+            self.time_pitch.clone(),
             start_paused,
         )
     }
@@ -638,8 +678,14 @@ impl AudioEngine {
     pub fn set_speed(&self, speed: f32) {
         let clamped = speed.clamp(0.5, 2.0);
         *lock_unpoisoned(&self.speed) = clamped;
+        self.time_pitch.set_speed(clamped);
+    }
+
+    pub fn set_pitch_semitones(&self, semitones: f32) {
+        self.time_pitch.set_pitch_semitones(semitones);
+        let rate = self.time_pitch.pitch_ratio();
         if let Some(ref p) = *lock_unpoisoned(&self.player) {
-            p.set_speed(clamped);
+            p.set_speed(rate);
         }
     }
 
@@ -673,8 +719,22 @@ impl AudioEngine {
         let generation = self.load_gen.fetch_add(1, Ordering::AcqRel) + 1;
         self.loading_gen.store(generation, Ordering::Release);
         self.seek_gen.fetch_add(1, Ordering::AcqRel);
+        self.suppress_ended();
         *lock_unpoisoned(&self.pending_seek) = None;
         self.abort_active_live();
+
+        // Stop the previous track immediately and clear active metadata so a device
+        // reconnect or slow/failed load can NEVER resume the previous track under the new title.
+        {
+            let mut guard = lock_unpoisoned(&self.player);
+            if let Some(old) = guard.take() {
+                old.stop();
+            }
+        }
+        *lock_unpoisoned(&self.active) = None;
+        *lock_unpoisoned(&self.position_secs) = 0.0;
+        self.has_track.store(false, Ordering::Release);
+        self.ended_notified.store(false, Ordering::Relaxed);
 
         let engine = self.clone();
         let fallback_duration = (req.duration_hint_ms as f64) / 1000.0;
@@ -985,7 +1045,7 @@ impl AudioEngine {
                                 .map_err(|e| format!("GrowingReader failed: {e}"))?;
                             let mixer = lock_unpoisoned(&engine_for_decode.mixer).clone();
                             let vol = *lock_unpoisoned(&engine_for_decode.volume);
-                            let speed = *lock_unpoisoned(&engine_for_decode.speed);
+                            let player_rate = engine_for_decode.time_pitch.pitch_ratio();
                             create_player_from_reader(
                                 reader,
                                 total,
@@ -993,9 +1053,10 @@ impl AudioEngine {
                                 opus,
                                 &mixer,
                                 vol,
-                                speed,
+                                player_rate,
                                 0.0,
                                 engine_for_decode.eq_params.clone(),
+                                engine_for_decode.time_pitch.clone(),
                                 start_paused,
                             )
                         })
