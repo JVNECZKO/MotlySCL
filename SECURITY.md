@@ -72,7 +72,7 @@ SoundCloud's OAuth 2.1 Authorization Code + PKCE grant requires `SC_CLIENT_SECRE
 | `motlysuana.org` | Only in **1-Click Browser Allow** / active OAuth session mode | OAuth 2.1 + PKCE session setup, refresh, library wrapper, `302` CDN resolution |
 | Optional backup OAuth hosts (`api.scdinternal.site`, `api.scnative.space`) | Only if you manually click **Use Backup Auth Server** or `motlysuana.org` fails at initial login | Backup OAuth gateway (strictly isolated; `motlysuana.org` sessions never leak to backup hosts) |
 
-> **Removed in `v1.7.0` / Clarified in `v1.7.1`:** Legacy third-party audio fallback / helper downloader modules (`zaycev.net`, `storage.scnative.space`, `storage.scdinternal.site`, and runtime `yt-dlp` fetching) have been completely removed from the codebase. Because native Rust intentionally includes no proprietary Widevine/PlayReady browser CDM, tracks encrypted with CENC DRM fall back solely to SoundCloud's own **official 30-second unencrypted preview** (`PREVIEW 30S` indicator, never cached permanently to disk).
+> **Removed in `v1.7.0` / Clarified in `v1.7.1`:** All legacy third-party audio fallback and external media helper modules have been completely removed from the codebase. Because native Rust intentionally includes no proprietary Widevine/PlayReady browser CDM, tracks encrypted with CENC DRM fall back solely to SoundCloud's own **official 30-second unencrypted preview** (`PREVIEW 30S` indicator, never cached permanently to disk).
 
 ---
 
@@ -112,5 +112,5 @@ Get-Content .\SHA256SUMS.txt
   - Muốn **không qua bất kỳ máy chủ trung gian nào**: dùng tab **Firefox / Zen Auto-Import** hoặc **Manual Token (F12)** — ứng dụng sẽ kết nối trực tiếp tới `api-v2.soundcloud.com`.
 - **Kiểm soát bảo mật từ `v1.7.0` / `v1.7.1`:**
   - `oauth_token` và `oauth_session_id` trong `config.json` trên Windows được **mã hóa khi lưu trữ bằng Windows DPAPI** (`CryptProtectData`, gắn với tài khoản Windows hiện tại) và tự động chuyển đổi minh bạch từ cấu hình cũ.
-  - Toàn bộ module fallback âm thanh bên thứ ba (`zaycev.net`, `storage.scnative.space`, `yt-dlp` downloader) đã bị gỡ bỏ hoàn toàn — ứng dụng chỉ phát trực tiếp từ hệ thống SoundCloud chính thức (các bài khóa Widevine/PlayReady CENC phát thử **bản 30s chính chủ** kèm nhãn `PREVIEW 30S` và không lưu vào cache vĩnh viễn).
+  - Toàn bộ module fallback âm thanh và công cụ hỗ trợ tải bên thứ ba đã bị gỡ bỏ hoàn toàn — ứng dụng chỉ phát trực tiếp từ hệ thống SoundCloud chính thức (các bài khóa Widevine/PlayReady CENC phát thử **bản 30s chính chủ** kèm nhãn `PREVIEW 30S` và không lưu vào cache vĩnh viễn).
   - `desktop/Cargo.lock` được commit trong repository và mọi pipeline CI / Release đều build với `--locked` (bản phát hành Windows biên dịch native bằng MSVC `windows-latest` từ `v1.7.1`, SHA-256 `9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc` · [VirusTotal](https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc)).

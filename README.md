@@ -179,7 +179,19 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 
 ## Building from Source
 
-MotlySCL uses pure-Rust crates (`rustls-tls`, zero OpenSSL/native-tls dependencies), commits `desktop/Cargo.lock` for reproducible dependency resolution (`--locked`), and supports both native Windows builds and Linux-to-Windows cross-compilation.
+MotlySCL uses pure-Rust crates (`rustls-tls`, zero OpenSSL/native-tls dependencies), commits `desktop/Cargo.lock` for reproducible dependency resolution (`--locked`), and supports both native Windows MSVC builds and Linux-to-Windows cross-compilation.
+
+### Build Natively on Windows (MSVC — Official Release Target)
+
+Requires the Rust MSVC toolchain and Windows SDK (`rc.exe`, included with Visual Studio Build Tools C++):
+
+```powershell
+cd desktop
+cargo test --locked
+cargo build --release --locked
+```
+
+Output binary: `desktop/target/release/motly-scl.exe`
 
 ### Cross-Compile Windows `.exe` from Linux
 

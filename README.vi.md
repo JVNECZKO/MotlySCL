@@ -179,7 +179,19 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 
 ## Biên dịch từ mã nguồn
 
-MotlySCL sử dụng hoàn toàn các thư viện thuần Rust (`rustls-tls`, không phụ thuộc OpenSSL/native-tls), đính kèm `desktop/Cargo.lock` để đảm bảo tái lập bản dựng (`--locked`), hỗ trợ biên dịch trực tiếp trên Windows hoặc cross-compile từ Linux.
+MotlySCL sử dụng hoàn toàn các thư viện thuần Rust (`rustls-tls`, không phụ thuộc OpenSSL/native-tls), đính kèm `desktop/Cargo.lock` để đảm bảo tái lập bản dựng (`--locked`), hỗ trợ biên dịch trực tiếp trên Windows MSVC hoặc cross-compile từ Linux.
+
+### Biên dịch trực tiếp trên Windows (MSVC — Bản phát hành chính thức)
+
+Yêu cầu cài sẵn toolchain Rust MSVC và Windows SDK (`rc.exe`, đi kèm Visual Studio Build Tools C++):
+
+```powershell
+cd desktop
+cargo test --locked
+cargo build --release --locked
+```
+
+Tệp thực thi đầu ra: `desktop/target/release/motly-scl.exe`
 
 ### Cross-compile tệp `.exe` cho Windows từ Linux
 
