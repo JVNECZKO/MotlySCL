@@ -99,9 +99,9 @@ One unified view of MotlySCL's Liquid Glass workspace — **Liked Tracks & Playl
 | Category | Capabilities |
 | :--- | :--- |
 | **Audio Engine** | Streaming disk cache (`64 KB` I/O buffers), AAC 256kbps/160kbps (non-DRM tier streams; **partial Go+**: Widevine/PlayReady CENC tracks play 30s official preview with `PREVIEW 30S` badge), MP3, pure-Rust Ogg Opus, AES-128-CBC HLS & MPEG-TS PES audio extraction, lock-free pre-append async seek, bounded 28-entry LRU artwork cache, resilient WASAPI recovery |
-| **DSP & Controls** | 10-band graphic equalizer (`31 Hz`–`16 kHz`) with Auto-Headroom anti-clip, 8 built-in presets + **user custom presets** (save/rename/delete), live `cpal` output device switcher with system default hot-plug detection, playback speed (`0.50x`–`2.00x`), Shuffle, Repeat Off/All/One |
-| **Library, Search & Profiles** | Track & **Artists / Users** search with pagination, full **Artist Profile** view (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, Follow toggle), Liked Tracks with memoized instant filter and Like/Unlike sync, Playlists grid and shared detail hero, editable playback Queue |
-| **Appearance & Language** | Bilingual interface (**English** default / **Tiếng Việt** live switcher), Liquid Glass floating islands (`20px`/`22px` radii, specular rims, smooth transitions), animated 3-color drifting cover backdrop (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, brightness slider, Dynamic cover-extracted or fixed accent colors, Compact/Cozy row density, frameless titlebar (Windows) |
+| **DSP & Controls** | 10-band graphic equalizer (`31 Hz`–`16 kHz`) with Auto-Headroom anti-clip, 8 built-in presets + **user custom presets** (save/rename/delete), live `cpal` output device switcher with system default hot-plug detection, independent **Speed (`0.50x`–`2.00x`) & Pitch (`-12` to `+12 st`)** Hann-windowed OLA DSP, Shuffle, Repeat Off/All/One |
+| **Discovery, Library & Lyrics** | **Discover** charts (`Trending` / `Top 50` across 11 genres) & recommended playlists, **Related Tracks Radio**, clickable time-synced **Lyrics (`LRCLib`)**, **3rd-Party Playlist Importer** (Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso, CSV/text), Track & Artists search, full **Artist Profiles**, Liked Tracks & Queue |
+| **Appearance & Miniplayer** | Bilingual interface (**English** / **Tiếng Việt**), 6 themes (**Liquid Glass**, **OLED Pitch Black**, Midnight Navy, Nord Arctic, Rosé Pine, Flat Minimal), 10 accent modes, **Floating Miniplayer (`Ctrl+M`)**, UI zoom (`Ctrl +/-/0`), CJK/Emoji font fallback, Compact/Cozy rows, frameless 8-way Win32 resize |
 | **Windows & Linux Integration** | Zero-spin System Tray (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet` trim + Linux `StatusNotifierItem`/`ksni`), minimize-on-close, global hardware Media Keys (`SMTC` on Windows / `MPRIS D-Bus` on Linux), bundled `Noto Sans` for Linux Vietnamese rendering, `Windows DPAPI` & Linux `Secret Service` encryption, resilient `.json.bak` config recovery |
 
 ---
@@ -135,7 +135,7 @@ MotlySCL is built to be auditable end-to-end across both the desktop client and 
   - **No token/query logging & strict headers:** Access/refresh tokens and URL query strings (OAuth `code`/`state`) are never written to access logs, responses enforce `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, outbound requests enforce strict SoundCloud host allowlists (SSRF protection), and `GET /tracks/{urn}/stream` returns an HTTP `302` directly to SoundCloud's CDN so audio bytes never transit `motlysuana.org`.
   - **Encrypted sessions & instant revocation:** OAuth tokens needed for session refresh are sealed at rest with **AES-256-GCM**, bound to an opaque random `session_id` (and strictly host-pinned so `motlysuana.org` sessions are never sent to backup hosts), and deleted server-side immediately via `POST /auth/logout` when you sign out. You can also self-host `motly-auth-api` with Docker or Fly.io.
 - **Zero-Intermediary Mode (Direct SoundCloud Only):** If you prefer not to touch any OAuth gateway at all, use **Firefox / Zen Auto-Import** or paste your `oauth_token` directly (`F12` / Smart Paste). In direct-token mode, MotlySCL connects directly to SoundCloud (`soundcloud.com`, `api-v2.soundcloud.com`, and SoundCloud CDN hosts) over `rustls` TLS and never calls `motlysuana.org`.
-- **Outbound Network Transparency:** MotlySCL includes **zero telemetry, zero crash-reporting uploaders, zero background auto-updaters, and zero external audio downloaders**. Audio streaming connects strictly to official SoundCloud endpoints (plus your selected OAuth gateway when signed in via 1-click Browser Allow).
+- **Outbound Network Transparency:** MotlySCL includes **zero telemetry, zero crash-reporting uploaders, zero background auto-updaters, and zero external audio downloaders**. Audio streaming connects strictly to official SoundCloud endpoints (plus your selected OAuth gateway when signed in via 1-click Browser Allow); **Synced Lyrics** (`https://lrclib.net`) and the **Playlist Importer** (HTTPS metadata lookups on allowlisted Spotify/Apple/Deezer/Tidal/Amazon/Resso hosts) run strictly on user interaction with zero auth tokens sent. See [`SECURITY.md`](SECURITY.md#3-complete-outbound-network-inventory) for the full inventory.
 - **Local Token Encryption (`Windows DPAPI`):** On Windows, `oauth_token` and `oauth_session_id` persisted in `config.json` are automatically sealed at rest via **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`, `dpapi:v1:` format) bound to your current Windows user account, with transparent DPAPI sealing for any plaintext config fields.
 
 ---
@@ -148,7 +148,7 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 - [x] **Windows DPAPI & Linux Secret Service (`v1.7.0`–`v1.7.5`):** Encrypt stored `oauth_token` and `oauth_session_id` via **Windows DPAPI** (`CryptProtectData`) on Windows and **Secret Service** (`org.motlysuana.MotlySCL`) on Linux, with `0o600`/`O_EXCL` temp cookie import, strict host pinning, native Windows MSVC CI release builds, `PREVIEW 30S` handling, and custom EQ presets.
 - [x] **Native Linux x86_64 AppImage (`v1.7.5`):** Pure Rust X11/Wayland support (`egui`/`winit`/`glutin`/`cpal`), **MPRIS D-Bus** media controls, **`ksni` StatusNotifierItem** tray, automatic default audio route switching, and bundled Noto Sans fonts.
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Live Discord track status (cover art, artist, elapsed/remaining timestamps) and opt-in playback scrobbling.
-- [ ] **Compact Mini Player & Remappable Hotkeys:** Always-on-top mini bar / hover corner pill (`Ctrl+M`) and customizable global shortcuts in Settings.
+- [ ] **Compact Mini Player & Remappable Hotkeys:** [x] Always-on-top Floating Miniplayer (`Ctrl+M`) shipped; [ ] customizable global shortcuts in Settings remains planned.
 
 ### `v1.8` — Packaging Expansion, macOS & Opt-In Updater
 - [ ] **Linux `.deb` / `.rpm` Packages:** Native distro packages alongside the existing `x86_64.AppImage` artifact.
@@ -158,11 +158,11 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 ### `v1.9` — Playback Depth, Offline Library & Lyrics
 - [ ] **Gapless Playback, Crossfade & Loudness Normalization:** Next-track prefetch for zero-gap transitions, smooth track-end crossfade, ReplayGain / EBU R128 normalization, A-B loop repeat, and Sleep Timer.
 - [ ] **Queue & Playlist Management + Offline Cache:** Drag-and-drop queue/playlist reordering, pinned sidebar playlists, custom playlist covers, and one-click offline caching for Liked Tracks & Playlists.
-- [ ] **Synced Lyrics (`LRCLib`) & Audio Visualizer:** Time-synced / karaoke lyrics view and optional low-CPU GPU spectrum/waveform visualizer in Now Playing.
+- [ ] **Synced Lyrics (`LRCLib`) & Audio Visualizer:** [x] Clickable time-synced `LRCLib` lyrics shipped in Now Playing; [ ] optional low-CPU GPU spectrum/waveform visualizer remains planned.
 
 ### `v2.0` — Discovery, Theme Engine & Ecosystem
-- [ ] **Personalized Feed, Charts & Autoplay Radio:** Genre trending charts, personalized discovery mixes, and Track / Artist Radio endless autoplay.
-- [ ] **Playlist Importer & Custom Theme Engine:** Background track/playlist matching (e.g. Spotify / CSV) plus custom color palettes / `theme.conf` presets and Windows 11 Mica/Acrylic glass modes.
+- [x] **Personalized Feed, Charts & Autoplay Radio:** Discover `Trending` / `Top 50` charts across 11 genres, recommended playlists (`/mixed-selections`), and Related Tracks Radio (`/tracks/{id}/related`).
+- [ ] **Playlist Importer & Custom Theme Engine:** [x] Public playlist/CSV importer and 6 theme presets (`OLED Pitch Black`, `Midnight Navy`, `Nord Arctic`, `Rosé Pine`, `Flat Minimal`, `Liquid Glass`) shipped; [ ] custom `theme.conf` palettes & Win11 Mica remain planned.
 - [ ] **Opt-In In-App Updater & Multi-Language Pack:** Optional one-click updates (Windows & Linux AppImage) and community translations alongside English & Tiếng Việt.
 
 ---
@@ -172,10 +172,12 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 | Shortcut | Action |
 | :--- | :--- |
 | `Space` | Play / Pause |
+| `Ctrl + M` | Toggle Floating Miniplayer |
 | `Ctrl + Right` | Next track |
 | `Ctrl + Left` | Previous track (or restart if past 3s) |
 | `Ctrl + F` | Focus search bar |
-| `Esc` | Close Now Playing overlay |
+| `Ctrl + +` / `-` / `0` | Zoom UI in / out / reset |
+| `Esc` | Close Now Playing overlay / Exit Miniplayer |
 | Hardware Media Keys | Play, Pause, Next, Previous, Seek (works while minimized to tray) |
 
 ---

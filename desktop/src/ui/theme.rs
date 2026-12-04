@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 use egui::{
@@ -5,7 +6,17 @@ use egui::{
     Visuals,
 };
 
-use crate::config::AccentMode;
+use crate::config::{AccentMode, ThemePreset};
+
+static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_active_theme(preset: ThemePreset) {
+    ACTIVE_THEME.store(preset.as_u8(), Ordering::Relaxed);
+}
+
+pub fn active_theme() -> ThemePreset {
+    ThemePreset::from_u8(ACTIVE_THEME.load(Ordering::Relaxed))
+}
 
 const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(
@@ -270,8 +281,8 @@ fn load_system_fonts(ctx: &egui::Context) {
     );
 
     if has_reg {
-        // Drop unused built-in egui TTF buffers (~4-15 MB saved across font_data & glyph atlases!)
-        // while keeping system Regular + Semibold loaded (plus Bold if available).
+        // Drop unused built-in egui TTF buffers while keeping system Regular + Semibold + Bold
+        // and adding Unicode/CJK/Emoji fallback fonts so CJK, Cyrillic, Thai, and symbols render cleanly.
         defs.font_data
             .retain(|k, _| k == "ui_regular" || k == "ui_semibold");
         let has_bold = try_insert_font(
@@ -286,12 +297,60 @@ fn load_system_fonts(ctx: &egui::Context) {
             ],
         );
 
-        let reg_chain = vec!["ui_regular".to_string()];
+        let fallback_specs: &[(&str, &[&str])] = &[
+            (
+                "fb_jp",
+                &[
+                    r"C:\Windows\Fonts\YuGothR.ttc",
+                    r"C:\Windows\Fonts\meiryo.ttc",
+                    r"C:\Windows\Fonts\msgothic.ttc",
+                ],
+            ),
+            (
+                "fb_kr",
+                &[r"C:\Windows\Fonts\malgun.ttf", r"C:\Windows\Fonts\gulim.ttc"],
+            ),
+            (
+                "fb_cn",
+                &[
+                    r"C:\Windows\Fonts\msyh.ttc",
+                    r"C:\Windows\Fonts\simhei.ttf",
+                    r"C:\Windows\Fonts\simsun.ttc",
+                ],
+            ),
+            (
+                "fb_sym",
+                &[
+                    r"C:\Windows\Fonts\seguisym.ttf",
+                    r"C:\Windows\Fonts\seguiemj.ttf",
+                ],
+            ),
+            (
+                "fb_intl",
+                &[
+                    r"C:\Windows\Fonts\tahoma.ttf",
+                    r"C:\Windows\Fonts\arial.ttf",
+                    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                ],
+            ),
+        ];
+
+        let mut fallbacks: Vec<String> = Vec::new();
+        for (key, paths) in fallback_specs {
+            if try_insert_font(&mut defs, key, paths) {
+                fallbacks.push((*key).to_string());
+            }
+        }
+
+        let mut reg_chain = vec!["ui_regular".to_string()];
+        reg_chain.extend(fallbacks.iter().cloned());
+
         let mut semi_chain = Vec::new();
         if has_semi {
             semi_chain.push("ui_semibold".to_string());
         }
         semi_chain.push("ui_regular".to_string());
+        semi_chain.extend(fallbacks.iter().cloned());
 
         let mut bold_chain = Vec::new();
         if has_bold {
@@ -300,6 +359,7 @@ fn load_system_fonts(ctx: &egui::Context) {
             bold_chain.push("ui_semibold".to_string());
         }
         bold_chain.push("ui_regular".to_string());
+        bold_chain.extend(fallbacks);
 
         defs.families
             .insert(FontFamily::Proportional, reg_chain.clone());

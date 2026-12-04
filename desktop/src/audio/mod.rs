@@ -4,6 +4,7 @@ pub mod engine;
 pub mod eq;
 pub mod headless;
 pub mod media_keys;
+pub mod pitch;
 
 pub use engine::{list_output_devices, AudioEngine, PlayTrackRequest, PlaybackSnapshot};
 pub use eq::EqParams;

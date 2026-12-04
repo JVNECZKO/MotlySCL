@@ -93,10 +93,16 @@ pub fn paint_liquid_glass_panel(
     art_tint: Color32,
     draw_shadow: bool,
 ) {
-    let cr = CornerRadius::same(radius);
-    let r = radius as f32;
+    let theme = crate::ui::theme::active_theme();
+    let eff_radius = if theme == crate::config::ThemePreset::FlatMinimal {
+        radius.min(10)
+    } else {
+        radius
+    };
+    let cr = CornerRadius::same(eff_radius);
+    let r = eff_radius as f32;
 
-    if draw_shadow {
+    if draw_shadow && !matches!(theme, crate::config::ThemePreset::OledBlack | crate::config::ThemePreset::FlatMinimal) {
         soft_shadow(painter, rect, r, 24.0, 0.36);
         let aura = egui::epaint::Shadow {
             offset: [0, 4],
@@ -107,72 +113,85 @@ pub fn paint_liquid_glass_panel(
         painter.add(aura.as_shape(rect, cr));
     }
 
-    // Smoked translucent glass body so underlying animated cover colors refract cleanly
-    painter.rect_filled(
-        rect,
-        cr,
-        Color32::from_rgba_unmultiplied(11, 12, 18, base_alpha),
-    );
+    let (body_fill, rim_alpha, draw_refraction) = match theme {
+        crate::config::ThemePreset::OledBlack => (
+            Color32::from_rgba_unmultiplied(4, 4, 6, base_alpha.max(235)),
+            0.07,
+            false,
+        ),
+        crate::config::ThemePreset::MidnightBlue => (
+            Color32::from_rgba_unmultiplied(9, 14, 28, base_alpha.max(165)),
+            0.10,
+            true,
+        ),
+        crate::config::ThemePreset::NordDark => (
+            Color32::from_rgba_unmultiplied(26, 31, 42, base_alpha.max(185)),
+            0.10,
+            false,
+        ),
+        crate::config::ThemePreset::RosePine => (
+            Color32::from_rgba_unmultiplied(24, 20, 36, base_alpha.max(175)),
+            0.10,
+            true,
+        ),
+        crate::config::ThemePreset::FlatMinimal => (
+            Color32::from_rgba_unmultiplied(16, 17, 22, base_alpha.max(210)),
+            0.08,
+            false,
+        ),
+        crate::config::ThemePreset::LiquidGlass => (
+            Color32::from_rgba_unmultiplied(11, 12, 18, base_alpha),
+            0.10,
+            true,
+        ),
+    };
 
-    // Sub-pixel rounded-corner triangle fan for top-left artwork refraction + top sheen
-    let mut ring = Vec::with_capacity(28);
-    push_rounded_perimeter(rect.shrink(0.5), (r - 0.5).max(0.0), &mut ring);
-    if ring.len() >= 3 {
-        let mut mesh = Mesh::default();
-        let center_pt = rect.center();
-        mesh.colored_vertex(center_pt, glass(0.015));
+    painter.rect_filled(rect, cr, body_fill);
 
-        let w = rect.width().max(1.0);
-        let h = rect.height().max(1.0);
-        let tint_rgb = [
-            art_tint.r() as f32,
-            art_tint.g() as f32,
-            art_tint.b() as f32,
-        ];
-        for &pt in &ring {
-            let nx = ((pt.x - rect.left()) / w).clamp(0.0, 1.0);
-            let ny = ((pt.y - rect.top()) / h).clamp(0.0, 1.0);
-            // Diagonal upper-left refraction glow (--lg-light) + top specular fade (--after)
-            let corner = ((1.0 - nx * 0.95) * (1.0 - ny * 1.15))
-                .clamp(0.0, 1.0)
-                .powi(2);
-            let top_sheen = (1.0 - ny * 2.2).clamp(0.0, 1.0) * 0.055;
-            let bottom_shade = ((ny - 0.55) / 0.45).clamp(0.0, 1.0) * 0.10;
+    if draw_refraction {
+        let mut ring = Vec::with_capacity(28);
+        push_rounded_perimeter(rect.shrink(0.5), (r - 0.5).max(0.0), &mut ring);
+        if ring.len() >= 3 {
+            let mut mesh = Mesh::default();
+            let center_pt = rect.center();
+            mesh.colored_vertex(center_pt, glass(0.015));
 
-            let alpha_tint = corner * 0.15;
-            let rr = (tint_rgb[0] * alpha_tint + 255.0 * top_sheen).clamp(0.0, 255.0) as u8;
-            let gg = (tint_rgb[1] * alpha_tint + 255.0 * top_sheen).clamp(0.0, 255.0) as u8;
-            let bb = (tint_rgb[2] * alpha_tint + 255.0 * top_sheen).clamp(0.0, 255.0) as u8;
-            let aa = ((alpha_tint + top_sheen + bottom_shade) * 255.0).clamp(0.0, 255.0) as u8;
-            mesh.colored_vertex(pt, Color32::from_rgba_unmultiplied(rr, gg, bb, aa));
+            let w = rect.width().max(1.0);
+            let h = rect.height().max(1.0);
+            let tint_rgb = [art_tint.r() as f32, art_tint.g() as f32, art_tint.b() as f32];
+            for &pt in &ring {
+                let nx = ((pt.x - rect.left()) / w).clamp(0.0, 1.0);
+                let ny = ((pt.y - rect.top()) / h).clamp(0.0, 1.0);
+                let corner = ((1.0 - nx * 0.95) * (1.0 - ny * 1.15)).clamp(0.0, 1.0).powi(2);
+                let top_sheen = (1.0 - ny * 2.2).clamp(0.0, 1.0) * 0.035;
+                let bottom_shade = ((ny - 0.55) / 0.45).clamp(0.0, 1.0) * 0.10;
+
+                let alpha_tint = corner * 0.14;
+                let rr = (tint_rgb[0] * alpha_tint + 255.0 * top_sheen).clamp(0.0, 255.0) as u8;
+                let gg = (tint_rgb[1] * alpha_tint + 255.0 * top_sheen).clamp(0.0, 255.0) as u8;
+                let bb = (tint_rgb[2] * alpha_tint + 255.0 * top_sheen).clamp(0.0, 255.0) as u8;
+                let aa = ((alpha_tint + top_sheen + bottom_shade) * 255.0).clamp(0.0, 255.0) as u8;
+                mesh.colored_vertex(pt, Color32::from_rgba_unmultiplied(rr, gg, bb, aa));
+            }
+            let n = ring.len() as u32;
+            for i in 0..n {
+                mesh.add_triangle(0, 1 + i, 1 + ((i + 1) % n));
+            }
+            painter.add(Shape::mesh(mesh));
         }
-        let n = ring.len() as u32;
-        for i in 0..n {
-            mesh.add_triangle(0, 1 + i, 1 + ((i + 1) % n));
-        }
-        painter.add(Shape::mesh(mesh));
     }
 
-    // Subtle outer glass rim and top edge so large panels do not look outlined.
+    // Clean, uniform 1px outer glass rim
     painter.rect_stroke(
         rect,
         cr,
-        Stroke::new(1.0_f32, glass(0.09)),
+        Stroke::new(1.0_f32, glass(rim_alpha)),
         StrokeKind::Inside,
     );
-    if rect.width() > r * 2.2 {
-        painter.line_segment(
-            [
-                pos2(rect.left() + r, rect.top() + 1.0),
-                pos2(rect.right() - r, rect.top() + 1.0),
-            ],
-            Stroke::new(1.0_f32, glass(0.11)),
-        );
-    }
 }
 
 /// Paints a sleek rounded Liquid Glass card (`Settings` blocks, dialogs, queue dock)
-/// with bright top glass highlight and smooth hover elevation.
+/// with smooth hover elevation and clean uniform border.
 pub fn paint_liquid_glass_card(
     painter: &Painter,
     rect: Rect,
@@ -191,20 +210,10 @@ pub fn paint_liquid_glass_card(
     };
     painter.rect_filled(rect, cr, fill);
     let rim = match accent {
-        Some(acc) => with_alpha(acc, 0.36 + 0.24 * hover_t),
-        None => glass(0.08 + 0.06 * hover_t),
+        Some(acc) => with_alpha(acc, 0.34 + 0.22 * hover_t),
+        None => glass(0.09 + 0.06 * hover_t),
     };
     painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, rim), StrokeKind::Inside);
-    let r = radius as f32;
-    if rect.width() > r * 2.2 {
-        painter.line_segment(
-            [
-                pos2(rect.left() + r, rect.top() + 1.0),
-                pos2(rect.right() - r, rect.top() + 1.0),
-            ],
-            Stroke::new(1.0_f32, glass(0.10 + 0.05 * hover_t)),
-        );
-    }
 }
 
 fn radial_glow(painter: &Painter, center: Pos2, rx: f32, ry: f32, color: Color32) {

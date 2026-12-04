@@ -99,9 +99,9 @@ Tổng hợp 4 khu vực chính trong cùng không gian **Liquid Glass** — **T
 | Nhóm tính năng | Chi tiết |
 | :--- | :--- |
 | **Bộ phát âm thanh** | Streaming qua bộ đệm đĩa (`64 KB`), AAC 256kbps/160kbps (luồng không DRM; **hỗ trợ một phần Go+**: bài khóa Widevine/PlayReady CENC phát thử 30s kèm nhãn `PREVIEW 30S`), MP3, Ogg Opus thuần Rust, giải mã AES-128-CBC `encrypted-hls` & MPEG-TS PES, tua bất đồng bộ chống mất tiếng hoàn toàn, LRU cache ảnh bìa 28 mục, tự khôi phục thiết bị WASAPI |
-| **DSP & Điều khiển** | Equalizer 10 dải (`31 Hz`–`16 kHz`) kèm Auto-Headroom, 8 preset mặc định + **preset tự tạo của người dùng** (lưu/đổi tên/xóa), chọn thiết bị đầu ra `cpal` kèm tự nối lại khi đổi thiết bị mặc định, tốc độ phát (`0.50x`–`2.00x`), Phát ngẫu nhiên (Shuffle), Lặp lại (Off / All / One) |
-| **Thư viện, Tìm kiếm & Profile** | Tìm kiếm bài hát & **Nghệ sĩ / Người dùng** có phân trang, trang **Hồ sơ Nghệ sĩ** (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, nút Follow), danh sách Liked Tracks lọc tức thì (memoized) & đồng bộ Thích/Bỏ thích, duyệt Playlists/Albums, quản lý hàng đợi Queue |
-| **Giao diện & Ngôn ngữ** | Hỗ trợ song ngữ (**English** mặc định / **Tiếng Việt** chuyển tức thì cả menu System Tray), các khối nổi Liquid Glass (`20px`/`22px`, viền phản chiếu, chuyển động mượt), nền chuyển động 3 màu theo ảnh bìa (`Live Backdrop`), Static Cover Blur, Ambient Glow, Solid Dark, thanh chỉnh độ sáng, màu nhấn tự động hoặc cố định, mật độ Compact/Cozy, thanh tiêu đề không viền (Windows) |
+| **DSP & Điều khiển** | Equalizer 10 dải (`31 Hz`–`16 kHz`) kèm Auto-Headroom, 8 preset mặc định + **preset tự tạo của người dùng** (lưu/đổi tên/xóa), chọn thiết bị đầu ra `cpal` kèm tự nối lại khi đổi thiết bị mặc định, chỉnh độc lập **Tốc độ (`0.50x`–`2.00x`) & Cao độ (`-12` đến `+12 bán cung`)** bằng OLA Hann-window, Shuffle, Lặp lại (Off / All / One) |
+| **Khám phá, Thư viện & Lyrics** | Tab **Khám phá** (`Thịnh hành` / `Top 50` 11 thể loại) & Playlist gợi ý, **Radio bài tương tự**, **Lời bài hát đồng bộ (`LRCLib`)** bấm để tua, **Nhập Playlist nền tảng khác** (Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso, CSV/text), tìm kiếm Bài hát & Nghệ sĩ, **Hồ sơ Nghệ sĩ**, Likes & Queue |
+| **Giao diện & Miniplayer** | Song ngữ (**English** / **Tiếng Việt**), 6 chủ đề (**Liquid Glass**, **OLED Đen sâu**, Midnight Navy, Nord Arctic, Rosé Pine, Flat Minimal), 10 màu nhấn, **Miniplayer nổi (`Ctrl+M`)**, phóng to/thu nhỏ UI (`Ctrl +/-/0`), fallback font CJK/Emoji, mật độ Compact/Cozy, kéo viền 8 hướng Win32 |
 | **Tích hợp Windows & Linux** | System Tray không quay vòng (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet` + Linux `StatusNotifierItem`/`ksni`), ẩn khi bấm đóng, phím Media phần cứng (`SMTC` trên Windows / `MPRIS D-Bus` trên Linux), nhúng `Noto Sans` tiếng Việt cho Linux, mã hóa `Windows DPAPI` & Linux `Secret Service`, tự sao lưu `.json.bak` cho cấu hình |
 
 ---
@@ -135,7 +135,7 @@ MotlySCL được thiết kế để cộng đồng có thể kiểm chứng ho�
   - **Không ghi log token/query & chính sách header chặt:** Gateway không ghi access token, refresh token hay query string (chứa `code`/`state` OAuth) vào log; trả header `Cache-Control: no-store` và `Referrer-Policy: no-referrer`; chặn SSRF bằng allowlist tên miền SoundCloud; và `GET /tracks/{urn}/stream` trả HTTP `302` chuyển hướng thẳng về CDN của SoundCloud nên luồng âm thanh không đi qua `motlysuana.org`.
   - **Mã hóa phiên & thu hồi tức thì:** Token phục vụ làm mới phiên được mã hóa lưu trữ bằng **AES-256-GCM**, gắn với `session_id` ngẫu nhiên (khóa cứng theo host `motlysuana.org`, không gửi nhầm sang máy chủ dự phòng) và bị xóa ngay phía server qua `POST /auth/logout` khi bạn đăng xuất. Bạn cũng có thể tự host `motly-auth-api` bằng Docker hoặc Fly.io.
 - **Chế độ không qua máy chủ trung gian (Kết nối thẳng SoundCloud):** Nếu bạn muốn hoàn toàn không đi qua Auth API, hãy dùng **Auto-Import Firefox / Zen** hoặc dán thẳng `oauth_token` (`F12` / Smart Paste). Lúc này MotlySCL chỉ giao tiếp trực tiếp với `soundcloud.com`, `api-v2.soundcloud.com` và CDN của SoundCloud qua TLS (`rustls`).
-- **Minh bạch kết nối mạng:** MotlySCL **không chứa telemetry, không gửi báo cáo lỗi ngầm, không tự động cập nhật nền và không tải công cụ media bên ngoài**. Luồng âm thanh chỉ kết nối tới hệ thống chính thức của SoundCloud (cùng cổng OAuth bạn chọn nếu dùng đăng nhập 1-click Browser Allow).
+- **Minh bạch kết nối mạng:** MotlySCL **không chứa telemetry, không gửi báo cáo lỗi ngầm, không tự động cập nhật nền và không tải công cụ media bên ngoài**. Luồng âm thanh chỉ kết nối tới hệ thống chính thức của SoundCloud (cùng cổng OAuth bạn chọn nếu dùng đăng nhập 1-click Browser Allow); tính năng **Lời bài hát (`https://lrclib.net`)** và **Nhập Playlist** (chỉ gọi HTTPS tới danh sách host Spotify/Apple/Deezer/Tidal/Amazon/Resso cho phép) chỉ chạy khi người dùng bật và không gửi kèm token xác thực. Xem chi tiết tại [`SECURITY.md`](SECURITY.md#3-complete-outbound-network-inventory).
 - **Mã hóa token cục bộ (`Windows DPAPI`):** Trên Windows, `oauth_token` và `oauth_session_id` trong `config.json` được tự động mã hóa khi lưu trữ bằng **Windows DPAPI** (`CryptProtectData` với cờ `CRYPTPROTECT_UI_FORBIDDEN`, định dạng `dpapi:v1:`) gắn chặt với tài khoản người dùng Windows hiện tại.
 
 ---
@@ -148,7 +148,7 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 - [x] **Mã hóa Windows DPAPI & Linux Secret Service (`v1.7.0`–`v1.7.5`):** Tự động mã hóa `oauth_token` và `oauth_session_id` bằng **Windows DPAPI** (`CryptProtectData`) trên Windows và **Secret Service** (`org.motlysuana.MotlySCL`) trên Linux, kèm sao chép cookie tạm `O_EXCL`/`0o600`, khóa host chặt, build native Windows MSVC, `PREVIEW 30S` và custom EQ presets.
 - [x] **Bản Linux x86_64 AppImage (`v1.7.5`):** Chạy thuần X11 / Wayland (`egui`/`winit`/`glutin`/`cpal`), điều khiển media **MPRIS D-Bus**, khay **`ksni` StatusNotifierItem**, tự chuyển đổi thiết bị âm thanh mặc định và nhúng sẵn Noto Sans.
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Hiển thị bài đang nghe, ảnh bìa và thời gian thực lên Discord cùng hỗ trợ scrobble tùy chọn.
-- [ ] **Chế độ Mini Player & Tùy biến phím tắt toàn cục:** Thanh phát thu gọn nổi trên màn hình (`Ctrl+M`) và cài đặt lại tổ hợp phím tắt hệ thống.
+- [ ] **Chế độ Mini Player & Tùy biến phím tắt toàn cục:** [x] Đã có Miniplayer thu gọn nổi trên màn hình (`Ctrl+M`); [ ] phần gán lại phím tắt toàn cục trong Settings đang phát triển tiếp.
 
 ### `v1.8` — Mở rộng gói cài đặt, macOS & Opt-in Updater
 - [ ] **Gói `.deb` / `.rpm` cho Linux:** Đóng gói cài đặt distro song song với bản `x86_64.AppImage` hiện có.
@@ -158,11 +158,11 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 ### `v1.9` — Trình phát nâng cao, Lưu Offline & Lời bài hát
 - [ ] **Gapless Playback, Crossfade & Chuẩn hóa âm lượng:** Nạp trước bài kế tiếp phát liền mạch không ngắt quãng, chuyển bài mượt crossfade, cân bằng âm lượng ReplayGain / EBU R128, lặp đoạn A-B và hẹn giờ tắt (Sleep Timer).
 - [ ] **Chỉnh sửa Playlist, Kéo thả Queue & Nghe Offline:** Kéo thả sắp xếp hàng đợi/playlist, ghim playlist ra sidebar, đổi ảnh bìa playlist và tải/đồng bộ Likes & Playlists nghe ngoại tuyến.
-- [ ] **Lời bài hát đồng bộ (`LRCLib`) & Visualizer âm thanh:** Hiển thị lyric chạy theo thời gian thực và thanh phổ tần số GPU nhẹ ở màn hình Now Playing.
+- [ ] **Lời bài hát đồng bộ (`LRCLib`) & Visualizer âm thanh:** [x] Đã có lyric đồng bộ thời gian thực `LRCLib` ở Now Playing; [ ] thanh phổ tần số GPU nhẹ đang phát triển tiếp.
 
 ### `v2.0` — Khám phá âm nhạc, Theme Engine & Hệ sinh thái mở
-- [ ] **Trang Khám phá cá nhân hóa & Radio vô tận:** Bảng xếp hạng theo thể loại, gợi ý nhạc theo gu nghe và tự động phát tiếp Track / Artist Radio.
-- [ ] **Nhập thư viện từ nền tảng khác & Bộ chỉnh Theme tự do:** Nhập playlist/bài thích (Spotify / CSV), tùy biến bảng màu / `theme.conf` cùng hiệu ứng kính Mica/Acrylic trên Windows 11.
+- [x] **Trang Khám phá cá nhân hóa & Radio vô tận:** Bảng xếp hạng 11 thể loại (`Thịnh hành` / `Top 50`), playlist gợi ý (`/mixed-selections`) và Radio bài tương tự (`/tracks/{id}/related`).
+- [ ] **Nhập thư viện từ nền tảng khác & Bộ chỉnh Theme tự do:** [x] Đã có bộ nhập playlist Spotify/Apple/Deezer/Tidal/Amazon/Resso/CSV cùng 6 bộ Theme (gồm `OLED Đen sâu`); [ ] tùy biến `theme.conf` & kính Mica/Acrylic Windows 11 đang phát triển tiếp.
 - [ ] **Tự cập nhật tùy chọn & Đa ngôn ngữ cộng đồng:** Cập nhật trực tiếp trong app (Windows Portable / Linux AppImage) và mở rộng thêm các ngôn ngữ mới ngoài Tiếng Anh & Tiếng Việt.
 
 ---
@@ -172,10 +172,12 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 | Phím tắt | Chức năng |
 | :--- | :--- |
 | `Space` | Phát / Tạm dừng |
+| `Ctrl + M` | Bật / tắt Miniplayer nổi |
 | `Ctrl + Mũi tên phải` | Bài tiếp theo |
 | `Ctrl + Mũi tên trái` | Bài trước (hoặc phát lại từ đầu nếu quá 3 giây) |
 | `Ctrl + F` | Trỏ nhanh vào thanh tìm kiếm |
-| `Esc` | Đóng màn hình Now Playing |
+| `Ctrl + +` / `-` / `0` | Phóng to / Thu nhỏ / Đặt lại tỷ lệ giao diện |
+| `Esc` | Đóng màn hình Now Playing / Thoát Miniplayer |
 | Phím Media phần cứng | Phát, Tạm dừng, Bài sau, Bài trước, Tua (hoạt động cả khi ẩn xuống khay hệ thống) |
 
 ---

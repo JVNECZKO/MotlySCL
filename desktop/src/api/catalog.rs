@@ -528,6 +528,139 @@ impl SoundCloudClient {
             .collect();
         Ok(tracks)
     }
+
+    /// Fetches SoundCloud Discover charts (`kind`: `"trending"` or `"top"`, `genre`: e.g. `"all-music"`, `"electronic"`, `"pop"`).
+    /// Falls back to genre search if `/charts` is unavailable or returns empty.
+    pub async fn fetch_discover_charts(
+        &self,
+        kind: &str,
+        genre: &str,
+        limit: usize,
+    ) -> Result<Vec<Track>, String> {
+        #[derive(Debug, Deserialize)]
+        struct ChartEntryDto {
+            track: Option<RawTrackDto>,
+        }
+        #[derive(Debug, Deserialize)]
+        struct ChartsResponseDto {
+            #[serde(default)]
+            collection: Vec<ChartEntryDto>,
+        }
+
+        let genre_urn = format!("soundcloud:genres:{genre}");
+        let url = format!(
+            "{SC_API_V2}/charts?kind={}&genre={}&limit={}&linked_partitioning=1",
+            urlencoding::encode(kind),
+            urlencoding::encode(&genre_urn),
+            limit.clamp(10, 50)
+        );
+        if let Ok(resp) = self.api_request_json::<ChartsResponseDto>(Method::GET, &url).await {
+            let tracks: Vec<Track> = resp
+                .collection
+                .into_iter()
+                .filter_map(|entry| entry.track.and_then(|t| map_raw_track(t, false)))
+                .collect();
+            if !tracks.is_empty() {
+                return Ok(tracks);
+            }
+        }
+
+        // Clean fallback via search if charts endpoint is region-restricted
+        let fallback_query = match genre {
+            "all-music" => "trending hits 2026",
+            "hiphoprap" => "hip hop rap",
+            "rbsoul" => "r&b soul",
+            "danceedm" => "edm dance",
+            "jazzblues" => "jazz lofi",
+            other => other,
+        };
+        let (tracks, _) = self.search_tracks(fallback_query, limit, 0).await?;
+        Ok(tracks)
+    }
+
+    /// Fetches curated/recommended SoundCloud playlists for the Discover tab
+    /// (uses `/mixed-selections` for "all-music" and `/search/playlists` for genres/fallback).
+    pub async fn fetch_discover_playlists(
+        &self,
+        genre: &str,
+        limit: usize,
+    ) -> Result<Vec<Playlist>, String> {
+        let mut collected: Vec<(RawPlaylistDto, bool)> = Vec::new();
+
+        if genre == "all-music" {
+            let url = format!("{SC_API_V2}/mixed-selections?limit=10");
+            if let Ok(val) = self.api_request_json::<serde_json::Value>(Method::GET, &url).await {
+                if let Some(shelves) = val.get("collection").and_then(|v| v.as_array()) {
+                    for shelf in shelves {
+                        if let Some(items) = shelf
+                            .get("items")
+                            .and_then(|i| i.get("collection"))
+                            .and_then(|c| c.as_array())
+                        {
+                            for item in items {
+                                // Only standard numeric playlists can be hydrated via /playlists/{id}
+                                if item.get("id").and_then(|v| v.as_u64()).is_some() {
+                                    if let Ok(dto) = serde_json::from_value::<RawPlaylistDto>(item.clone()) {
+                                        if dto.track_count.unwrap_or(dto.tracks.len()) >= 3 {
+                                            collected.push((dto, false));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if collected.len() < 6 {
+            let q = match genre {
+                "all-music" => "chill mix discover hits",
+                "hiphoprap" => "hip hop rap mix",
+                "rbsoul" => "r&b soul chill",
+                "danceedm" => "edm dance festival mix",
+                "jazzblues" => "jazz lofi chill",
+                "ambient" => "lofi ambient study chill",
+                other => other,
+            };
+            let search_url = format!(
+                "{SC_API_V2}/search/playlists?q={}&limit={}&linked_partitioning=1",
+                urlencoding::encode(q),
+                limit.clamp(6, 20)
+            );
+            if let Ok(resp) = self.api_request_json::<PlaylistsResponse>(Method::GET, &search_url).await {
+                for dto in resp.collection {
+                    if dto.track_count.unwrap_or(dto.tracks.len()) >= 3 {
+                        collected.push((dto, false));
+                    }
+                }
+            }
+        }
+
+        let mut playlists = map_playlists_from_dtos(collected);
+        playlists.truncate(limit.clamp(6, 16));
+        Ok(playlists)
+    }
+
+    /// Fetches SoundCloud Related Tracks ("Track Radio" / "Up Next" suggestions) for a track.
+    pub async fn fetch_related_tracks(
+        &self,
+        track_id: u64,
+        limit: usize,
+    ) -> Result<Vec<Track>, String> {
+        let url = format!(
+            "{SC_API_V2}/tracks/{track_id}/related?limit={}&access=playable,preview,blocked",
+            limit.clamp(10, 40)
+        );
+        let resp: SearchTracksResponse = self.api_request_json(Method::GET, &url).await?;
+        let tracks: Vec<Track> = resp
+            .collection
+            .into_iter()
+            .filter_map(|t| map_raw_track(t, false))
+            .filter(|t| t.id != track_id)
+            .collect();
+        Ok(tracks)
+    }
 }
 
 #[cfg(test)]

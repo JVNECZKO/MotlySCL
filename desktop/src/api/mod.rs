@@ -1,6 +1,8 @@
 pub mod auth;
 pub mod catalog;
 pub mod hls_crypto;
+pub mod importer;
+pub mod lyrics;
 pub mod oauth_login;
 pub mod oauth_stream;
 pub mod stream;

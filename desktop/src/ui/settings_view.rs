@@ -11,7 +11,7 @@ use egui::{
 };
 
 use crate::audio::eq::{preset_name, response_db, BANDS, BAND_LABELS, MAX_DB, PRESETS};
-use crate::config::{AccentMode, AppConfig, BackdropStyle, CustomEqPreset};
+use crate::config::{AccentMode, AppConfig, BackdropStyle, CustomEqPreset, ThemePreset};
 use crate::i18n::{
     brightness_label, cache_folder_label, cache_used_label, eq_preset_label, playback_speed_label,
     tr, Language,
@@ -53,6 +53,7 @@ pub struct SettingsAction {
     pub language_changed: bool,
     pub eq_changed: bool,
     pub speed_changed: Option<f32>,
+    pub pitch_changed: Option<f32>,
     pub output_device_changed: Option<Option<String>>,
     pub refresh_devices: bool,
     pub eq_preset_saved: bool,
@@ -357,6 +358,53 @@ fn render_audio_tab(
             action.speed_changed = Some(spd);
             // Persist on any change (keyboard arrows, scroll wheel) not
             // only on drag release.
+            action.config_changed = true;
+        }
+
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            let pitch_title = match lang {
+                Language::Vietnamese => {
+                    format!("Cao độ (Pitch): {:+.1} bán cung", config.playback_pitch)
+                }
+                Language::English => {
+                    format!("Pitch Shift: {:+.1} semitones", config.playback_pitch)
+                }
+            };
+            ui.label(
+                egui::RichText::new(pitch_title)
+                    .font(semibold(13.5))
+                    .color(TEXT_PRIMARY),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for &semi in &[4.0f32, 2.0, 0.0, -2.0, -4.0] {
+                    let active = (config.playback_pitch - semi).abs() < 0.05;
+                    let lbl = if semi > 0.0 {
+                        format!("+{semi:.0} st")
+                    } else if semi == 0.0 {
+                        "0 st".to_string()
+                    } else {
+                        format!("{semi:.0} st")
+                    };
+                    if chip_toggle(ui, &lbl, active, accent).clicked() {
+                        config.playback_pitch = semi;
+                        action.pitch_changed = Some(semi);
+                        action.config_changed = true;
+                    }
+                }
+            });
+        });
+        ui.add_space(6.0);
+        let mut pitch = config.playback_pitch;
+        ui.style_mut().spacing.slider_width = (ui.available_width() - 8.0).max(160.0);
+        let p_slider = ui.add(
+            egui::Slider::new(&mut pitch, -12.0..=12.0)
+                .step_by(0.5)
+                .show_value(false),
+        );
+        if p_slider.changed() {
+            config.playback_pitch = pitch;
+            action.pitch_changed = Some(pitch);
             action.config_changed = true;
         }
     });
@@ -705,6 +753,38 @@ fn render_appearance_tab(
                     config.language = option;
                     action.config_changed = true;
                     action.language_changed = true;
+                }
+            }
+        });
+    });
+
+    let (theme_title, theme_sub) = match lang {
+        Language::Vietnamese => (
+            "Giao diện & Chủ đề (Theme)",
+            "Chọn phong cách màu sắc & bố cục (bao gồm chế độ OLED Đen tuyệt đối)",
+        ),
+        Language::English => (
+            "Theme & Layout Style",
+            "Choose panel surface style and color theme including OLED Pitch Black",
+        ),
+    };
+    section_card(ui, theme_title, theme_sub, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for preset in ThemePreset::ALL {
+                if chip_toggle(
+                    ui,
+                    preset.label(lang),
+                    config.theme_preset == preset,
+                    accent,
+                )
+                .clicked()
+                {
+                    config.theme_preset = preset;
+                    if preset == ThemePreset::OledBlack {
+                        config.backdrop_style = BackdropStyle::Oled;
+                    }
+                    action.config_changed = true;
                 }
             }
         });

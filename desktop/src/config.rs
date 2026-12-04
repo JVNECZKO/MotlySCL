@@ -22,14 +22,17 @@ pub enum BackdropStyle {
     AmbientGlow,
     /// Minimal solid deep charcoal background.
     SolidDark,
+    /// Pure #000000 OLED true black background.
+    Oled,
 }
 
 impl BackdropStyle {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Kawarp,
         Self::StaticCover,
         Self::AmbientGlow,
         Self::SolidDark,
+        Self::Oled,
     ];
 
     pub fn label(self, lang: Language) -> &'static str {
@@ -38,10 +41,75 @@ impl BackdropStyle {
             (Language::English, Self::StaticCover) => "Static Cover Blur",
             (Language::English, Self::AmbientGlow) => "Ambient Color Glow",
             (Language::English, Self::SolidDark) => "Solid Dark",
+            (Language::English, Self::Oled) => "OLED True Black",
             (Language::Vietnamese, Self::Kawarp) => "Nền chuyển động ảnh bìa",
             (Language::Vietnamese, Self::StaticCover) => "Nền ảnh bìa mờ tĩnh",
             (Language::Vietnamese, Self::AmbientGlow) => "Ánh sáng màu tỏa nhẹ",
             (Language::Vietnamese, Self::SolidDark) => "Nền tối đơn giản",
+            (Language::Vietnamese, Self::Oled) => "OLED Đen tuyệt đối",
+        }
+    }
+}
+
+/// Visual theme preset controlling panel surface colors, contrast, and layout feel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreset {
+    #[default]
+    LiquidGlass,
+    OledBlack,
+    MidnightBlue,
+    NordDark,
+    RosePine,
+    FlatMinimal,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 6] = [
+        Self::LiquidGlass,
+        Self::OledBlack,
+        Self::MidnightBlue,
+        Self::NordDark,
+        Self::RosePine,
+        Self::FlatMinimal,
+    ];
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::LiquidGlass => 0,
+            Self::OledBlack => 1,
+            Self::MidnightBlue => 2,
+            Self::NordDark => 3,
+            Self::RosePine => 4,
+            Self::FlatMinimal => 5,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::OledBlack,
+            2 => Self::MidnightBlue,
+            3 => Self::NordDark,
+            4 => Self::RosePine,
+            5 => Self::FlatMinimal,
+            _ => Self::LiquidGlass,
+        }
+    }
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (lang, self) {
+            (Language::English, Self::LiquidGlass) => "Liquid Glass",
+            (Language::English, Self::OledBlack) => "OLED Pitch Black",
+            (Language::English, Self::MidnightBlue) => "Midnight Navy",
+            (Language::English, Self::NordDark) => "Nord Arctic",
+            (Language::English, Self::RosePine) => "Rosé Pine",
+            (Language::English, Self::FlatMinimal) => "Flat Minimal",
+            (Language::Vietnamese, Self::LiquidGlass) => "Kính mờ (Mặc định)",
+            (Language::Vietnamese, Self::OledBlack) => "OLED Đen sâu",
+            (Language::Vietnamese, Self::MidnightBlue) => "Xanh đêm Midnight",
+            (Language::Vietnamese, Self::NordDark) => "Xám lạnh Nord",
+            (Language::Vietnamese, Self::RosePine) => "Tím trầm Rosé Pine",
+            (Language::Vietnamese, Self::FlatMinimal) => "Phẳng tối giản",
         }
     }
 }
@@ -58,16 +126,24 @@ pub enum AccentMode {
     Violet,
     Emerald,
     Sky,
+    Gold,
+    Rose,
+    Cyan,
+    Monochrome,
 }
 
 impl AccentMode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::Dynamic,
         Self::SoundCloudOrange,
         Self::Crimson,
         Self::Violet,
         Self::Emerald,
         Self::Sky,
+        Self::Gold,
+        Self::Rose,
+        Self::Cyan,
+        Self::Monochrome,
     ];
 
     pub fn label(self, lang: Language) -> &'static str {
@@ -78,12 +154,20 @@ impl AccentMode {
             (Language::English, Self::Violet) => "Violet",
             (Language::English, Self::Emerald) => "Emerald",
             (Language::English, Self::Sky) => "Sky Blue",
+            (Language::English, Self::Gold) => "Warm Gold",
+            (Language::English, Self::Rose) => "Neon Rose",
+            (Language::English, Self::Cyan) => "Cyber Cyan",
+            (Language::English, Self::Monochrome) => "OLED White",
             (Language::Vietnamese, Self::Dynamic) => "Tự động (Ảnh bìa)",
             (Language::Vietnamese, Self::SoundCloudOrange) => "Cam SoundCloud",
             (Language::Vietnamese, Self::Crimson) => "Đỏ thẫm",
             (Language::Vietnamese, Self::Violet) => "Tím",
             (Language::Vietnamese, Self::Emerald) => "Xanh ngọc",
             (Language::Vietnamese, Self::Sky) => "Xanh da trời",
+            (Language::Vietnamese, Self::Gold) => "Vàng ấm",
+            (Language::Vietnamese, Self::Rose) => "Hồng Neon",
+            (Language::Vietnamese, Self::Cyan) => "Xanh Cyan",
+            (Language::Vietnamese, Self::Monochrome) => "Trắng OLED",
         }
     }
 
@@ -95,6 +179,10 @@ impl AccentMode {
             Self::Violet => Some([168, 85, 247]),
             Self::Emerald => Some([52, 211, 153]),
             Self::Sky => Some([56, 189, 248]),
+            Self::Gold => Some([245, 190, 56]),
+            Self::Rose => Some([244, 114, 182]),
+            Self::Cyan => Some([34, 211, 238]),
+            Self::Monochrome => Some([238, 240, 246]),
         }
     }
 }
@@ -141,6 +229,8 @@ pub struct AppConfig {
     pub output_device: Option<String>,
     #[serde(default = "default_one")]
     pub playback_speed: f32,
+    #[serde(default)]
+    pub playback_pitch: f32,
     pub eq_enabled: bool,
     pub eq_gains: [f32; 10],
     #[serde(default = "default_true")]
@@ -152,6 +242,8 @@ pub struct AppConfig {
     // Appearance & Language
     #[serde(default)]
     pub language: Language,
+    #[serde(default)]
+    pub theme_preset: ThemePreset,
     pub backdrop_style: BackdropStyle,
     #[serde(default = "default_one")]
     pub bg_brightness: f32,
@@ -178,11 +270,13 @@ impl Default for AppConfig {
             audio_cache_limit_mb: DEFAULT_CACHE_LIMIT_MB,
             output_device: None,
             playback_speed: 1.0,
+            playback_pitch: 0.0,
             eq_enabled: false,
             eq_gains: [0.0; 10],
             eq_no_clip: true,
             custom_eq_presets: Vec::new(),
             language: Language::default(),
+            theme_preset: ThemePreset::LiquidGlass,
             backdrop_style: BackdropStyle::Kawarp,
             bg_brightness: 1.0,
             accent_mode: AccentMode::Dynamic,
@@ -394,9 +488,26 @@ impl AppConfig {
             .oauth_api_host
             .as_deref()
             .and_then(normalize_oauth_api_host);
-        cfg.volume = cfg.volume.clamp(0.0, 1.0);
-        cfg.playback_speed = cfg.playback_speed.clamp(0.5, 2.0);
-        cfg.bg_brightness = cfg.bg_brightness.clamp(0.4, 1.6);
+        cfg.volume = if cfg.volume.is_finite() {
+            cfg.volume.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_VOLUME
+        };
+        cfg.playback_speed = if cfg.playback_speed.is_finite() {
+            cfg.playback_speed.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        cfg.playback_pitch = if cfg.playback_pitch.is_finite() {
+            cfg.playback_pitch.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
+        cfg.bg_brightness = if cfg.bg_brightness.is_finite() {
+            cfg.bg_brightness.clamp(0.4, 1.6)
+        } else {
+            1.0
+        };
         for g in &mut cfg.eq_gains {
             *g = if g.is_finite() {
                 g.clamp(-12.0, 12.0)
@@ -461,28 +572,65 @@ impl AppConfig {
         let json = serde_json::to_vec_pretty(&persisted)
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
 
-        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-        fs::write(&tmp, json).map_err(|e| format!("Failed to write temp config: {e}"))?;
-        // Back up the current config before the destructive swap so a failed
-        // rename can never leave us without any copy of the settings.
-        if path.exists() {
-            let _ = fs::copy(path, path.with_extension("json.bak"));
-        }
-        if fs::rename(&tmp, path).is_err() {
-            // Second chance: copy the new content over (rename can fail on some
-            // network/locked filesystems), then drop the temp file.
-            if fs::copy(&tmp, path).is_err() {
-                let _ = fs::remove_file(&tmp);
-                return Err("Failed to commit config".to_string());
-            }
-            let _ = fs::remove_file(&tmp);
-        }
+        write_atomic_private(path, &json, true)?;
         if warnings.is_empty() {
             Ok(None)
         } else {
             Ok(Some(warnings.join("; ")))
         }
     }
+}
+
+/// Atomically persists a JSON/state file via temp write (`0o600` on Unix) + optional `.bak` + rename.
+pub(crate) fn write_atomic_private(
+    path: &Path,
+    bytes: &[u8],
+    keep_backup: bool,
+) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent directory: {e}"))?;
+        }
+    }
+
+    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), seq));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to write temp file: {e}"));
+    }
+
+    if keep_backup && path.exists() {
+        let _ = fs::copy(path, path.with_extension("json.bak"));
+    }
+    if fs::rename(&tmp, path).is_err() {
+        // Second chance on filesystems where cross-rename fails.
+        if fs::copy(&tmp, path).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return Err("Failed to commit file".to_string());
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -104,7 +104,7 @@ fn main() -> Result<(), String> {
     let win_cfg = platform::NativeWindowConfig {
         title: "MotlySCL".to_string(),
         inner_size: [1180.0, 760.0],
-        min_inner_size: [860.0, 540.0],
+        min_inner_size: [620.0, 400.0],
         decorations: !frameless_win,
         icon_rgba: load_window_icon(),
     };
