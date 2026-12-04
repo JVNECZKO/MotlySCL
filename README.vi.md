@@ -145,14 +145,16 @@ MotlySCL được thiết kế để cộng đồng có thể kiểm chứng ho�
 Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) và [`soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) để mở rộng hệ sinh thái thuần Rust:
 
 ### `v1.7` — Bảo mật cục bộ, Discord RPC & Mini Player
-- [x] **Mã hóa token bằng Windows DPAPI (`v1.7.0` / `v1.7.1`):** Tự động mã hóa `oauth_token` và `oauth_session_id` trong `config.json` bằng **Windows DPAPI** (`CryptProtectData`) gắn với người dùng Windows hiện tại (`Secret Service`/Keychain sẽ đi cùng bản Unix ở `v1.8`). Bản `v1.7.1` bổ sung build native Windows MSVC và phát thử `PREVIEW 30S` rõ ràng cho bài Go+ khóa Widevine CENC.
+- [x] **Mã hóa token bằng Windows DPAPI (`v1.7.0` / `v1.7.1`):** Tự động mã hóa `oauth_token` và `oauth_session_id` trong `config.json` bằng **Windows DPAPI** (`CryptProtectData`) gắn với người dùng Windows hiện tại. Bản Linux `v1.8.0` lưu thông tin đăng nhập qua Secret Service. Bản `v1.7.1` bổ sung build native Windows MSVC và phát thử `PREVIEW 30S` rõ ràng cho bài Go+ khóa Widevine CENC.
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Hiển thị bài đang nghe, ảnh bìa và thời gian thực lên Discord cùng hỗ trợ scrobble tùy chọn.
 - [ ] **Chế độ Mini Player & Tùy biến phím tắt toàn cục:** Thanh phát thu gọn nổi trên màn hình (`Ctrl+M`) và cài đặt lại tổ hợp phím tắt hệ thống.
 
-### `v1.8` — Hỗ trợ đa nền tảng Linux & macOS
+### `v1.8.0` — Bản Linux (Chưa phát hành)
 - [x] **Linux x86_64 AppImage:** Hỗ trợ X11/Wayland, điều khiển media **MPRIS D-Bus**, khay `StatusNotifierItem` và lưu thông tin đăng nhập qua Secret Service. Gói `.deb`/`.rpm` vẫn nằm trong kế hoạch riêng.
-- [ ] **Bản macOS (`.app` Universal):** Hỗ trợ thanh menu và phím media chuẩn `MPNowPlayingInfoCenter`.
 - [ ] **Thông báo cập nhật tùy chọn (Opt-in):** Kiểm tra phiên bản mới từ GitHub Releases ngay trong mục About khi người dùng bật.
+
+### Tương lai — macOS
+- [ ] **Bản macOS (`.app` Universal):** Hỗ trợ thanh menu và phím media chuẩn `MPNowPlayingInfoCenter`.
 
 ### `v1.9` — Trình phát nâng cao, Lưu Offline & Lời bài hát
 - [ ] **Gapless Playback, Crossfade & Chuẩn hóa âm lượng:** Nạp trước bài kế tiếp phát liền mạch không ngắt quãng, chuyển bài mượt crossfade, cân bằng âm lượng ReplayGain / EBU R128, lặp đoạn A-B và hẹn giờ tắt (Sleep Timer).

@@ -121,7 +121,7 @@ mod imp {
         }
     }
 
-    pub fn protect_secret(plaintext: &str) -> Result<String, String> {
+    pub fn protect_secret(_slot: &str, plaintext: &str) -> Result<String, String> {
         if plaintext.is_empty() || is_protected_secret(plaintext) {
             return Ok(plaintext.to_string());
         }
@@ -246,14 +246,6 @@ mod imp {
         std::sync::Mutex<std::collections::HashMap<String, String>>,
     > = std::sync::OnceLock::new();
 
-    fn entry_name(plaintext: &str) -> &'static str {
-        if plaintext.starts_with("sid_") {
-            "oauth_session_id"
-        } else {
-            "oauth_token"
-        }
-    }
-
     #[cfg(test)]
     fn store(name: &str, value: &str) -> Result<(), String> {
         if value == "2-secret-service-fail" {
@@ -294,10 +286,9 @@ mod imp {
             .map_err(|e| format!("Could not read credential from Secret Service: {e}"))
     }
 
-    pub fn protect_secret(plaintext: &str) -> Result<String, String> {
-        let name = entry_name(plaintext);
-        store(name, plaintext)?;
-        Ok(format!("{SECRET_SERVICE_PREFIX}{name}"))
+    pub fn protect_secret(slot: &str, plaintext: &str) -> Result<String, String> {
+        store(slot, plaintext)?;
+        Ok(format!("{SECRET_SERVICE_PREFIX}{slot}"))
     }
 
     pub fn unprotect_secret(stored: &str) -> Result<String, String> {
@@ -315,7 +306,7 @@ mod imp {
 mod imp {
     use super::{is_protected_secret, SECRET_SERVICE_PREFIX};
 
-    pub fn protect_secret(plaintext: &str) -> Result<String, String> {
+    pub fn protect_secret(_slot: &str, plaintext: &str) -> Result<String, String> {
         Ok(plaintext.to_string())
     }
 
@@ -330,8 +321,8 @@ mod imp {
 }
 
 /// Encrypts `plaintext` for local persistence (`dpapi:v1:<base64>` on Windows).
-pub fn protect_secret(plaintext: &str) -> Result<String, String> {
-    imp::protect_secret(plaintext)
+pub fn protect_secret(slot: &str, plaintext: &str) -> Result<String, String> {
+    imp::protect_secret(slot, plaintext)
 }
 
 /// Decrypts a persisted secret (`dpapi:v1:<base64>` on Windows) or returns legacy plaintext as-is.

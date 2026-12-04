@@ -145,14 +145,16 @@ MotlySCL is built to be auditable end-to-end across both the desktop client and 
 Inspired by leading native desktop music players like [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) and [`soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod):
 
 ### `v1.7` — Security, Rich Presence & Compact Mode
-- [x] **Windows DPAPI Token Encryption (`v1.7.0` / `v1.7.1`):** Encrypt stored `oauth_token` and `oauth_session_id` in `config.json` via **Windows DPAPI** (`CryptProtectData`) bound to the current Windows user (`Secret Service` / Keychain tracked alongside Unix builds in `v1.8`). Native Windows MSVC CI release builds + `PREVIEW 30S` handling for Widevine CENC Go+ previews shipped in `v1.7.1`.
+- [x] **Windows DPAPI Token Encryption (`v1.7.0` / `v1.7.1`):** Encrypt stored `oauth_token` and `oauth_session_id` in `config.json` via **Windows DPAPI** (`CryptProtectData`) bound to the current Windows user. Linux `v1.8.0` stores credentials in Secret Service. Native Windows MSVC CI release builds + `PREVIEW 30S` handling for Widevine CENC Go+ previews shipped in `v1.7.1`.
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Live Discord track status (cover art, artist, elapsed/remaining timestamps) and opt-in playback scrobbling.
 - [ ] **Compact Mini Player & Remappable Hotkeys:** Always-on-top mini bar / hover corner pill (`Ctrl+M`) and customizable global shortcuts in Settings.
 
-### `v1.8` — Linux & macOS Cross-Platform Releases
+### `v1.8.0` — Linux Release (Unreleased)
 - [x] **Linux x86_64 AppImage:** X11 & Wayland, **MPRIS D-Bus** media controls, `StatusNotifierItem` tray, and Secret Service credentials. `.deb` and `.rpm` packages remain planned separately.
-- [ ] **Native macOS Builds (`.app` Universal):** Menu bar tray controls and native `MPNowPlayingInfoCenter` hardware media key support.
 - [ ] **Opt-In Update Checker:** Non-intrusive release badge inside **About** checking GitHub Releases only when enabled.
+
+### Future — macOS
+- [ ] **Native macOS Builds (`.app` Universal):** Menu bar tray controls and native `MPNowPlayingInfoCenter` hardware media key support.
 
 ### `v1.9` — Playback Depth, Offline Library & Lyrics
 - [ ] **Gapless Playback, Crossfade & Loudness Normalization:** Next-track prefetch for zero-gap transitions, smooth track-end crossfade, ReplayGain / EBU R128 normalization, A-B loop repeat, and Sleep Timer.

@@ -313,10 +313,10 @@ where
     }
 }
 
-fn protect_optional_secret(val: &mut Option<String>) -> Result<(), String> {
+fn protect_optional_secret(slot: &str, val: &mut Option<String>) -> Result<(), String> {
     if let Some(plain) = val.as_deref() {
         if !plain.is_empty() {
-            *val = Some(crate::platform::secrets::protect_secret(plain)?);
+            *val = Some(crate::platform::secrets::protect_secret(slot, plain)?);
         }
     }
     Ok(())
@@ -382,8 +382,8 @@ impl AppConfig {
             }
         }
         let mut persisted = self.clone();
-        protect_optional_secret(&mut persisted.oauth_token)?;
-        protect_optional_secret(&mut persisted.oauth_session_id)?;
+        protect_optional_secret("oauth_token", &mut persisted.oauth_token)?;
+        protect_optional_secret("oauth_session_id", &mut persisted.oauth_session_id)?;
 
         let json = serde_json::to_vec_pretty(&persisted)
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
