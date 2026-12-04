@@ -10,8 +10,8 @@ use reqwest::header::{CONTENT_TYPE, LOCATION};
 use url::Url;
 
 use crate::api::stream::{
-    is_preview_url, is_streamable_audio_prefix, stream_hls_from_offset, OffsetStreamOutcome,
-    StreamSink,
+    is_preview_url, is_streamable_audio_prefix, stream_hls_from_offset,
+    stream_progressive_from_offset, OffsetStreamOutcome, StreamSink,
 };
 use crate::api::SoundCloudClient;
 use crate::models::StreamQuality;
@@ -218,6 +218,28 @@ pub(crate) async fn try_stream_oauth_endpoint(
                             quality: detected_quality,
                             is_complete_from_zero: complete,
                             resolved_duration_secs: hls_dur,
+                        });
+                    }
+                    continue;
+                }
+                // A mid-track seek on a progressive (non-HLS) redirect
+                // must issue a Range request instead of re-downloading
+                // the whole file from byte 0; the helper degrades to a
+                // full download when the server ignores Range.
+                if start_offset_secs > 0.5 {
+                    if let Ok((_, complete)) = stream_progressive_from_offset(
+                        &sc.media_http,
+                        &target_url,
+                        start_offset_secs,
+                        duration_hint_secs,
+                        sink,
+                    )
+                    .await
+                    {
+                        return Some(OffsetStreamOutcome {
+                            quality: detected_quality,
+                            is_complete_from_zero: complete,
+                            resolved_duration_secs: None,
                         });
                     }
                     continue;

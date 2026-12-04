@@ -355,8 +355,8 @@ fn render_audio_tab(
         if slider.changed() {
             config.playback_speed = spd;
             action.speed_changed = Some(spd);
-        }
-        if slider.drag_stopped() {
+            // Persist on any change (keyboard arrows, scroll wheel) not
+            // only on drag release.
             action.config_changed = true;
         }
     });
@@ -744,7 +744,7 @@ fn render_appearance_tab(
                 .step_by(0.05)
                 .show_value(false),
         );
-        if slider.drag_stopped() || slider.clicked() {
+        if slider.changed() {
             action.config_changed = true;
         }
     });

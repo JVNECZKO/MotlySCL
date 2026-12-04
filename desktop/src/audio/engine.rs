@@ -60,6 +60,10 @@ pub struct PlayTrackRequest {
 struct ActiveSource {
     track_id: u64,
     cached_path: Option<PathBuf>,
+    /// Live `.part` file the player is decoding from; removed when this
+    /// source is replaced or stopped so incomplete seek downloads never
+    /// orphan on disk.
+    part_path: Option<PathBuf>,
     duration_secs: f64,
     base_offset_secs: f64,
     last_wall_pos_secs: f64,
@@ -553,7 +557,19 @@ impl AudioEngine {
             }
             *guard = Some(new_player);
         }
-        *lock_unpoisoned(&self.active) = Some(meta);
+        let mut active = lock_unpoisoned(&self.active);
+        if let Some(old) = active.take() {
+            if let Some(part) = old.part_path.as_ref().filter(|p| {
+                meta.part_path
+                    .as_ref()
+                    .map(|m| m.as_path() != p.as_path())
+                    .unwrap_or(true)
+            }) {
+                let _ = std::fs::remove_file(part);
+            }
+        }
+        *active = Some(meta);
+        drop(active);
         *lock_unpoisoned(&self.position_secs) = initial_pos_secs;
         self.has_track.store(true, Ordering::Relaxed);
         self.ended_notified.store(false, Ordering::Relaxed);
@@ -745,6 +761,7 @@ impl AudioEngine {
                                 ActiveSource {
                                     track_id: req.track_id,
                                     cached_path: Some(cached),
+                                    part_path: None,
                                     duration_secs: dur,
                                     base_offset_secs: 0.0,
                                     last_wall_pos_secs: 0.0,
@@ -898,6 +915,7 @@ impl AudioEngine {
                         ActiveSource {
                             track_id: src.track_id,
                             cached_path: Some(path),
+                            part_path: None,
                             duration_secs: src.duration_secs,
                             base_offset_secs: applied_seek,
                             last_wall_pos_secs: 0.0,
@@ -1113,6 +1131,7 @@ impl AudioEngine {
                                     ActiveSource {
                                         track_id,
                                         cached_path: None,
+                                        part_path: Some(part_path.clone()),
                                         duration_secs: dur,
                                         base_offset_secs: origin_secs,
                                         last_wall_pos_secs: 0.0,
@@ -1186,9 +1205,9 @@ impl AudioEngine {
                         quality: active_quality,
                     });
                     (self.repaint_notify)();
-                    if !outcome.is_complete_from_zero {
-                        // Do not leave orphaned seek part once player finishes or re-opens.
-                    }
+                    // Incomplete (ranged) downloads: the committed
+                    // ActiveSource carries `part_path`, so the seek part
+                    // is removed when this source is replaced or stopped.
                 } else {
                     let decode_path = if outcome.is_complete_from_zero {
                         final_path.clone()
@@ -1251,6 +1270,7 @@ impl AudioEngine {
                                     cached_path: outcome
                                         .is_complete_from_zero
                                         .then_some(final_path),
+                                    part_path: None,
                                     duration_secs: dur,
                                     base_offset_secs: origin,
                                     last_wall_pos_secs: 0.0,
@@ -1352,7 +1372,11 @@ impl AudioEngine {
         if let Some(old) = lock_unpoisoned(&self.player).take() {
             old.stop();
         }
-        *lock_unpoisoned(&self.active) = None;
+        if let Some(old) = lock_unpoisoned(&self.active).take() {
+            if let Some(part) = old.part_path {
+                let _ = std::fs::remove_file(&part);
+            }
+        }
         *lock_unpoisoned(&self.position_secs) = 0.0;
     }
 

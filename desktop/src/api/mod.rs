@@ -28,15 +28,15 @@ pub const SC_USER_AGENT: &str =
 
 const CLIENT_ID_MIN_REFRESH: Duration = Duration::from_secs(30);
 
-/// Resolves the strict OAuth API host list for an active session so credentials from
-/// `motlysuana.org` are never sent to fallback third-party hosts (and vice versa).
+/// Resolves the strict OAuth API host list for an active session so credentials
+/// are only ever sent to the exact gateway that issued the session. A legacy
+/// config without a pinned host (issuer unknown) falls back to the known list.
 pub fn resolve_session_hosts(pinned_host: Option<&str>) -> &'static [&'static str] {
     match pinned_host.and_then(normalize_oauth_api_host).as_deref() {
         Some(MOTLY_AUTH_API_HOST) => &[MOTLY_AUTH_API_HOST],
-        Some("https://api.scnative.space") => {
-            &["https://api.scnative.space", "https://api.scdinternal.site"]
-        }
-        Some("https://api.scdinternal.site") | None | Some(_) => FALLBACK_OAUTH_API_HOSTS,
+        Some("https://api.scnative.space") => &["https://api.scnative.space"],
+        Some("https://api.scdinternal.site") => &["https://api.scdinternal.site"],
+        None | Some(_) => FALLBACK_OAUTH_API_HOSTS,
     }
 }
 
@@ -455,7 +455,11 @@ mod tests {
         );
         assert_eq!(
             resolve_session_hosts(Some("https://api.scnative.space")),
-            &["https://api.scnative.space", "https://api.scdinternal.site"]
+            &["https://api.scnative.space"]
+        );
+        assert_eq!(
+            resolve_session_hosts(Some("https://api.scdinternal.site")),
+            &["https://api.scdinternal.site"]
         );
         assert_eq!(resolve_session_hosts(None), FALLBACK_OAUTH_API_HOSTS);
         assert_eq!(

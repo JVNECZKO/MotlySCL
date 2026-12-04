@@ -230,6 +230,7 @@ pub enum AppEvent {
         append: bool,
     },
     UserSearchFailed(String),
+    CookieImported(Option<String>),
     ProfileLoaded {
         gen: u64,
         profile: Box<UserProfile>,

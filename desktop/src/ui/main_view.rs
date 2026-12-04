@@ -16,6 +16,10 @@ use crate::models::{
     LoginBrowserTab, NavTab, Playlist, ProfileTab, SearchMode, SettingsTab, StreamQuality, Track,
     User, UserProfile,
 };
+
+/// Memoized likes filter cache: `(filter_text, tracks_len, filtered_items)`.
+/// Recomputed only when the filter or the list length changes.
+pub type LikesFilterCache = Option<(String, usize, Vec<(usize, Track)>)>;
 use crate::ui::icons::{paint_lucide, LUCIDE_REFRESH, LUCIDE_SEARCH, LUCIDE_USER, LUCIDE_X};
 use crate::ui::now_playing::{render_now_playing, NowPlayingAction, NowPlayingProps};
 use crate::ui::profile_view::{
@@ -82,6 +86,7 @@ pub struct MainViewProps<'a> {
     pub profile_error: Option<&'a str>,
     pub likes_tracks: &'a [Track],
     pub likes_filter: &'a mut String,
+    pub likes_filtered_cache: &'a mut LikesFilterCache,
     pub likes_has_more: bool,
     pub likes_busy: bool,
     pub likes_error: Option<&'a str>,
@@ -305,6 +310,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                     props.user,
                     props.likes_tracks,
                     props.likes_filter,
+                    props.likes_filtered_cache,
                     props.likes_has_more,
                     props.likes_busy,
                     props.likes_error,
@@ -745,6 +751,7 @@ fn render_likes_tab(
     user: Option<&User>,
     tracks: &[Track],
     filter: &mut String,
+    cache: &mut LikesFilterCache,
     has_more: bool,
     busy: bool,
     error: Option<&str>,
@@ -881,15 +888,26 @@ fn render_likes_tab(
     ui.add_space(8.0);
 
     let needle = filter.trim().to_lowercase();
-    let visible: Vec<(usize, &Track)> = tracks
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| {
-            needle.is_empty()
-                || t.title.to_lowercase().contains(&needle)
-                || t.artist.to_lowercase().contains(&needle)
-        })
-        .collect();
+    // Recompute only when filter text or list length changes.
+    let cache_key_len = tracks.len();
+    let cache_key_filter = needle.clone();
+    let valid = cache
+        .as_ref()
+        .is_some_and(|(f, l, _)| f == &cache_key_filter && *l == cache_key_len);
+    if !valid {
+        let new_filtered: Vec<(usize, Track)> = tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                needle.is_empty()
+                    || t.title.to_lowercase().contains(&needle)
+                    || t.artist.to_lowercase().contains(&needle)
+            })
+            .map(|(i, t)| (i, t.clone()))
+            .collect();
+        *cache = Some((cache_key_filter, cache_key_len, new_filtered));
+    }
+    let visible: &[(usize, Track)] = cache.as_ref().map(|(_, _, v)| v.as_slice()).unwrap_or(&[]);
 
     if visible.is_empty() {
         if busy {

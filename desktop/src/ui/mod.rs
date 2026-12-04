@@ -40,7 +40,7 @@ use crate::models::{
 };
 use crate::platform::{NativeApp, TrayAction, TrayController};
 use crate::ui::backdrop::DynamicBackdrop;
-use crate::ui::main_view::{render_main_view, MainViewProps};
+use crate::ui::main_view::{render_main_view, LikesFilterCache, MainViewProps};
 use crate::ui::player_bar::{render_player_bar, PlayerBarProps};
 use crate::ui::sidebar::{render_sidebar, SidebarProps};
 use crate::ui::theme::{
@@ -125,6 +125,9 @@ pub struct MotlyApp {
 
     likes_tracks: Vec<Track>,
     likes_filter: String,
+    /// Memoized filtered view: invalidated when filter text or likes list length changes.
+    /// Avoids O(n·lowercase) on every frame while the user types.
+    likes_filtered_cache: LikesFilterCache,
     likes_next_href: Option<String>,
     likes_busy: bool,
     likes_error: Option<String>,
@@ -156,6 +159,9 @@ pub struct MotlyApp {
     /// Set while the credential-store warning is active so we do not re-toast on
     /// every settings save; cleared once a save persists credentials cleanly.
     secret_store_warned: bool,
+    /// True from the moment a manually entered token is applied to the
+    /// client until verify succeeds (persist) or fails (revert).
+    token_pending_persist: bool,
     explicit_quit: bool,
 }
 
@@ -328,6 +334,7 @@ impl MotlyApp {
             profile_error: None,
             likes_tracks: Vec::new(),
             likes_filter: String::new(),
+            likes_filtered_cache: None,
             likes_next_href: None,
             likes_busy: false,
             likes_error: None,
@@ -352,6 +359,7 @@ impl MotlyApp {
             last_frame_time: 0.0,
             toast: None,
             secret_store_warned: false,
+            token_pending_persist: false,
             explicit_quit: false,
         };
 
@@ -519,14 +527,16 @@ impl MotlyApp {
         self.show_toast(ctx, ToastKind::Info, msg);
     }
 
-    fn import_browser_cookie(&mut self, ctx: &egui::Context) {
-        let s = tr(self.config.language);
-        if let Some(tok) = import_firefox_oauth_token() {
-            self.sign_in_with_token(&tok);
-            self.show_toast(ctx, ToastKind::Info, s.toast_cookie_imported);
-        } else {
-            self.show_toast(ctx, ToastKind::Info, s.toast_cookie_not_found);
-        }
+    fn import_browser_cookie(&mut self) {
+        // Firefox cookie DB scan is blocking I/O; never stall the UI
+        // thread with it.
+        let tx = self.event_tx.clone();
+        let wake = self.wake_ui_closure();
+        self.rt.spawn_blocking(move || {
+            let tok = import_firefox_oauth_token();
+            let _ = tx.send(AppEvent::CookieImported(tok));
+            wake();
+        });
     }
 
     fn sign_in_with_token(&mut self, raw: &str) {
@@ -542,7 +552,10 @@ impl MotlyApp {
         self.config.oauth_session_id = None;
         self.config.oauth_api_host = None;
         self.has_session_auth = false;
-        self.save_config();
+        // Do NOT persist yet: an unverified token on disk would dead-loop
+        // auto-login on next start. AuthVerified persists, AuthFailed
+        // reverts.
+        self.token_pending_persist = true;
         let client = self.client.clone();
         self.rt.block_on(async {
             client.set_oauth_session_id(None).await;
@@ -1137,6 +1150,11 @@ impl MotlyApp {
                             self.save_config();
                         }
                     }
+                    if self.token_pending_persist {
+                        // Token verified: safe to persist now.
+                        self.token_pending_persist = false;
+                        self.save_config();
+                    }
                     let welcome = signed_in_toast(self.config.language, &user.username);
                     self.user = Some(user);
                     self.show_toast(ctx, ToastKind::Success, welcome);
@@ -1149,6 +1167,20 @@ impl MotlyApp {
                     self.oauth_waiting_host = None;
                     self.auth_error = Some(err.clone());
                     self.show_toast(ctx, ToastKind::Error, err);
+                    if self.token_pending_persist {
+                        // The manually entered token is invalid: drop it
+                        // from config, client and disk so the next start
+                        // does not auto-login with a dead token.
+                        self.token_pending_persist = false;
+                        self.config.oauth_token = None;
+                        self.config.oauth_session_id = None;
+                        self.config.oauth_api_host = None;
+                        self.save_config();
+                        let client = self.client.clone();
+                        self.rt.block_on(async {
+                            client.set_oauth_token(None).await;
+                        });
+                    }
                 }
                 AppEvent::OAuthLoginUrlReady {
                     auth_url,
@@ -1229,6 +1261,15 @@ impl MotlyApp {
                     self.search_busy = false;
                     self.search_error = Some(err.clone());
                     self.show_toast(ctx, ToastKind::Error, err);
+                }
+                AppEvent::CookieImported(tok) => {
+                    let s = tr(self.config.language);
+                    if let Some(tok) = tok {
+                        self.show_toast(ctx, ToastKind::Info, s.toast_cookie_imported);
+                        self.sign_in_with_token(&tok);
+                    } else {
+                        self.show_toast(ctx, ToastKind::Info, s.toast_cookie_not_found);
+                    }
                 }
                 AppEvent::ProfileLoaded {
                     gen,
@@ -1891,6 +1932,7 @@ impl NativeApp for MotlyApp {
                 profile_error: self.profile_error.as_deref(),
                 likes_tracks: &self.likes_tracks,
                 likes_filter: &mut self.likes_filter,
+                likes_filtered_cache: &mut self.likes_filtered_cache,
                 likes_has_more: self.likes_next_href.is_some(),
                 likes_busy: self.likes_busy,
                 likes_error: self.likes_error.as_deref(),
@@ -1960,8 +2002,16 @@ impl NativeApp for MotlyApp {
                 self.queue.remove(idx);
                 if let Some(cur) = self.queue_index {
                     if idx == cur {
-                        self.audio.stop();
-                        self.queue_index = None;
+                        // Removing the playing track: advance to the next
+                        // track (or the last one if we removed the tail)
+                        // instead of killing playback entirely.
+                        if self.queue.is_empty() {
+                            self.audio.stop();
+                            self.queue_index = None;
+                        } else {
+                            let next = cur.min(self.queue.len() - 1);
+                            self.play_queue_at(next);
+                        }
                     } else if idx < cur {
                         self.queue_index = Some(cur - 1);
                     }
@@ -2150,7 +2200,7 @@ impl NativeApp for MotlyApp {
             self.cancel_browser_oauth(ctx);
         }
         if st.import_browser_cookie {
-            self.import_browser_cookie(ctx);
+            self.import_browser_cookie();
         }
         if let Some(url) = st.open_external_url {
             let _ = webbrowser::open(&url);
