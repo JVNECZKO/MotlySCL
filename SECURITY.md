@@ -97,6 +97,8 @@ Get-FileHash .\motly-scl.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
+- **Latest `v1.7.1` MSVC Binary (`10,563,072` bytes):** `9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc` ([VirusTotal Report](https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc))
+
 ---
 
 <a id="bản-tóm-tắt-tiếng-việt"></a>
@@ -111,4 +113,4 @@ Get-Content .\SHA256SUMS.txt
 - **Kiểm soát bảo mật từ `v1.7.0` / `v1.7.1`:**
   - `oauth_token` và `oauth_session_id` trong `config.json` trên Windows được **mã hóa khi lưu trữ bằng Windows DPAPI** (`CryptProtectData`, gắn với tài khoản Windows hiện tại) và tự động chuyển đổi minh bạch từ cấu hình cũ.
   - Toàn bộ module fallback âm thanh bên thứ ba (`zaycev.net`, `storage.scnative.space`, `yt-dlp` downloader) đã bị gỡ bỏ hoàn toàn — ứng dụng chỉ phát trực tiếp từ hệ thống SoundCloud chính thức (các bài khóa Widevine/PlayReady CENC phát thử **bản 30s chính chủ** kèm nhãn `PREVIEW 30S` và không lưu vào cache vĩnh viễn).
-  - `desktop/Cargo.lock` được commit trong repository và mọi pipeline CI / Release đều build với `--locked` (bản phát hành Windows biên dịch native bằng MSVC `windows-latest` từ `v1.7.1`).
+  - `desktop/Cargo.lock` được commit trong repository và mọi pipeline CI / Release đều build với `--locked` (bản phát hành Windows biên dịch native bằng MSVC `windows-latest` từ `v1.7.1`, SHA-256 `9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc` · [VirusTotal](https://www.virustotal.com/gui/file/9489b3900db418d0ab7fed99daea2def17c4676ba38845fea083bdc41bb9b7dc)).
