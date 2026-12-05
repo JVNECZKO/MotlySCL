@@ -506,11 +506,12 @@ impl MotlyApp {
             explicit_quit: false,
         };
 
+        let demo_mode = cfg!(feature = "demo-capture") && std::env::var_os("MOTLY_DEMO_VIEW").is_some();
         app.scan_playlists_scripts(&app.imported_playlists.clone());
-        if has_saved_token {
+        if has_saved_token && !demo_mode {
             app.trigger_verify_auth();
         }
-        if app.active_tab == NavTab::Discover {
+        if app.active_tab == NavTab::Discover && !demo_mode {
             app.trigger_discover();
         }
 
@@ -523,6 +524,11 @@ impl MotlyApp {
             app.user = Some(d.user);
             app.likes_tracks = d.tracks.clone();
             app.playlists = d.playlists;
+            app.discover_tracks = d.discover_tracks;
+            app.discover_playlists = d.discover_playlists;
+            app.discover_busy = false;
+            app.playlists_busy = false;
+            app.recent_history = d.tracks.clone();
             if let Some(prof) = d.profile {
                 app.profile_view_open = true;
                 app.active_profile = Some(prof);
@@ -535,9 +541,20 @@ impl MotlyApp {
             app.active_tab = d.active_tab;
             app.settings_tab = d.settings_tab;
             app.now_playing_open = d.now_playing_open;
+            app.show_lyrics = d.show_lyrics;
+            app.lyrics = d.lyrics;
+            app.import_open = d.import_open;
+            app.import_name = d.import_name;
+            app.import_input = d.import_input;
+            app.quick_audio_open = d.quick_audio_open;
+            app.queue_drawer_open = d.queue_drawer_open;
+            app.queue_drawer_recent_tab = d.queue_drawer_recent_tab;
+            app.shortcuts_open = d.shortcuts_open;
             app.current_quality = Some(d.quality);
             app.config.eq_enabled = d.eq_enabled;
             app.config.eq_gains = d.eq_gains;
+            app.config.transition_mode = d.transition_mode;
+            app.config.normalize_volume = d.normalize_volume;
             app.output_devices = d.output_devices;
             app.cache_bytes = d.cache_bytes;
             app.cache_tracks = d.cache_tracks;
@@ -2756,11 +2773,16 @@ impl NativeApp for MotlyApp {
         #[cfg_attr(not(feature = "demo-capture"), allow(unused_mut))]
         let mut snap = self.audio.snapshot();
         #[cfg(feature = "demo-capture")]
-        if std::env::var_os("MOTLY_DEMO_VIEW").is_some() && !snap.has_track {
-            snap.has_track = true;
-            snap.is_playing = true;
-            snap.position_secs = 108.0;
-            snap.duration_secs = 222.0;
+        if let Some(d_snap) = demo::demo_snap_fields() {
+            if !snap.has_track {
+                snap.has_track = true;
+                snap.is_playing = true;
+                snap.position_secs = 108.0;
+                snap.duration_secs = 222.0;
+                snap.automix_badge = d_snap.automix_badge;
+                snap.ab_loop = d_snap.ab_loop;
+                snap.sleep_timer = d_snap.sleep_timer;
+            }
         }
         let current_track_cloned = self.current_track().cloned();
 

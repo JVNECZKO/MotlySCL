@@ -1,9 +1,12 @@
 //! Offline demo state injector compiled ONLY with `--features demo-capture` so we can
-//! capture real OpenGL framebuffer screenshots of MotlySCL v1.4.0 and inspect every pixel.
+//! capture real OpenGL framebuffer screenshots of MotlySCL v1.7.7 across every view.
 
 use egui::{Color32, ColorImage};
 
+use crate::api::lyrics::{LyricLine, TrackLyrics};
 use crate::artwork::{ArtworkCache, ArtworkPalette};
+use crate::audio::SleepTimerStatus;
+use crate::config::TransitionMode;
 use crate::models::{NavTab, Playlist, SettingsTab, StreamQuality, Track, User};
 
 fn synth_cover(size: usize, c1: [f32; 3], c2: [f32; 3], c3: [f32; 3], seed: f32) -> ColorImage {
@@ -35,16 +38,44 @@ pub struct DemoBundle {
     pub user: User,
     pub tracks: Vec<Track>,
     pub playlists: Vec<Playlist>,
+    pub discover_tracks: Vec<Track>,
+    pub discover_playlists: Vec<Playlist>,
     pub active_tab: NavTab,
     pub settings_tab: SettingsTab,
     pub now_playing_open: bool,
+    pub show_lyrics: bool,
+    pub lyrics: Option<TrackLyrics>,
+    pub import_open: bool,
+    pub import_name: String,
+    pub import_input: String,
+    pub quick_audio_open: bool,
+    pub queue_drawer_open: bool,
+    pub queue_drawer_recent_tab: bool,
+    pub shortcuts_open: bool,
     pub profile: Option<crate::models::UserProfile>,
     pub quality: StreamQuality,
     pub eq_enabled: bool,
     pub eq_gains: [f32; 10],
+    pub transition_mode: TransitionMode,
+    pub normalize_volume: bool,
     pub output_devices: Vec<String>,
     pub cache_bytes: u64,
     pub cache_tracks: usize,
+}
+
+pub struct DemoSnapFields {
+    pub automix_badge: Option<(Option<u16>, bool)>,
+    pub ab_loop: Option<(f64, Option<f64>)>,
+    pub sleep_timer: Option<SleepTimerStatus>,
+}
+
+pub fn demo_snap_fields() -> Option<DemoSnapFields> {
+    let view = std::env::var("MOTLY_DEMO_VIEW").ok()?;
+    Some(DemoSnapFields {
+        automix_badge: Some((Some(126), true)),
+        ab_loop: (view == "quickaudio" || view == "nowplaying").then_some((76.0, Some(138.0))),
+        sleep_timer: (view == "quickaudio").then_some(SleepTimerStatus::RemainingSecs(900)),
+    })
 }
 
 pub fn build_demo(ctx: &egui::Context, artwork: &mut ArtworkCache) -> Option<DemoBundle> {
@@ -209,9 +240,9 @@ pub fn build_demo(ctx: &egui::Context, artwork: &mut ArtworkCache) -> Option<Dem
     let playlists = vec![
         Playlist {
             id: 1,
-            title: "Late Night Synth".into(),
-            creator: "Motlysuana".into(),
-            creator_id: Some(777),
+            title: "Late Night Synth (Spotify Import)".into(),
+            creator: "Imported Playlist".into(),
+            creator_id: None,
             is_album: false,
             artwork_url: Some(palettes[0].0.to_string()),
             track_count: 42,
@@ -237,6 +268,68 @@ pub fn build_demo(ctx: &egui::Context, artwork: &mut ArtworkCache) -> Option<Dem
             track_count: 65,
             tracks: tracks.clone(),
         },
+        Playlist {
+            id: 4,
+            title: "Lo-Fi Sunset (Apple Music)".into(),
+            creator: "Imported Playlist".into(),
+            creator_id: None,
+            is_album: false,
+            artwork_url: Some(palettes[2].0.to_string()),
+            track_count: 19,
+            tracks: tracks.clone(),
+        },
+    ];
+
+    let discover_playlists = vec![
+        Playlist {
+            id: 10,
+            title: "SoundCloud Top Electronic".into(),
+            creator: "Motly Picks".into(),
+            creator_id: Some(900),
+            is_album: false,
+            artwork_url: Some(palettes[2].0.to_string()),
+            track_count: 50,
+            tracks: tracks.clone(),
+        },
+        Playlist {
+            id: 11,
+            title: "Late Night Wave & Chill".into(),
+            creator: "SoundCloud Charts".into(),
+            creator_id: Some(901),
+            is_album: false,
+            artwork_url: Some(palettes[3].0.to_string()),
+            track_count: 35,
+            tracks: tracks.clone(),
+        },
+        Playlist {
+            id: 12,
+            title: "Underground Bass 256K".into(),
+            creator: "Auralis".into(),
+            creator_id: Some(903),
+            is_album: false,
+            artwork_url: Some(palettes[5].0.to_string()),
+            track_count: 24,
+            tracks: tracks.clone(),
+        },
+        Playlist {
+            id: 13,
+            title: "Tokyo Midnight Synth".into(),
+            creator: "Sora Takahashi".into(),
+            creator_id: Some(906),
+            is_album: false,
+            artwork_url: Some(palettes[6].0.to_string()),
+            track_count: 30,
+            tracks: tracks.clone(),
+        },
+    ];
+
+    let discover_tracks = vec![
+        tracks[2].clone(),
+        tracks[0].clone(),
+        tracks[1].clone(),
+        tracks[3].clone(),
+        tracks[6].clone(),
+        tracks[4].clone(),
     ];
 
     let profile = (view == "profile").then(|| crate::models::UserProfile {
@@ -262,9 +355,54 @@ pub fn build_demo(ctx: &egui::Context, artwork: &mut ArtworkCache) -> Option<Dem
         is_following: true,
     });
 
+    let demo_lyrics = (view == "lyrics").then(|| TrackLyrics {
+        track_id: 101,
+        synced: vec![
+            LyricLine {
+                time_secs: 42.0,
+                text: "City lights blur behind the windshield glass".to_string(),
+            },
+            LyricLine {
+                time_secs: 58.0,
+                text: "Frequencies hum through the quiet neon night".to_string(),
+            },
+            LyricLine {
+                time_secs: 76.0,
+                text: "Chasing midnight echoes across the silent skyline".to_string(),
+            },
+            LyricLine {
+                time_secs: 92.0,
+                text: "Every beat locks cleanly while the synth fades low".to_string(),
+            },
+            LyricLine {
+                time_secs: 106.0,
+                text: "Hold the signal steady till the sunrise breaks through".to_string(),
+            },
+            LyricLine {
+                time_secs: 122.0,
+                text: "No noise, no static — only pure analog warmth".to_string(),
+            },
+            LyricLine {
+                time_secs: 138.0,
+                text: "Drifting past the horizon on endless stereo waves".to_string(),
+            },
+            LyricLine {
+                time_secs: 156.0,
+                text: "Click any synced lyric line to jump straight to that moment".to_string(),
+            },
+        ],
+        plain: None,
+        instrumental: false,
+    });
+
     let (active_tab, settings_tab, now_playing_open) = match view.as_str() {
-        "nowplaying" => (NavTab::Likes, SettingsTab::Audio, true),
+        "discover" => (NavTab::Discover, SettingsTab::Audio, false),
+        "import" => (NavTab::Playlists, SettingsTab::Audio, false),
+        "nowplaying" | "lyrics" => (NavTab::Likes, SettingsTab::Audio, true),
         "equalizer" => (NavTab::Settings, SettingsTab::Equalizer, false),
+        "performance" => (NavTab::Settings, SettingsTab::Performance, false),
+        "account" => (NavTab::Settings, SettingsTab::Account, false),
+        "about" => (NavTab::Settings, SettingsTab::About, false),
         "settings" => (NavTab::Settings, SettingsTab::Audio, false),
         "profile" => (NavTab::Search, SettingsTab::Audio, false),
         _ => (NavTab::Likes, SettingsTab::Audio, false),
@@ -282,13 +420,26 @@ pub fn build_demo(ctx: &egui::Context, artwork: &mut ArtworkCache) -> Option<Dem
         },
         tracks,
         playlists,
+        discover_tracks,
+        discover_playlists,
         active_tab,
         settings_tab,
         now_playing_open,
+        show_lyrics: view == "lyrics",
+        lyrics: demo_lyrics,
+        import_open: view == "import",
+        import_name: "After Hours Spotify Mix".to_string(),
+        import_input: "https://open.spotify.com/playlist/37i9dQZF1DXdPec7aLTmlC".to_string(),
+        quick_audio_open: view == "quickaudio",
+        queue_drawer_open: view == "queuedrawer",
+        queue_drawer_recent_tab: view == "queuedrawer",
+        shortcuts_open: view == "shortcuts",
         profile,
         quality: StreamQuality::Hq256,
         eq_enabled: true,
         eq_gains: [5.0, 4.0, 1.0, 0.0, -2.0, 0.0, 1.5, 2.5, 4.0, 5.0],
+        transition_mode: TransitionMode::AutoMix,
+        normalize_volume: true,
         output_devices: vec![
             "Speakers (Realtek High Definition Audio)".to_string(),
             "Headphones (Sony WH-1000XM5 Stereo)".to_string(),

@@ -40,7 +40,7 @@
 ---
 
 <p align="center">
-  <img src="docs/showcase-hero.png" alt="MotlySCL Showcase — Liked Tracks, Immersive Now Playing, Verified Artist Profile, and 10-Band Equalizer" width="100%" />
+  <img src="docs/showcase-hero.png" alt="MotlySCL v1.7.7 Showcase — Discover Charts, 3rd-Party Playlist Importer, Synced LRCLib Lyrics, Verified Artist Profile, Waveform Seekbar & AutoMix" width="100%" />
 </p>
 
 ## Benchmarks & Footprint
@@ -49,8 +49,8 @@
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **2.0–8 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Open Window / Playback)** | **< 90 MB** (typically `35–85 MB`) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
-| **Download Size** | **~10.6 MiB** (`.exe`) · **~9.1 MiB** (AppImage) | Browser required | Full runtime installer |
-| **Installed Disk Size** | **~10.6 MiB** (`.exe`) / **~9.1 MiB** (AppImage) | Browser installation + cache | Runtime + bundled web assets |
+| **Download Size** | **~11.0 MiB** (`.exe`) · **~9.2 MiB** (AppImage) | Browser required | Full runtime installer |
+| **Installed Disk Size** | **~11.0 MiB** (`.exe`) / **~9.2 MiB** (AppImage) | Browser installation + cache | Runtime + bundled web assets |
 | **Runs a Web Browser Inside** | **No** (Native Rust OpenGL) | Yes | Yes |
 
 | State | Windows Task Manager Capture |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`2.0–8 MB` · `5.2 MB` capture · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` snapshot · `< 90 MB` open window) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB (under 90 MB open window), 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures; <code>10.58 MiB</code> <code>.exe</code> / <code>9.12 MiB</code> AppImage measured on <code>v1.7.6</code>); see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.7">v1.7.7 Release</a> for verified <code>SHA256SUMS.txt</code> artifacts for both Windows MSVC and Linux AppImage.</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures). Official <code>v1.7.7</code> artifacts weigh <code>10.95 MiB</code> (<code>11,481,088</code> bytes · <a href="https://www.virustotal.com/gui/file/7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795?nocache=1">VirusTotal Report</a>) for Windows MSVC <code>motly-scl.exe</code> and <code>9.21 MiB</code> (<code>9,660,920</code> bytes) for Linux <code>MotlySCL-x86_64.AppImage</code> — see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.7">v1.7.7 Release</a> for verified <code>SHA256SUMS.txt</code>.</sub>
 
 ---
 
@@ -79,19 +79,25 @@ MotlySCL is a standalone desktop SoundCloud player written entirely in native Ru
 
 ## Interface Showcase
 
-One unified view of MotlySCL's Liquid Glass workspace — **Liked Tracks & Playlists**, **Verified Artist Profiles**, **10-Band Parametric Equalizer**, and **Browser Login & Tray Settings**:
+Six live Liquid Glass views across MotlySCL `v1.7.7` — **Liked Tracks & Quick Audio Controls (AutoMix, A–B Loop, Sleep Timer)**, **Discover Charts & Radio**, **3rd-Party Playlist Importer (Spotify, Apple Music, Deezer, Tidal, Amazon, Resso)**, **Now Playing & Synced `LRCLib` Lyrics**, **Verified Artist Profiles**, and **10-Band Parametric Equalizer**:
 
 <p align="center">
-  <img src="docs/showcase-features.png" alt="MotlySCL Interface Showcase — Library, Artist Profile, 10-Band Equalizer, Account and Tray Settings" width="100%" />
+  <img src="docs/showcase-features.png" alt="MotlySCL v1.7.7 Interface Showcase — Quick Audio Controls, Discover Charts, Playlist Importer, Synced Lyrics, Artist Profile, and 10-Band Equalizer" width="100%" />
 </p>
 
 <details>
-<summary>Inspect individual full-resolution views</summary>
+<summary>Inspect all individual full-resolution views (10 screens)</summary>
 
-- **Library & Liked Tracks:** [docs/preview-library.png](docs/preview-library.png)
-- **Immersive Now Playing & Up Next:** [docs/preview-nowplaying.png](docs/preview-nowplaying.png)
+- **Liked Tracks & Waveform Seekbar:** [docs/preview-library.png](docs/preview-library.png)
+- **Discover Charts & Recommended Playlists:** [docs/preview-discover.png](docs/preview-discover.png)
+- **Playlists & 3rd-Party Playlist Importer:** [docs/preview-import.png](docs/preview-import.png)
+- **Immersive Now Playing & Up Next Queue:** [docs/preview-nowplaying.png](docs/preview-nowplaying.png)
+- **Now Playing & Synced Lyrics (`LRCLib`):** [docs/preview-lyrics.png](docs/preview-lyrics.png)
+- **Quick Audio Popover (AutoMix, Normalization, Sleep Timer, A–B Loop):** [docs/preview-overlays.png](docs/preview-overlays.png)
+- **Slide-Out Queue & Recently Played Drawer:** [docs/preview-queue.png](docs/preview-queue.png)
 - **Artist & Creator Profiles:** [docs/preview-profile.png](docs/preview-profile.png)
-- **10-Band Graphic Equalizer:** [docs/preview-equalizer.png](docs/preview-equalizer.png)
+- **10-Band Graphic Equalizer & Custom Presets:** [docs/preview-equalizer.png](docs/preview-equalizer.png)
+- **Performance & Ultra-Lite Mode Toggles:** [docs/preview-performance.png](docs/preview-performance.png)
 
 </details>
 
@@ -112,7 +118,7 @@ One unified view of MotlySCL's Liquid Glass workspace — **Liked Tracks & Playl
 
 ## Quick Start
 
-1. Download `motly-scl.exe` (Windows x64 MSVC) or `MotlySCL-x86_64.AppImage` (Linux x86_64) from the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against `SHA256SUMS.txt`.
+1. Download `motly-scl.exe` (`10.95 MiB`, Windows x64 MSVC — [VirusTotal v1.7.7 Scan](https://www.virustotal.com/gui/file/7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795?nocache=1)) or `MotlySCL-x86_64.AppImage` (`9.21 MiB`, Linux x86_64) from the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against `SHA256SUMS.txt`.
 2. Run `motly-scl.exe` on Windows, or `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` on Linux. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
 
 Linux AppImages support X11/Wayland, native window decorations and resizing, **MPRIS D-Bus** media controls, **StatusNotifier (`ksni`)** system tray, automatic default audio route switching, and embedded `Noto Sans` for crisp Vietnamese rendering across distributions. On Wayland sessions with XWayland available, MotlySCL defaults to XWayland for reliable window resizing (`MOTLY_FORCE_WAYLAND=1` opts into native Wayland). Credentials on Linux are stored via **Secret Service** (GNOME Keyring / KWallet); if unavailable, settings still persist while credentials stay in-memory only for the session.
