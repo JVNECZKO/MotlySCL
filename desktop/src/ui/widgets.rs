@@ -17,8 +17,8 @@ use crate::ui::icons::{
 };
 use crate::ui::theme::{
     anim_bool, bold, ease_out_cubic, format_duration_ms, glass, lerp_color, regular, semibold,
-    shade, spring_scale, with_alpha, AMBER_PREVIEW, BG_BASE, GREEN_GO, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    shade, spring_scale, with_alpha, AMBER_PREVIEW, BG_BASE, ERROR_RED, GREEN_GO, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 pub fn vgradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
@@ -894,6 +894,7 @@ pub fn playlist_card(
 #[derive(Default)]
 pub struct PlaylistDetailAction {
     pub back: bool,
+    pub delete_playlist: Option<u64>,
     pub open_creator: Option<u64>,
     pub play_all: Option<Vec<Track>>,
     pub play_shuffled: Option<Vec<Track>>,
@@ -909,6 +910,7 @@ pub fn render_playlist_detail(
     ui: &mut Ui,
     back_label: &str,
     pl: &Playlist,
+    can_delete: bool,
     busy: bool,
     current_id: Option<u64>,
     is_playing: bool,
@@ -1013,7 +1015,8 @@ pub fn render_playlist_detail(
                 );
             });
             ui.add_space(14.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                 if !pl.tracks.is_empty() {
                     if pill_button(ui, s.play_btn, true, accent).clicked() {
                         act.play_all = Some(pl.tracks.clone());
@@ -1021,6 +1024,9 @@ pub fn render_playlist_detail(
                     if pill_button(ui, s.shuffle_btn, false, accent).clicked() {
                         act.play_shuffled = Some(pl.tracks.clone());
                     }
+                }
+                if can_delete && pill_button(ui, s.delete_playlist_btn, false, ERROR_RED).clicked() {
+                    act.delete_playlist = Some(pl.id);
                 }
             });
         });

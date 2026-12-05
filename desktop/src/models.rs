@@ -204,10 +204,14 @@ impl StreamQuality {
 #[derive(Debug)]
 pub enum AppEvent {
     AuthVerified {
+        auth_gen: u64,
         user: User,
         client_id: Option<String>,
     },
-    AuthFailed(String),
+    AuthFailed {
+        auth_gen: u64,
+        error: String,
+    },
     OAuthLoginUrlReady {
         auth_url: String,
         api_host: String,
@@ -264,18 +268,32 @@ pub enum AppEvent {
         error: Option<String>,
     },
     LikesLoaded {
+        auth_gen: u64,
         tracks: Vec<Track>,
         next_href: Option<String>,
         append: bool,
     },
-    LikesFailed(String),
-    PlaylistsLoaded(Vec<Playlist>),
-    PlaylistsFailed(String),
+    LikesFailed {
+        auth_gen: u64,
+        error: String,
+    },
+    PlaylistsLoaded {
+        auth_gen: u64,
+        playlists: Vec<Playlist>,
+    },
+    PlaylistsFailed {
+        auth_gen: u64,
+        error: String,
+    },
     PlaylistTracksLoaded {
+        auth_gen: u64,
         playlist_id: u64,
         tracks: Vec<Track>,
     },
-    PlaylistTracksFailed(String),
+    PlaylistTracksFailed {
+        auth_gen: u64,
+        error: String,
+    },
     LikeToggleFailed {
         track_id: u64,
         revert_to: bool,
@@ -294,16 +312,30 @@ pub enum AppEvent {
         error: String,
     },
     DiscoverLoaded {
+        gen: u64,
         tracks: Vec<Track>,
         playlists: Vec<Playlist>,
     },
-    DiscoverFailed(String),
+    DiscoverFailed {
+        gen: u64,
+        error: String,
+    },
     RelatedTracksLoaded {
+        gen: u64,
         seed_track_id: u64,
         tracks: Vec<Track>,
     },
-    LyricsLoaded(crate::api::lyrics::TrackLyrics),
+    RelatedTracksFailed {
+        gen: u64,
+        seed_track_id: u64,
+        error: String,
+    },
+    LyricsLoaded {
+        gen: u64,
+        lyrics: crate::api::lyrics::TrackLyrics,
+    },
     LyricsFailed {
+        gen: u64,
         track_id: u64,
         error: String,
     },
@@ -311,7 +343,13 @@ pub enum AppEvent {
         current: usize,
         total: usize,
     },
-    ImportCompleted(Playlist),
-    ImportFailed(String),
+    ImportCompleted {
+        auth_gen: u64,
+        playlist: Playlist,
+    },
+    ImportFailed {
+        auth_gen: u64,
+        error: String,
+    },
     AudioEnded,
 }

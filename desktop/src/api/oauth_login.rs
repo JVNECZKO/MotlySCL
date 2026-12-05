@@ -60,6 +60,7 @@ pub async fn run_browser_oauth_flow(
     mode: OAuthLoginMode,
     cancel: Arc<AtomicBool>,
     flow_gen: u64,
+    auth_gen: u64,
     event_tx: CbSender<AppEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
@@ -97,7 +98,10 @@ pub async fn run_browser_oauth_flow(
     }
 
     let Some((active_host, login)) = started else {
-        let _ = event_tx.send(AppEvent::AuthFailed(last_err));
+        let _ = event_tx.send(AppEvent::AuthFailed {
+            auth_gen,
+            error: last_err,
+        });
         wake();
         return;
     };
@@ -121,9 +125,10 @@ pub async fn run_browser_oauth_flow(
             return;
         }
         if Instant::now() >= deadline {
-            let _ = event_tx.send(AppEvent::AuthFailed(
-                "Browser sign-in timed out after 3 minutes".to_string(),
-            ));
+            let _ = event_tx.send(AppEvent::AuthFailed {
+                auth_gen,
+                error: "Browser sign-in timed out after 3 minutes".to_string(),
+            });
             wake();
             return;
         }
@@ -151,9 +156,10 @@ pub async fn run_browser_oauth_flow(
         match st.status.as_str() {
             "completed" => {
                 let Some(session_id) = st.session_id.filter(|s| !s.is_empty()) else {
-                    let _ = event_tx.send(AppEvent::AuthFailed(
-                        "OAuth completed without a session ID".to_string(),
-                    ));
+                    let _ = event_tx.send(AppEvent::AuthFailed {
+                        auth_gen,
+                        error: "OAuth completed without a session ID".to_string(),
+                    });
                     wake();
                     return;
                 };
@@ -169,9 +175,10 @@ pub async fn run_browser_oauth_flow(
                         return;
                     }
                     Err(e) => {
-                        let _ = event_tx.send(AppEvent::AuthFailed(format!(
-                            "Failed to load profile after sign-in: {e}"
-                        )));
+                        let _ = event_tx.send(AppEvent::AuthFailed {
+                            auth_gen,
+                            error: format!("Failed to load profile after sign-in: {e}"),
+                        });
                         wake();
                         return;
                     }
@@ -181,7 +188,10 @@ pub async fn run_browser_oauth_flow(
                 let msg = st
                     .error
                     .unwrap_or_else(|| format!("Browser sign-in {}", st.status));
-                let _ = event_tx.send(AppEvent::AuthFailed(msg));
+                let _ = event_tx.send(AppEvent::AuthFailed {
+                    auth_gen,
+                    error: msg,
+                });
                 wake();
                 return;
             }

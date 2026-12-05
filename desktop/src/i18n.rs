@@ -270,6 +270,21 @@ pub struct Strings {
     pub eq_preset_saved: &'static str,
     pub eq_preset_deleted: &'static str,
     pub eq_preset_name_taken: &'static str,
+    pub delete_playlist_btn: &'static str,
+    pub toast_playlist_deleted: &'static str,
+    pub toast_import_save_failed: &'static str,
+    pub radio_loading: &'static str,
+    pub radio_empty: &'static str,
+    pub lyrics_tab: &'static str,
+    pub now_playing_tab: &'static str,
+    pub lyrics_searching: &'static str,
+    pub lyrics_instrumental: &'static str,
+    pub lyrics_not_found: &'static str,
+    pub lyrics_retry: &'static str,
+    pub import_hint_text: &'static str,
+    pub import_name_hint: &'static str,
+    pub import_no_matches: &'static str,
+    pub import_starting_btn: &'static str,
 }
 
 static ENGLISH_STRINGS: Strings = Strings {
@@ -500,6 +515,21 @@ static ENGLISH_STRINGS: Strings = Strings {
     eq_preset_saved: "EQ preset saved",
     eq_preset_deleted: "EQ preset deleted",
     eq_preset_name_taken: "This preset name conflicts with a built-in preset",
+    delete_playlist_btn: "Delete",
+    toast_playlist_deleted: "Removed imported playlist",
+    toast_import_save_failed: "Could not persist imported playlists to disk",
+    radio_loading: "Loading related tracks radio...",
+    radio_empty: "No related tracks found for this track",
+    lyrics_tab: "Lyrics",
+    now_playing_tab: "Player",
+    lyrics_searching: "Searching lyrics...",
+    lyrics_instrumental: "Instrumental Track",
+    lyrics_not_found: "No lyrics found for this track.",
+    lyrics_retry: "Retry Lyrics",
+    import_hint_text: "https://open.spotify.com/playlist/...  or  Artist - Track Title",
+    import_name_hint: "My Imported Mix",
+    import_no_matches: "No matching tracks found on SoundCloud.",
+    import_starting_btn: "Importing...",
 };
 
 static VIETNAMESE_STRINGS: Strings = Strings {
@@ -730,6 +760,21 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     eq_preset_saved: "Đã lưu preset EQ",
     eq_preset_deleted: "Đã xóa preset EQ",
     eq_preset_name_taken: "Tên preset trùng với preset có sẵn",
+    delete_playlist_btn: "Xóa playlist",
+    toast_playlist_deleted: "Đã xóa playlist đã nhập",
+    toast_import_save_failed: "Không thể lưu danh sách đã nhập xuống đĩa",
+    radio_loading: "Đang tải danh sách gợi ý tương tự...",
+    radio_empty: "Không tìm thấy bài hát tương tự",
+    lyrics_tab: "Lời bài hát",
+    now_playing_tab: "Đang phát",
+    lyrics_searching: "Đang tìm lời bài hát...",
+    lyrics_instrumental: "Nhạc không lời (Instrumental)",
+    lyrics_not_found: "Không tìm thấy lời bài hát cho bản nhạc này.",
+    lyrics_retry: "Tìm lại lời bài hát",
+    import_hint_text: "https://open.spotify.com/playlist/...  hoặc  Nghệ sĩ - Tên bài hát",
+    import_name_hint: "Danh sách nhạc đã nhập",
+    import_no_matches: "Không tìm thấy bài hát khớp trên SoundCloud.",
+    import_starting_btn: "Đang đồng bộ...",
 };
 
 pub const fn tr(lang: Language) -> &'static Strings {
@@ -883,6 +928,20 @@ pub fn cleared_cache_toast(lang: Language, count: usize) -> String {
     match lang {
         Language::English => format!("Cleared {count} cached audio files"),
         Language::Vietnamese => format!("Đã xóa {count} tệp nhạc đệm"),
+    }
+}
+
+pub fn import_matching_label(lang: Language, cur: usize, total: usize) -> String {
+    match lang {
+        Language::English => format!("Matching {cur}/{total}..."),
+        Language::Vietnamese => format!("Đang khớp {cur}/{total}..."),
+    }
+}
+
+pub fn imported_playlist_toast(lang: Language, title: &str, count: usize) -> String {
+    match lang {
+        Language::English => format!("Imported '{title}' ({count} tracks)"),
+        Language::Vietnamese => format!("Đã nhập '{title}' ({count} bài)"),
     }
 }
 

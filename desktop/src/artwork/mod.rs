@@ -288,15 +288,15 @@ impl ArtworkCache {
         if let Some(compact) = compact_artwork_url(Some(raw_url)) {
             let handle = ctx.load_texture(&compact, color_img, TextureOptions::LINEAR);
             self.textures.put(compact.clone(), handle);
-            self.accents.insert(compact.clone(), accent);
-            self.palettes.insert(compact, palette);
+            self.accents.put(compact.clone(), accent);
+            self.palettes.put(compact, palette);
         }
         if let Some(hero) = hero_img {
             let hero_url = hero_artwork_url(raw_url);
             let handle = ctx.load_texture(format!("hero:{hero_url}"), hero, TextureOptions::LINEAR);
             self.hero = Some((hero_url.clone(), handle));
-            self.accents.insert(hero_url.clone(), accent);
-            self.palettes.insert(hero_url, palette);
+            self.accents.put(hero_url.clone(), accent);
+            self.palettes.put(hero_url, palette);
         }
     }
 }

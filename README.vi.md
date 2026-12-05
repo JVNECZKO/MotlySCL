@@ -70,7 +70,8 @@ MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập viết hoàn toàn
 - **Chất lượng âm thanh & Hỗ trợ một phần Go+ (Không có Widevine/PlayReady CDM):** Phát đầy đủ nhạc SoundCloud thường (MP3, Ogg Opus thuần Rust, AAC, **AES-128-CBC `encrypted-hls`**) cùng các luồng **Go+ HQ không khóa DRM (`256kbps` / `160kbps AAC`)** khi tài khoản của bạn có Go+ và SoundCloud cấp luồng không CENC. Các bài Go+ của hãng đĩa lớn bị mã hóa **Widevine / PlayReady CENC DRM** không thể giải mã bằng app Rust thuần (do không nhúng nhân Chromium/WebView2 CDM), nên MotlySCL sẽ tự phát **bản nghe thử 30s chính chủ** kèm nhãn vàng **`PREVIEW 30S`** rõ ràng thay vì báo lỗi trắng.
 - **Tua không khóa âm thanh & tự khôi phục WASAPI:** Tua trước khi nạp sink (`64 KB` cache đĩa + nhảy segment HLS `#EXTINF`, HTTP `206` Range, đồng bộ header Ogg Opus) loại bỏ triệt để tình trạng mất tiếng vĩnh viễn sau khi tua và tự động nối lại đầu ra âm thanh khi thiết bị gặp sự cố.
 - **Hồ sơ Nghệ sĩ, Tìm kiếm Người dùng & Liquid Glass UI:** Bấm vào tên nghệ sĩ ở mọi danh sách bài hát, thanh phát, Now Playing hoặc Playlist để xem trang Profile đầy đủ (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, `Follow`), chuyển chế độ tìm kiếm `Tracks | Artists & Users` cùng các khối Liquid Glass bo góc (`20px`/`22px`) trên nền động 3 sắc độ trích xuất từ ảnh bìa và chuẩn hóa Unicode NFC tiếng Việt.
-- **Zero-Spin System Tray & Thu hồi RAM khi ẩn:** Chạy thuần `ControlFlow::Wait`/`WaitUntil` với bộ điều khiển phát nhạc nền lo chuyển bài, phím Media (SMTC) và nút điều khiển System Tray; khi ẩn cửa sổ sẽ giải phóng texture GPU tạm và gọi cắt working set Windows (`K32EmptyWorkingSet`) để CPU và RAM ở mức tối thiểu.
+- **Zero-Spin System Tray & Thu hồi RAM khi ẩn:** Chạy thuần `ControlFlow::Wait`/`WaitUntil` với bộ điều khiển phát nhạc nền lo chuyển bài, phím Media (SMTC) và nút điều khiển System Tray; khi ẩn cửa sổ sẽ giải phóng texture GPU tạm, gỡ các bộ font CJK mở rộng khỏi RAM và gọi cắt working set Windows (`K32EmptyWorkingSet`) để CPU và RAM ở mức tối thiểu.
+- **Nạp font CJK & Emoji theo nhu cầu (On-Demand):** Các gói font chữ tượng hình nặng trên Windows (~50 MB) chỉ được nạp khi danh sách phát, hồ sơ nghệ sĩ, bài hát hoặc lời nhạc có chứa ký tự tương ứng và tự giải phóng khi ẩn xuống khay hệ thống, giữ vững mức RAM phát nhạc siêu nhẹ của MotlySCL.
 
 ---
 
@@ -100,8 +101,8 @@ Tổng hợp 4 khu vực chính trong cùng không gian **Liquid Glass** — **T
 | :--- | :--- |
 | **Bộ phát âm thanh** | Streaming qua bộ đệm đĩa (`64 KB`), AAC 256kbps/160kbps (luồng không DRM; **hỗ trợ một phần Go+**: bài khóa Widevine/PlayReady CENC phát thử 30s kèm nhãn `PREVIEW 30S`), MP3, Ogg Opus thuần Rust, giải mã AES-128-CBC `encrypted-hls` & MPEG-TS PES, tua bất đồng bộ chống mất tiếng hoàn toàn, LRU cache ảnh bìa 28 mục, tự khôi phục thiết bị WASAPI |
 | **DSP & Điều khiển** | Equalizer 10 dải (`31 Hz`–`16 kHz`) kèm Auto-Headroom, 8 preset mặc định + **preset tự tạo của người dùng** (lưu/đổi tên/xóa), chọn thiết bị đầu ra `cpal` kèm tự nối lại khi đổi thiết bị mặc định, chỉnh độc lập **Tốc độ (`0.50x`–`2.00x`) & Cao độ (`-12` đến `+12 bán cung`)** bằng OLA Hann-window, Shuffle, Lặp lại (Off / All / One) |
-| **Khám phá, Thư viện & Lyrics** | Tab **Khám phá** (`Thịnh hành` / `Top 50` 11 thể loại) & Playlist gợi ý, **Radio bài tương tự**, **Lời bài hát đồng bộ (`LRCLib`)** bấm để tua, **Nhập Playlist nền tảng khác** (Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso, CSV/text), tìm kiếm Bài hát & Nghệ sĩ, **Hồ sơ Nghệ sĩ**, Likes & Queue |
-| **Giao diện & Miniplayer** | Song ngữ (**English** / **Tiếng Việt**), 6 chủ đề (**Liquid Glass**, **OLED Đen sâu**, Midnight Navy, Nord Arctic, Rosé Pine, Flat Minimal), 10 màu nhấn, **Miniplayer nổi (`Ctrl+M`)**, phóng to/thu nhỏ UI (`Ctrl +/-/0`), fallback font CJK/Emoji, mật độ Compact/Cozy, kéo viền 8 hướng Win32 |
+| **Khám phá, Thư viện & Lyrics** | Tab **Khám phá** (`Thịnh hành` / `Top 50` 11 thể loại, tải lười khi mở tab) & Playlist gợi ý, **Radio bài tương tự** (nối tiếp cuối hàng đợi, không xóa bài người dùng đã thêm), **Lời bài hát đồng bộ (`LRCLib`)** bấm để tua, **Nhập Playlist nền tảng khác** (Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso, CSV/text, hỗ trợ xóa playlist đã nhập), tìm kiếm Bài hát & Nghệ sĩ, **Hồ sơ Nghệ sĩ**, Likes & Queue |
+| **Giao diện & Miniplayer** | Song ngữ (**English** / **Tiếng Việt**), 6 chủ đề (**Liquid Glass**, **OLED Đen sâu**, Midnight Navy, Nord Arctic, Rosé Pine, Flat Minimal), 10 màu nhấn, **Miniplayer nổi (`Ctrl+M`)**, tương thích cửa sổ hẹp `620×400` cho Player & Lyrics, phóng to/thu nhỏ UI (`Ctrl +/-/0`), nạp font CJK/Emoji theo nhu cầu, mật độ Compact/Cozy, kéo viền 8 hướng Win32 |
 | **Tích hợp Windows & Linux** | System Tray không quay vòng (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet` + Linux `StatusNotifierItem`/`ksni`), ẩn khi bấm đóng, phím Media phần cứng (`SMTC` trên Windows / `MPRIS D-Bus` trên Linux), nhúng `Noto Sans` tiếng Việt cho Linux, mã hóa `Windows DPAPI` & Linux `Secret Service`, tự sao lưu `.json.bak` cho cấu hình |
 
 ---
@@ -135,7 +136,7 @@ MotlySCL được thiết kế để cộng đồng có thể kiểm chứng ho�
   - **Không ghi log token/query & chính sách header chặt:** Gateway không ghi access token, refresh token hay query string (chứa `code`/`state` OAuth) vào log; trả header `Cache-Control: no-store` và `Referrer-Policy: no-referrer`; chặn SSRF bằng allowlist tên miền SoundCloud; và `GET /tracks/{urn}/stream` trả HTTP `302` chuyển hướng thẳng về CDN của SoundCloud nên luồng âm thanh không đi qua `motlysuana.org`.
   - **Mã hóa phiên & thu hồi tức thì:** Token phục vụ làm mới phiên được mã hóa lưu trữ bằng **AES-256-GCM**, gắn với `session_id` ngẫu nhiên (khóa cứng theo host `motlysuana.org`, không gửi nhầm sang máy chủ dự phòng) và bị xóa ngay phía server qua `POST /auth/logout` khi bạn đăng xuất. Bạn cũng có thể tự host `motly-auth-api` bằng Docker hoặc Fly.io.
 - **Chế độ không qua máy chủ trung gian (Kết nối thẳng SoundCloud):** Nếu bạn muốn hoàn toàn không đi qua Auth API, hãy dùng **Auto-Import Firefox / Zen** hoặc dán thẳng `oauth_token` (`F12` / Smart Paste). Lúc này MotlySCL chỉ giao tiếp trực tiếp với `soundcloud.com`, `api-v2.soundcloud.com` và CDN của SoundCloud qua TLS (`rustls`).
-- **Minh bạch kết nối mạng:** MotlySCL **không chứa telemetry, không gửi báo cáo lỗi ngầm, không tự động cập nhật nền và không tải công cụ media bên ngoài**. Luồng âm thanh chỉ kết nối tới hệ thống chính thức của SoundCloud (cùng cổng OAuth bạn chọn nếu dùng đăng nhập 1-click Browser Allow); tính năng **Lời bài hát (`https://lrclib.net`)** và **Nhập Playlist** (chỉ gọi HTTPS tới danh sách host Spotify/Apple/Deezer/Tidal/Amazon/Resso cho phép) chỉ chạy khi người dùng bật và không gửi kèm token xác thực. Xem chi tiết tại [`SECURITY.md`](SECURITY.md#3-complete-outbound-network-inventory).
+- **Minh bạch kết nối mạng:** MotlySCL **không chứa telemetry, không gửi báo cáo lỗi ngầm, không tự động cập nhật nền và không tải công cụ media bên ngoài**. Luồng âm thanh chỉ kết nối tới hệ thống chính thức của SoundCloud (cùng cổng OAuth bạn chọn nếu dùng đăng nhập 1-click Browser Allow); tính năng **Lời bài hát (`https://lrclib.net`)** và **Nhập Playlist** (chỉ gọi HTTPS tới danh sách host Spotify/Apple/Deezer/Tidal/Amazon/Resso cho phép, kiểm tra redirect từng chặng, timeout 15s, giới hạn 2 MiB) chạy qua HTTP client tách biệt hoàn toàn không gửi kèm `Origin`/`Referer`/token SoundCloud và chỉ kích hoạt khi người dùng sử dụng. Xem chi tiết tại [`SECURITY.md`](SECURITY.md#3-complete-outbound-network-inventory).
 - **Mã hóa token cục bộ (`Windows DPAPI`):** Trên Windows, `oauth_token` và `oauth_session_id` trong `config.json` được tự động mã hóa khi lưu trữ bằng **Windows DPAPI** (`CryptProtectData` với cờ `CRYPTPROTECT_UI_FORBIDDEN`, định dạng `dpapi:v1:`) gắn chặt với tài khoản người dùng Windows hiện tại.
 
 ---
@@ -221,6 +222,16 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
 Tệp thực thi đầu ra: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
+
+---
+
+## Người đóng góp (Contributors)
+
+Cảm ơn cộng đồng đã chung tay tối ưu hiệu năng Native Rust và mở rộng hệ sinh thái đa nền tảng cho MotlySCL:
+
+- **[Motlysuana (`@motly-suana`)](https://github.com/motly-suana)** — Tác giả & Duy trì chính (Engine OpenGL, luồng decode/tua HLS, Windows DPAPI, `motly-auth-api`)
+- **[minh.sys (`@bnhminh1010`)](https://github.com/bnhminh1010)** — Cổng Linux `x86_64` AppImage, MPRIS D-Bus, khay `ksni`, Secret Service, preset EQ tự tạo & xử lý 20 lỗi audio/bảo mật ([#1](https://github.com/motly-suana/MotlySCL/pull/1))
+- **[Bui Huy Hoang (`@dusk2608-cyber`)](https://github.com/dusk2608-cyber)** — Khám phá & Radio, 6 Theme (gồm OLED Đen sâu), Speed/Pitch DSP, Lời bài hát đồng bộ LRCLib, Miniplayer nổi, Nhập Playlist & resize cửa sổ Win32 ([#2](https://github.com/motly-suana/MotlySCL/pull/2))
 
 ---
 

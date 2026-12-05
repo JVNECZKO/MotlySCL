@@ -200,6 +200,7 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
             ui,
             &back_name,
             pl,
+            false,
             props.playlists_busy,
             props.current_track_id,
             props.is_playing,

@@ -220,7 +220,9 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             let cx = row.center().x;
 
             // ── 2. Center: Transport Controls with Spring Feedback ───────────
-            let transport_half = 128.0;
+            let outer_offset = if row.width() < 680.0 { 96.0 } else { 104.0 };
+            let skip_offset = if row.width() < 680.0 { 52.0 } else { 56.0 };
+            let transport_half = outer_offset + 22.0;
             let play_center = pos2(cx, cy);
             let play_rect = Rect::from_center_size(play_center, Vec2::splat(44.0));
             let play_resp = ui
@@ -281,7 +283,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
 
             if transport_icon(
                 ui,
-                pos2(cx - 56.0, cy),
+                pos2(cx - skip_offset, cy),
                 34.0,
                 19.0,
                 "motly_prev",
@@ -294,7 +296,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             }
             if transport_icon(
                 ui,
-                pos2(cx + 56.0, cy),
+                pos2(cx + skip_offset, cy),
                 34.0,
                 19.0,
                 "motly_next",
@@ -307,7 +309,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             }
             if transport_icon(
                 ui,
-                pos2(cx - 104.0, cy),
+                pos2(cx - outer_offset, cy),
                 32.0,
                 16.5,
                 "motly_shuffle",
@@ -322,7 +324,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             let rep_one = props.repeat == RepeatMode::One;
             if transport_icon(
                 ui,
-                pos2(cx + 104.0, cy),
+                pos2(cx + outer_offset, cy),
                 32.0,
                 16.5,
                 "motly_repeat",
@@ -341,7 +343,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             }
 
             // ── 3. Left: Active Track Cover + Metadata + Heart + Quality ─────
-            let left_limit = cx - transport_half - 16.0;
+            let left_limit = (cx - transport_half - 12.0).max(row.left());
             if let Some(track) = props.current_track {
                 let art_rect =
                     Rect::from_center_size(pos2(row.left() + 24.0, cy), Vec2::splat(48.0));
@@ -386,114 +388,132 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     action.toggle_now_playing = true;
                 }
 
-                let text_x = art_rect.right() + 13.0;
-                let max_text_w = (left_limit - text_x - 42.0).max(64.0);
-                let title_rect = text_elided(
-                    ui,
-                    pos2(text_x, cy - 17.5),
-                    &track.title,
-                    semibold(14.0),
-                    TEXT_PRIMARY,
-                    max_text_w,
-                );
-                let q_reserve = match props.quality {
-                    Some(StreamQuality::Preview) => 94.0,
-                    Some(_) => 68.0,
-                    None => 0.0,
-                };
-                let artist_rect = text_elided(
-                    ui,
-                    pos2(text_x, cy + 3.0),
-                    &track.artist,
-                    regular(12.5),
-                    TEXT_SECONDARY,
-                    max_text_w - q_reserve,
-                );
-                if let Some(aid) = track.artist_id.filter(|&id| id > 0) {
-                    let aresp = ui
-                        .interact(
-                            artist_rect.expand2(vec2(2.0, 2.0)),
-                            Id::new(("motly_bar_artist", track.id)),
-                            Sense::click(),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(view_artist_profile_tip(props.lang, &track.artist));
-                    if aresp.hovered() {
-                        ui.painter().line_segment(
-                            [
-                                pos2(artist_rect.left(), artist_rect.bottom() - 1.0),
-                                pos2(artist_rect.right(), artist_rect.bottom() - 1.0),
-                            ],
-                            Stroke::new(1.0_f32, with_alpha(props.accent, 0.78)),
-                        );
-                    }
-                    if aresp.clicked() {
-                        action.open_artist = Some(aid);
-                    }
-                }
-
-                let mut text_right = title_rect.right().max(artist_rect.right());
-                if let Some(q) = props.quality {
-                    let q_x = artist_rect.right() + 8.0;
-                    let min_room = if q.is_preview() { 76.0 } else { 56.0 };
-                    if q_x + min_room < left_limit - 32.0 {
-                        let w = quality_pill(
-                            ui.painter(),
-                            pos2(q_x, artist_rect.center().y),
-                            q,
-                            props.accent,
-                        );
-                        if q.is_preview() {
-                            let pill_rect = Rect::from_min_size(
-                                pos2(q_x, artist_rect.center().y - 10.0),
-                                vec2(w, 20.0),
-                            );
-                            ui.interact(
-                                pill_rect,
-                                Id::new("motly_bar_preview_pill"),
-                                Sense::hover(),
-                            )
-                            .on_hover_text(s.preview_badge_tip);
-                        }
-                        text_right = text_right.max(q_x + w);
-                    }
-                }
-
-                let heart_x = (text_right + 22.0).min(left_limit - 16.0);
-                if heart_x > text_x + 24.0 {
-                    let heart_c = pos2(heart_x, cy);
-                    let heart_r = Rect::from_center_size(heart_c, Vec2::splat(32.0));
-                    let hresp = ui
-                        .interact(heart_r, Id::new("motly_bar_like"), Sense::click())
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(if track.liked {
-                            s.unlike_tip
-                        } else {
-                            s.like_tip
-                        });
-                    let hh = ease_out_cubic(anim_bool(
-                        ctx,
-                        Id::new("motly_bar_like_h"),
-                        hresp.hovered(),
-                        0.14,
-                    ));
-                    let pop = spring_scale(
-                        ctx,
-                        Id::new("motly_bar_like_sp"),
-                        hresp.hovered(),
-                        hresp.is_pointer_button_down_on(),
+                let text_x = art_rect.right() + 12.0;
+                let left_span = (left_limit - text_x).max(0.0);
+                let show_heart = left_span >= 58.0;
+                let heart_reserve = if show_heart { 36.0 } else { 4.0 };
+                let max_text_w = (left_span - heart_reserve).max(16.0);
+                if left_span >= 24.0 {
+                    let title_rect = text_elided(
+                        ui,
+                        pos2(text_x, cy - 17.5),
+                        &track.title,
+                        semibold(14.0),
+                        TEXT_PRIMARY,
+                        max_text_w,
                     );
-                    if hh > 0.01 {
-                        ui.painter().circle_filled(heart_c, 15.0, glass(0.11 * hh));
-                    }
-                    let hcol = if track.liked {
-                        props.accent
-                    } else {
-                        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hh)
+                    let q_reserve = match props.quality {
+                        Some(StreamQuality::Preview) => 90.0,
+                        Some(_) => 64.0,
+                        None => 0.0,
                     };
-                    paint_heart(ctx, ui.painter(), heart_c, 15.5 * pop, track.liked, hcol);
-                    if hresp.clicked() {
-                        action.toggle_like = Some((track.id, !track.liked));
+                    let can_show_quality = props.quality.is_some() && max_text_w >= q_reserve + 32.0;
+                    let artist_max_w = if can_show_quality {
+                        (max_text_w - q_reserve).max(16.0)
+                    } else {
+                        max_text_w
+                    };
+                    let artist_rect = text_elided(
+                        ui,
+                        pos2(text_x, cy + 3.0),
+                        &track.artist,
+                        regular(12.5),
+                        TEXT_SECONDARY,
+                        artist_max_w,
+                    );
+                    if let Some(aid) = track.artist_id.filter(|&id| id > 0) {
+                        let aresp = ui
+                            .interact(
+                                artist_rect.expand2(vec2(2.0, 2.0)),
+                                Id::new(("motly_bar_artist", track.id)),
+                                Sense::click(),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(view_artist_profile_tip(props.lang, &track.artist));
+                        if aresp.hovered() {
+                            ui.painter().line_segment(
+                                [
+                                    pos2(artist_rect.left(), artist_rect.bottom() - 1.0),
+                                    pos2(artist_rect.right(), artist_rect.bottom() - 1.0),
+                                ],
+                                Stroke::new(1.0_f32, with_alpha(props.accent, 0.78)),
+                            );
+                        }
+                        if aresp.clicked() {
+                            action.open_artist = Some(aid);
+                        }
+                    }
+
+                    let mut text_right = title_rect.right().max(artist_rect.right());
+                    let text_right_bound = text_x + max_text_w;
+                    if can_show_quality {
+                        if let Some(q) = props.quality {
+                            let q_x = artist_rect.right() + 8.0;
+                            let min_room = if q.is_preview() { 76.0 } else { 54.0 };
+                            if q_x + min_room <= text_right_bound {
+                                let w = quality_pill(
+                                    ui.painter(),
+                                    pos2(q_x, artist_rect.center().y),
+                                    q,
+                                    props.accent,
+                                );
+                                if q.is_preview() {
+                                    let pill_rect = Rect::from_min_size(
+                                        pos2(q_x, artist_rect.center().y - 10.0),
+                                        vec2(w, 20.0),
+                                    );
+                                    ui.interact(
+                                        pill_rect,
+                                        Id::new("motly_bar_preview_pill"),
+                                        Sense::hover(),
+                                    )
+                                    .on_hover_text(s.preview_badge_tip);
+                                }
+                                text_right = text_right.max(q_x + w);
+                            }
+                        }
+                    }
+
+                    if show_heart {
+                        let heart_x = (text_right + 20.0)
+                            .max(text_right + 16.0)
+                            .min(left_limit - 16.0);
+                        if heart_x - 16.0 >= text_right + 2.0 {
+                            let heart_c = pos2(heart_x, cy);
+                            let heart_r = Rect::from_center_size(heart_c, Vec2::splat(32.0));
+                            let hresp = ui
+                                .interact(heart_r, Id::new("motly_bar_like"), Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(if track.liked {
+                                    s.unlike_tip
+                                } else {
+                                    s.like_tip
+                                });
+                            let hh = ease_out_cubic(anim_bool(
+                                ctx,
+                                Id::new("motly_bar_like_h"),
+                                hresp.hovered(),
+                                0.14,
+                            ));
+                            let pop = spring_scale(
+                                ctx,
+                                Id::new("motly_bar_like_sp"),
+                                hresp.hovered(),
+                                hresp.is_pointer_button_down_on(),
+                            );
+                            if hh > 0.01 {
+                                ui.painter().circle_filled(heart_c, 15.0, glass(0.11 * hh));
+                            }
+                            let hcol = if track.liked {
+                                props.accent
+                            } else {
+                                lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hh)
+                            };
+                            paint_heart(ctx, ui.painter(), heart_c, 15.5 * pop, track.liked, hcol);
+                            if hresp.clicked() {
+                                action.toggle_like = Some((track.id, !track.liked));
+                            }
+                        }
                     }
                 }
             } else {
@@ -507,191 +527,205 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             }
 
             // ── 4. Right: Time + EQ/Speed + Queue + Volume + Expand ──────────
+            let right_min = cx + transport_half + 12.0;
             let mut cursor_x = row.right() - 16.0;
 
-            if transport_icon(
-                ui,
-                pos2(cursor_x, cy),
-                32.0,
-                17.5,
-                "motly_bar_np_btn",
-                if props.now_playing_open {
-                    s.close_now_playing_tip
-                } else {
-                    s.now_playing_tip
-                },
-                props.now_playing_open,
-                props.accent,
-                |c, p, pt, sz, col| {
-                    paint_lucide(
-                        c,
-                        p,
-                        if props.now_playing_open {
-                            LUCIDE_CHEVRON_DOWN
-                        } else {
-                            LUCIDE_CHEVRON_UP
-                        },
-                        pt,
-                        sz,
-                        col,
+            if cursor_x - 16.0 >= right_min {
+                if transport_icon(
+                    ui,
+                    pos2(cursor_x, cy),
+                    32.0,
+                    17.5,
+                    "motly_bar_np_btn",
+                    if props.now_playing_open {
+                        s.close_now_playing_tip
+                    } else {
+                        s.now_playing_tip
+                    },
+                    props.now_playing_open,
+                    props.accent,
+                    |c, p, pt, sz, col| {
+                        paint_lucide(
+                            c,
+                            p,
+                            if props.now_playing_open {
+                                LUCIDE_CHEVRON_DOWN
+                            } else {
+                                LUCIDE_CHEVRON_UP
+                            },
+                            pt,
+                            sz,
+                            col,
+                        )
+                    },
+                ) {
+                    action.toggle_now_playing = true;
+                }
+                cursor_x -= 34.0;
+            }
+
+            // Show full volume slider when there is room for all secondary buttons alongside it.
+            let vol_w = 78.0;
+            if cursor_x - (vol_w + 18.0 + 128.0) >= right_min {
+                let vol_rect =
+                    Rect::from_center_size(pos2(cursor_x - vol_w * 0.5, cy), vec2(vol_w, 22.0));
+                let vol_resp = ui
+                    .interact(
+                        vol_rect,
+                        Id::new("motly_vol_slider"),
+                        Sense::click_and_drag(),
                     )
-                },
-            ) {
-                action.toggle_now_playing = true;
-            }
-            cursor_x -= 36.0;
-
-            let vol_w = 82.0;
-            let vol_rect =
-                Rect::from_center_size(pos2(cursor_x - vol_w * 0.5, cy), vec2(vol_w, 22.0));
-            let vol_resp = ui
-                .interact(
-                    vol_rect,
-                    Id::new("motly_vol_slider"),
-                    Sense::click_and_drag(),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand);
-            let vh = ease_out_cubic(anim_bool(
-                ctx,
-                Id::new("motly_vol_h"),
-                vol_resp.hovered() || vol_resp.dragged(),
-                0.14,
-            ));
-            let track_h = 3.5 + 1.5 * vh;
-            let bar_r = Rect::from_center_size(vol_rect.center(), vec2(vol_w, track_h));
-            ui.painter()
-                .rect_filled(bar_r, CornerRadius::same(3), glass(0.14));
-            let v_frac = props.volume.clamp(0.0, 1.0);
-            let fill_col = lerp_color(glass(0.86), props.accent, vh);
-            if v_frac > 0.005 {
-                let filled = Rect::from_min_size(bar_r.min, vec2(vol_w * v_frac, track_h));
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                let vh = ease_out_cubic(anim_bool(
+                    ctx,
+                    Id::new("motly_vol_h"),
+                    vol_resp.hovered() || vol_resp.dragged(),
+                    0.14,
+                ));
+                let track_h = 3.5 + 1.5 * vh;
+                let bar_r = Rect::from_center_size(vol_rect.center(), vec2(vol_w, track_h));
                 ui.painter()
-                    .rect_filled(filled, CornerRadius::same(3), fill_col);
-            }
-            if vh > 0.02 {
-                ui.painter().circle_filled(
-                    pos2(bar_r.left() + vol_w * v_frac, bar_r.center().y),
-                    5.2 * vh,
-                    Color32::WHITE,
-                );
-            }
-            if let Some(p) = vol_resp.interact_pointer_pos() {
-                if vol_resp.dragged() || vol_resp.clicked() {
-                    let nv = ((p.x - bar_r.left()) / vol_w).clamp(0.0, 1.0);
-                    *props.volume = nv;
-                    if nv > 0.0 {
-                        *props.muted_restore = None;
+                    .rect_filled(bar_r, CornerRadius::same(3), glass(0.14));
+                let v_frac = props.volume.clamp(0.0, 1.0);
+                let fill_col = lerp_color(glass(0.86), props.accent, vh);
+                if v_frac > 0.005 {
+                    let filled = Rect::from_min_size(bar_r.min, vec2(vol_w * v_frac, track_h));
+                    ui.painter()
+                        .rect_filled(filled, CornerRadius::same(3), fill_col);
+                }
+                if vh > 0.02 {
+                    ui.painter().circle_filled(
+                        pos2(bar_r.left() + vol_w * v_frac, bar_r.center().y),
+                        5.2 * vh,
+                        Color32::WHITE,
+                    );
+                }
+                if let Some(p) = vol_resp.interact_pointer_pos() {
+                    if vol_resp.dragged() || vol_resp.clicked() {
+                        let nv = ((p.x - bar_r.left()) / vol_w).clamp(0.0, 1.0);
+                        *props.volume = nv;
+                        if nv > 0.0 {
+                            *props.muted_restore = None;
+                        }
+                        action.volume_changed = Some(nv);
                     }
-                    action.volume_changed = Some(nv);
                 }
-            }
-            if vol_resp.drag_stopped() || vol_resp.clicked() {
-                action.volume_committed = Some(*props.volume);
+                if vol_resp.drag_stopped() || vol_resp.clicked() {
+                    action.volume_committed = Some(*props.volume);
+                }
+                cursor_x = vol_rect.left() - 18.0;
             }
 
-            let mute_x = vol_rect.left() - 18.0;
-            let vol_path = if *props.volume <= 0.001 {
-                LUCIDE_VOLUME_MUTE
-            } else if *props.volume < 0.5 {
-                LUCIDE_VOLUME_LOW
+            if cursor_x - 15.0 >= right_min {
+                let vol_path = if *props.volume <= 0.001 {
+                    LUCIDE_VOLUME_MUTE
+                } else if *props.volume < 0.5 {
+                    LUCIDE_VOLUME_LOW
+                } else {
+                    LUCIDE_VOLUME_HIGH
+                };
+                if transport_icon(
+                    ui,
+                    pos2(cursor_x, cy),
+                    28.0,
+                    16.5,
+                    "motly_mute",
+                    if *props.volume <= 0.001 {
+                        s.unmute_tip
+                    } else {
+                        s.mute_tip
+                    },
+                    false,
+                    props.accent,
+                    |c, p, pt, sz, col| paint_lucide(c, p, vol_path, pt, sz, col),
+                ) {
+                    if *props.volume > 0.001 {
+                        *props.muted_restore = Some(*props.volume);
+                        *props.volume = 0.0;
+                    } else {
+                        *props.volume = props.muted_restore.take().unwrap_or(0.75);
+                    }
+                    action.volume_changed = Some(*props.volume);
+                    action.volume_committed = Some(*props.volume);
+                }
+                cursor_x -= 30.0;
+            }
+
+            if cursor_x - 15.0 >= right_min {
+                if transport_icon(
+                    ui,
+                    pos2(cursor_x, cy),
+                    28.0,
+                    16.5,
+                    "motly_bar_queue",
+                    s.nav_queue,
+                    props.queue_open,
+                    props.accent,
+                    |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_QUEUE, pt, sz, col),
+                ) {
+                    action.open_queue = true;
+                }
+                cursor_x -= 30.0;
+            }
+
+            if cursor_x - 15.0 >= right_min {
+                if transport_icon(
+                    ui,
+                    pos2(cursor_x, cy),
+                    28.0,
+                    16.0,
+                    "motly_bar_eq",
+                    s.audio_eq_speed_tip,
+                    props.eq_or_speed_active,
+                    props.accent,
+                    |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_SLIDERS, pt, sz, col),
+                ) {
+                    action.open_audio_settings = true;
+                }
+                cursor_x -= 30.0;
+            }
+
+            if cursor_x - 15.0 >= right_min {
+                if transport_icon(
+                    ui,
+                    pos2(cursor_x, cy),
+                    28.0,
+                    15.5,
+                    "motly_bar_lyrics",
+                    s.lyrics_tab,
+                    props.lyrics_open,
+                    props.accent,
+                    |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_MIC, pt, sz, col),
+                ) {
+                    action.toggle_lyrics = true;
+                }
+                cursor_x -= 30.0;
+            }
+
+            if cursor_x - 15.0 >= right_min {
+                let mini_tip = match props.lang {
+                    Language::Vietnamese => "Trình phát thu nhỏ (Ctrl+M)",
+                    Language::English => "Floating Miniplayer (Ctrl+M)",
+                };
+                if transport_icon(
+                    ui,
+                    pos2(cursor_x, cy),
+                    28.0,
+                    15.5,
+                    "motly_bar_mini",
+                    mini_tip,
+                    false,
+                    props.accent,
+                    |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_PIP, pt, sz, col),
+                ) {
+                    action.toggle_miniplayer = true;
+                }
+                cursor_x -= 24.0;
             } else {
-                LUCIDE_VOLUME_HIGH
-            };
-            if transport_icon(
-                ui,
-                pos2(mute_x, cy),
-                30.0,
-                16.5,
-                "motly_mute",
-                if *props.volume <= 0.001 {
-                    s.unmute_tip
-                } else {
-                    s.mute_tip
-                },
-                false,
-                props.accent,
-                |c, p, pt, sz, col| paint_lucide(c, p, vol_path, pt, sz, col),
-            ) {
-                if *props.volume > 0.001 {
-                    *props.muted_restore = Some(*props.volume);
-                    *props.volume = 0.0;
-                } else {
-                    *props.volume = props.muted_restore.take().unwrap_or(0.75);
-                }
-                action.volume_changed = Some(*props.volume);
-                action.volume_committed = Some(*props.volume);
+                cursor_x -= 8.0;
             }
 
-            let queue_x = mute_x - 34.0;
-            if transport_icon(
-                ui,
-                pos2(queue_x, cy),
-                30.0,
-                16.5,
-                "motly_bar_queue",
-                s.nav_queue,
-                props.queue_open,
-                props.accent,
-                |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_QUEUE, pt, sz, col),
-            ) {
-                action.open_queue = true;
-            }
-
-            let eq_x = queue_x - 32.0;
-            if transport_icon(
-                ui,
-                pos2(eq_x, cy),
-                30.0,
-                16.0,
-                "motly_bar_eq",
-                s.audio_eq_speed_tip,
-                props.eq_or_speed_active,
-                props.accent,
-                |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_SLIDERS, pt, sz, col),
-            ) {
-                action.open_audio_settings = true;
-            }
-
-            let lyrics_x = eq_x - 32.0;
-            let lyrics_tip = match props.lang {
-                Language::Vietnamese => "Lời bài hát (Lyrics)",
-                Language::English => "Lyrics",
-            };
-            if transport_icon(
-                ui,
-                pos2(lyrics_x, cy),
-                30.0,
-                15.5,
-                "motly_bar_lyrics",
-                lyrics_tip,
-                props.lyrics_open,
-                props.accent,
-                |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_MIC, pt, sz, col),
-            ) {
-                action.toggle_lyrics = true;
-            }
-
-            let mini_x = lyrics_x - 32.0;
-            let mini_tip = match props.lang {
-                Language::Vietnamese => "Trình phát thu nhỏ (Ctrl+M)",
-                Language::English => "Floating Miniplayer (Ctrl+M)",
-            };
-            if transport_icon(
-                ui,
-                pos2(mini_x, cy),
-                30.0,
-                15.5,
-                "motly_bar_mini",
-                mini_tip,
-                false,
-                props.accent,
-                |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_PIP, pt, sz, col),
-            ) {
-                action.toggle_miniplayer = true;
-            }
-
-            let time_right = mini_x - 22.0;
-            let right_min = cx + transport_half + 14.0;
+            let time_right = cursor_x;
             if duration > 0.0 && time_right - right_min > 86.0 {
                 let time_str = format!(
                     "{} / {}",

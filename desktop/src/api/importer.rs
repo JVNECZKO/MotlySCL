@@ -10,8 +10,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use regex::Regex;
+use reqwest::header::ACCEPT;
 use reqwest::Client;
 use serde::Deserialize;
 use url::{Host, Url};
@@ -22,6 +24,8 @@ use crate::models::{Playlist, Track};
 
 const MAX_IMPORT_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_IMPORT_TRACKS: usize = 60;
+const MAX_IMPORT_REDIRECTS: usize = 5;
+const IMPORT_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 static NEXT_IMPORT_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -53,11 +57,11 @@ pub fn load_imported_playlists(cfg_path: &Path) -> Vec<Playlist> {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-pub fn save_imported_playlists(cfg_path: &Path, playlists: &[Playlist]) {
+pub fn save_imported_playlists(cfg_path: &Path, playlists: &[Playlist]) -> Result<(), String> {
     let path = imported_playlists_path(cfg_path);
-    if let Ok(json) = serde_json::to_vec_pretty(playlists) {
-        let _ = write_atomic_private(&path, &json, false);
-    }
+    let json = serde_json::to_vec_pretty(playlists)
+        .map_err(|e| format!("Failed to serialize imported playlists: {e}"))?;
+    write_atomic_private(&path, &json, false)
 }
 
 fn is_allowed_amazon_music_tld(suffix: &str) -> bool {
@@ -125,6 +129,16 @@ pub fn validate_public_playlist_url(raw: &str) -> Result<(Url, &'static str), St
     Ok((url, platform))
 }
 
+fn resolve_and_validate_redirect_url(
+    base: &Url,
+    location: &str,
+) -> Result<(Url, &'static str), String> {
+    let next = base
+        .join(location.trim())
+        .map_err(|_| "Invalid redirect Location URL in playlist import.".to_string())?;
+    validate_public_playlist_url(next.as_str())
+}
+
 async fn fetch_capped_text(
     http: &Client,
     url: &str,
@@ -135,42 +149,67 @@ async fn fetch_capped_text(
 }
 
 async fn fetch_capped_bytes(
-    http: &Client,
+    no_redirect_http: &Client,
     url: &str,
     platform: &str,
 ) -> Result<Vec<u8>, String> {
-    let (validated, _) = validate_public_playlist_url(url)?;
-    let mut resp = http
-        .get(validated)
-        .send()
-        .await
-        .map_err(|e| format!("{platform} request failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("{platform} returned HTTP {}", resp.status()));
-    }
-    // Re-check post-redirect destination so an open redirect cannot steer us to an internal host.
-    let _ = validate_public_playlist_url(resp.url().as_str())?;
-    if let Some(len) = resp.content_length() {
-        if len > MAX_IMPORT_RESPONSE_BYTES as u64 {
-            return Err(format!("{platform} response exceeded 2 MiB size limit."));
+    tokio::time::timeout(IMPORT_FETCH_TIMEOUT, async {
+        let (mut current_url, mut cur_platform) = validate_public_playlist_url(url)?;
+        let mut final_resp = None;
+        for _ in 0..=MAX_IMPORT_REDIRECTS {
+            let resp = no_redirect_http
+                .get(current_url.clone())
+                .header(
+                    ACCEPT,
+                    "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+                )
+                .send()
+                .await
+                .map_err(|e| format!("{cur_platform} request failed: {e}"))?;
+            if resp.status().is_redirection() {
+                let loc = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| format!("{cur_platform} redirect missing Location header."))?;
+                let (next_url, next_platform) =
+                    resolve_and_validate_redirect_url(&current_url, loc)?;
+                current_url = next_url;
+                cur_platform = next_platform;
+                continue;
+            }
+            final_resp = Some(resp);
+            break;
         }
-    }
-    let mut buf = Vec::with_capacity(
-        resp.content_length()
-            .map(|n| (n as usize).min(MAX_IMPORT_RESPONSE_BYTES))
-            .unwrap_or(16 * 1024),
-    );
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("{platform} read error: {e}"))?
-    {
-        if buf.len().saturating_add(chunk.len()) > MAX_IMPORT_RESPONSE_BYTES {
-            return Err(format!("{platform} response exceeded 2 MiB size limit."));
+        let mut resp =
+            final_resp.ok_or_else(|| format!("{platform} exceeded maximum redirect hops."))?;
+        if !resp.status().is_success() {
+            return Err(format!("{cur_platform} returned HTTP {}", resp.status()));
         }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
+        if let Some(len) = resp.content_length() {
+            if len > MAX_IMPORT_RESPONSE_BYTES as u64 {
+                return Err(format!("{cur_platform} response exceeded 2 MiB size limit."));
+            }
+        }
+        let mut buf = Vec::with_capacity(
+            resp.content_length()
+                .map(|n| (n as usize).min(MAX_IMPORT_RESPONSE_BYTES))
+                .unwrap_or(16 * 1024),
+        );
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("{cur_platform} read error: {e}"))?
+        {
+            if buf.len().saturating_add(chunk.len()) > MAX_IMPORT_RESPONSE_BYTES {
+                return Err(format!("{cur_platform} response exceeded 2 MiB size limit."));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        Ok(buf)
+    })
+    .await
+    .map_err(|_| format!("{platform} request timed out after {}s.", IMPORT_FETCH_TIMEOUT.as_secs()))?
 }
 
 #[derive(Debug, Deserialize)]
@@ -629,5 +668,18 @@ mod tests {
         assert_eq!(seeds[1].artist, "Daft Punk");
         assert_eq!(seeds[1].title, "One More Time");
         assert_eq!(seeds[2].title, "OnlyTitle");
+    }
+
+    #[test]
+    fn redirect_hop_validator_blocks_ssrf_and_allows_allowlisted_targets() {
+        let base = Url::parse("https://open.spotify.com/playlist/123").unwrap();
+        assert!(resolve_and_validate_redirect_url(&base, "http://127.0.0.1:8080/admin").is_err());
+        assert!(resolve_and_validate_redirect_url(&base, "https://169.254.169.254/latest").is_err());
+        assert!(resolve_and_validate_redirect_url(&base, "https://evil.example.com/p").is_err());
+        assert!(resolve_and_validate_redirect_url(&base, "//127.0.0.1/secret").is_err());
+        assert!(resolve_and_validate_redirect_url(&base, "/playlist/456").is_ok());
+        assert!(
+            resolve_and_validate_redirect_url(&base, "https://www.deezer.com/playlist/42").is_ok()
+        );
     }
 }

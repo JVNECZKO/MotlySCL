@@ -309,11 +309,28 @@ mod imp {
         }
         Ok(stored.to_string())
     }
+
+    pub fn delete_secret(slot: &str) {
+        #[cfg(test)]
+        {
+            TEST_STORE
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(slot);
+        }
+        #[cfg(not(test))]
+        {
+            if let Ok(entry) = Entry::new("org.motlysuana.MotlySCL", slot) {
+                let _ = entry.delete_password();
+            }
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod imp {
-    use super::{is_protected_secret, SECRET_SERVICE_PREFIX};
+    use super::is_protected_secret;
 
     pub fn protect_secret(_slot: &str, plaintext: &str) -> Result<String, String> {
         Ok(plaintext.to_string())
@@ -327,6 +344,17 @@ mod imp {
         }
         Ok(stored.to_string())
     }
+
+    pub fn delete_secret(_slot: &str) {}
+}
+
+/// Deletes any stored credential slot on the platform keyring (no-op on DPAPI-only targets).
+#[allow(dead_code)]
+pub fn delete_secret(slot: &str) {
+    #[cfg(target_os = "linux")]
+    imp::delete_secret(slot);
+    #[cfg(not(target_os = "linux"))]
+    let _ = slot;
 }
 
 /// Encrypts `plaintext` for local persistence (`dpapi:v1:<base64>` on Windows).
@@ -377,5 +405,14 @@ mod tests {
             Ok("2-legacy-token")
         );
         assert!(unprotect_secret("dpapi:v1:not-valid-cipher!!!").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn delete_secret_clears_stored_credential() {
+        let token_ref = protect_secret("test_logout_slot", "secret-val").unwrap();
+        assert_eq!(unprotect_secret(&token_ref).unwrap(), "secret-val");
+        delete_secret("test_logout_slot");
+        assert!(unprotect_secret(&token_ref).is_err());
     }
 }

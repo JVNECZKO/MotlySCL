@@ -123,9 +123,12 @@ impl SoundCloudClient {
         self.http.clone()
     }
 
-    #[allow(dead_code)]
     pub fn media_http_client(&self) -> Client {
         self.media_http.clone()
+    }
+
+    pub fn no_redirect_http_client(&self) -> Client {
+        self.no_redirect_http.clone()
     }
 
     pub async fn set_oauth_token(&self, token: Option<String>) {
@@ -288,8 +291,10 @@ impl SoundCloudClient {
     ) -> Result<T, (Option<StatusCode>, String)> {
         let full_url = append_client_id(url, cid);
         let mut req = self.http.request(method, &full_url);
-        if let Some(tok) = self.oauth_token.read().await.as_deref() {
-            req = req.header(AUTHORIZATION, format!("OAuth {tok}"));
+        if is_trusted_soundcloud_auth_url(&full_url) {
+            if let Some(tok) = self.oauth_token.read().await.as_deref() {
+                req = req.header(AUTHORIZATION, format!("OAuth {tok}"));
+            }
         }
 
         let resp = req
@@ -320,8 +325,10 @@ impl SoundCloudClient {
     ) -> Result<(), (Option<StatusCode>, String)> {
         let full_url = append_client_id(url, cid);
         let mut req = self.http.request(method, &full_url);
-        if let Some(tok) = self.oauth_token.read().await.as_deref() {
-            req = req.header(AUTHORIZATION, format!("OAuth {tok}"));
+        if is_trusted_soundcloud_auth_url(&full_url) {
+            if let Some(tok) = self.oauth_token.read().await.as_deref() {
+                req = req.header(AUTHORIZATION, format!("OAuth {tok}"));
+            }
         }
 
         let resp = req
@@ -421,6 +428,31 @@ impl SoundCloudClient {
     }
 }
 
+/// Strictly verifies HTTPS + SoundCloud domain ownership before attaching an
+/// `Authorization: OAuth` header.
+pub(crate) fn is_trusted_soundcloud_auth_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return false;
+    }
+    let Some(host_raw) = parsed.host_str() else {
+        return false;
+    };
+    let host = host_raw.trim_end_matches('.').to_ascii_lowercase();
+    host == "api-v2.soundcloud.com"
+        || host == "api.soundcloud.com"
+        || host == "soundcloud.com"
+        || host == "secure.soundcloud.com"
+        || host.ends_with(".soundcloud.com")
+        || host.ends_with(".soundcloud.cloud")
+}
+
 pub(crate) fn append_client_id(url: &str, client_id: &str) -> String {
     if url.contains("client_id=") {
         return url.to_string();
@@ -468,5 +500,17 @@ mod tests {
             resolve_session_hosts(Some("https://untrusted.example.com")),
             FALLBACK_OAUTH_API_HOSTS
         );
+    }
+
+    #[test]
+    fn trusted_soundcloud_auth_url_rejects_http_lookalikes_and_external_hosts() {
+        assert!(is_trusted_soundcloud_auth_url("https://api-v2.soundcloud.com/me"));
+        assert!(is_trusted_soundcloud_auth_url("https://api.soundcloud.com/tracks/1"));
+        assert!(!is_trusted_soundcloud_auth_url("https://playback.sndcdn.com/key"));
+        assert!(!is_trusted_soundcloud_auth_url("http://api-v2.soundcloud.com/me"));
+        assert!(!is_trusted_soundcloud_auth_url("https://fakesoundcloud.com/me"));
+        assert!(!is_trusted_soundcloud_auth_url("https://user:pass@api-v2.soundcloud.com/me"));
+        assert!(!is_trusted_soundcloud_auth_url("https://api-v2.soundcloud.com:8443/me"));
+        assert!(!is_trusted_soundcloud_auth_url("https://127.0.0.1/me"));
     }
 }

@@ -244,13 +244,7 @@ pub(crate) async fn try_stream_oauth_endpoint(
                     }
                     continue;
                 }
-                if let Ok(media_resp) = sc
-                    .media_http
-                    .get(&target_url)
-                    .timeout(Duration::from_secs(15))
-                    .send()
-                    .await
-                {
+                if let Ok(media_resp) = sc.media_http.get(&target_url).send().await {
                     if media_resp.status().is_success() {
                         if let Some(outcome) = consume_oauth_media_response(
                             sc,

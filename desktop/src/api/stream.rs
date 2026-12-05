@@ -540,7 +540,7 @@ async fn fetch_hls_aes_key(sc: &SoundCloudClient, key_url: &str) -> Result<[u8; 
     } else {
         sc.media_http.get(&target)
     };
-    if is_sc_host {
+    if is_sc_host && crate::api::is_trusted_soundcloud_auth_url(&target) {
         if let Some(tok) = sc.oauth_token_value().await {
             req = req.header(AUTHORIZATION, format!("OAuth {tok}"));
         }
@@ -954,7 +954,7 @@ impl SoundCloudClient {
         let cid = self.get_or_fetch_client_id().await?;
         let target = build_transcoding_target(transcoding_url, &cid, track_auth);
         let mut req = self.http.get(&target);
-        if send_auth {
+        if send_auth && crate::api::is_trusted_soundcloud_auth_url(&target) {
             if let Some(tok) = self.oauth_token.read().await.as_deref() {
                 req = req.header(AUTHORIZATION, format!("OAuth {tok}"));
             }
@@ -981,7 +981,7 @@ impl SoundCloudClient {
                 if new_cid != cid {
                     let retry_url = build_transcoding_target(transcoding_url, &new_cid, track_auth);
                     let mut retry_req = self.http.get(&retry_url);
-                    if send_auth {
+                    if send_auth && crate::api::is_trusted_soundcloud_auth_url(&retry_url) {
                         if let Some(tok) = self.oauth_token.read().await.as_deref() {
                             retry_req = retry_req.header(AUTHORIZATION, format!("OAuth {tok}"));
                         }

@@ -190,20 +190,22 @@ pub async fn fetch_lyrics_for_track(
         }
     }
 
-    // 2. Fallback to fuzzy search with "artist title", then "title" alone
-    let queries = [
+    // 2. Fallback to fuzzy search with "artist title", "cleaned title", then raw title (deduplicated)
+    let mut queries: Vec<String> = Vec::with_capacity(3);
+    for candidate in [
         format!("{q_artist} {q_title}"),
         q_title.clone(),
         title.trim().to_string(),
-    ];
-    for q in queries {
-        let trimmed = q.trim();
-        if trimmed.is_empty() {
-            continue;
+    ] {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() && !queries.iter().any(|existing| existing == trimmed) {
+            queries.push(trimmed.to_string());
         }
+    }
+    for trimmed in queries {
         let search_url = format!(
             "https://lrclib.net/api/search?q={}",
-            urlencoding::encode(trimmed)
+            urlencoding::encode(&trimmed)
         );
         if let Ok(resp) = http
             .get(&search_url)

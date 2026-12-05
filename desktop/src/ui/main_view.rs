@@ -12,15 +12,16 @@ use egui::{
 use crate::api::lyrics::TrackLyrics;
 use crate::artwork::ArtworkCache;
 use crate::config::AppConfig;
-use crate::i18n::{tr, tracks_count, Language};
+use crate::i18n::{import_matching_label, tr, tracks_count, Language};
 use crate::models::{
     LoginBrowserTab, NavTab, Playlist, ProfileTab, SearchMode, SettingsTab, StreamQuality, Track,
     User, UserProfile,
 };
 
-/// Memoized likes filter cache: `(filter_text, tracks_len, filtered_items)`.
-/// Recomputed only when the filter or the list length changes.
-pub type LikesFilterCache = Option<(String, usize, Vec<(usize, Track)>)>;
+/// Memoized likes filter cache: `(raw_filter, likes_rev, filtered_indices)`.
+/// Recomputed only when the filter string or likes list revision changes.
+/// Stores indices rather than cloning `Track` structs on every filter keystroke/frame.
+pub type LikesFilterCache = Option<(String, u64, Vec<usize>)>;
 use crate::ui::icons::{paint_lucide, LUCIDE_REFRESH, LUCIDE_SEARCH, LUCIDE_USER, LUCIDE_X};
 use crate::ui::now_playing::{render_now_playing, NowPlayingAction, NowPlayingProps};
 use crate::ui::profile_view::{
@@ -104,6 +105,7 @@ pub struct MainViewProps<'a> {
     pub profile_follow_busy: bool,
     pub profile_error: Option<&'a str>,
     pub likes_tracks: &'a [Track],
+    pub likes_rev: u64,
     pub likes_filter: &'a mut String,
     pub likes_filtered_cache: &'a mut LikesFilterCache,
     pub likes_has_more: bool,
@@ -111,6 +113,7 @@ pub struct MainViewProps<'a> {
     pub likes_error: Option<&'a str>,
     pub playlists: &'a [Playlist],
     pub selected_playlist: Option<&'a Playlist>,
+    pub can_delete_selected_playlist: bool,
     pub playlists_busy: bool,
     pub playlists_error: Option<&'a str>,
     pub queue: &'a [Track],
@@ -145,6 +148,7 @@ pub struct MainViewAction {
     pub refresh_likes: bool,
     pub open_playlist: Option<u64>,
     pub play_playlist: Option<u64>,
+    pub delete_imported_playlist: Option<u64>,
     pub close_playlist: bool,
     pub refresh_playlists: bool,
     pub open_account_settings: bool,
@@ -363,6 +367,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                     &mut body,
                     props.user,
                     props.likes_tracks,
+                    props.likes_rev,
                     props.likes_filter,
                     props.likes_filtered_cache,
                     props.likes_has_more,
@@ -382,6 +387,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                     props.user,
                     props.playlists,
                     props.selected_playlist,
+                    props.can_delete_selected_playlist,
                     props.playlists_busy,
                     props.playlists_error,
                     props.import_open,
@@ -810,6 +816,7 @@ fn render_likes_tab(
     ui: &mut Ui,
     user: Option<&User>,
     tracks: &[Track],
+    likes_rev: u64,
     filter: &mut String,
     cache: &mut LikesFilterCache,
     has_more: bool,
@@ -888,7 +895,8 @@ fn render_likes_tab(
 
     ui.add_space(8.0);
     // Sleek pill-styled inline filter box
-    let (fr, fclick) = ui.allocate_exact_size(vec2(280.0, 32.0), Sense::click());
+    let (fr, fclick) =
+        ui.allocate_exact_size(vec2(ui.available_width().clamp(160.0, 280.0), 32.0), Sense::click());
     let fclick = fclick.on_hover_cursor(CursorIcon::Text);
     let fid = Id::new("motly_likes_filter_input");
     let f_focused = ui.ctx().memory(|m| m.has_focus(fid));
@@ -947,15 +955,13 @@ fn render_likes_tab(
     }
     ui.add_space(8.0);
 
-    let needle = filter.trim().to_lowercase();
-    // Recompute only when filter text or list length changes.
-    let cache_key_len = tracks.len();
-    let cache_key_filter = needle.clone();
+    // Recompute only when raw filter string or likes list revision changes (zero alloc on idle frames).
     let valid = cache
         .as_ref()
-        .is_some_and(|(f, l, _)| f == &cache_key_filter && *l == cache_key_len);
+        .is_some_and(|(f, rev, _)| f == filter && *rev == likes_rev);
     if !valid {
-        let new_filtered: Vec<(usize, Track)> = tracks
+        let needle = filter.trim().to_lowercase();
+        let new_indices: Vec<usize> = tracks
             .iter()
             .enumerate()
             .filter(|(_, t)| {
@@ -963,13 +969,13 @@ fn render_likes_tab(
                     || t.title.to_lowercase().contains(&needle)
                     || t.artist.to_lowercase().contains(&needle)
             })
-            .map(|(i, t)| (i, t.clone()))
+            .map(|(i, _)| i)
             .collect();
-        *cache = Some((cache_key_filter, cache_key_len, new_filtered));
+        *cache = Some((filter.clone(), likes_rev, new_indices));
     }
-    let visible: &[(usize, Track)] = cache.as_ref().map(|(_, _, v)| v.as_slice()).unwrap_or(&[]);
+    let visible_indices: &[usize] = cache.as_ref().map(|(_, _, v)| v.as_slice()).unwrap_or(&[]);
 
-    if visible.is_empty() {
+    if visible_indices.is_empty() {
         if busy {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
@@ -986,10 +992,13 @@ fn render_likes_tab(
         .id_salt("motly_likes_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (display_idx, (orig_idx, track)) in visible.iter().enumerate() {
+            for (display_idx, &orig_idx) in visible_indices.iter().enumerate() {
+                let Some(track) = tracks.get(orig_idx) else {
+                    continue;
+                };
                 let r = track_row(
                     ui,
-                    ("lk", *orig_idx, track.id),
+                    ("lk", orig_idx, track.id),
                     display_idx,
                     track,
                     current_id == Some(track.id),
@@ -1002,14 +1011,17 @@ fn render_likes_tab(
                     lang,
                 );
                 if r.play {
-                    let list: Vec<Track> = visible.iter().map(|(_, t)| (*t).clone()).collect();
+                    let list: Vec<Track> = visible_indices
+                        .iter()
+                        .filter_map(|&i| tracks.get(i).cloned())
+                        .collect();
                     action.play_track_in_list = Some((display_idx, list));
                 }
                 if r.toggle_like {
                     action.toggle_like = Some((track.id, !track.liked));
                 }
                 if r.enqueue {
-                    action.enqueue_track = Some((*track).clone());
+                    action.enqueue_track = Some(track.clone());
                 }
                 if let Some(aid) = r.open_artist {
                     action.open_artist = Some(aid);
@@ -1066,6 +1078,7 @@ fn render_discover_tab(
             ui,
             title,
             pl,
+            false,
             pl_tracks_busy,
             current_id,
             is_playing,
@@ -1098,9 +1111,10 @@ fn render_discover_tab(
         return;
     }
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
         ui.label(egui::RichText::new(title).font(bold(22.0)).color(TEXT_PRIMARY));
-        ui.add_space(10.0);
+        ui.add_space(4.0);
         let (trend_lbl, top_lbl) = match lang {
             Language::Vietnamese => ("Thịnh hành", "Top 50"),
             Language::English => ("Trending", "Top 50"),
@@ -1114,27 +1128,25 @@ fn render_discover_tab(
             action.refresh_discover = true;
         }
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-            let rresp = rresp.on_hover_cursor(CursorIcon::PointingHand);
-            ui.painter().circle_filled(
-                rr.center(),
-                15.0,
-                glass(if rresp.hovered() { 0.14 } else { 0.06 }),
-            );
-            paint_lucide(ui.ctx(), ui.painter(), LUCIDE_REFRESH, rr.center(), 15.0, TEXT_PRIMARY);
-            if rresp.clicked() && !busy {
-                action.refresh_discover = true;
+        if !tracks.is_empty() {
+            if pill_button(ui, s.play_btn, true, accent).clicked() {
+                action.play_track_in_list = Some((0, tracks.to_vec()));
             }
-            if !tracks.is_empty() {
-                if pill_button(ui, s.shuffle_btn, false, accent).clicked() {
-                    action.play_shuffled_list = Some(tracks.to_vec());
-                }
-                if pill_button(ui, s.play_btn, true, accent).clicked() {
-                    action.play_track_in_list = Some((0, tracks.to_vec()));
-                }
+            if pill_button(ui, s.shuffle_btn, false, accent).clicked() {
+                action.play_shuffled_list = Some(tracks.to_vec());
             }
-        });
+        }
+        let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+        let rresp = rresp.on_hover_cursor(CursorIcon::PointingHand);
+        ui.painter().circle_filled(
+            rr.center(),
+            15.0,
+            glass(if rresp.hovered() { 0.14 } else { 0.06 }),
+        );
+        paint_lucide(ui.ctx(), ui.painter(), LUCIDE_REFRESH, rr.center(), 15.0, TEXT_PRIMARY);
+        if rresp.clicked() && !busy {
+            action.refresh_discover = true;
+        }
     });
 
     ui.add_space(8.0);
@@ -1271,6 +1283,7 @@ fn render_playlists_tab(
     user: Option<&User>,
     playlists: &[Playlist],
     selected: Option<&Playlist>,
+    can_delete_selected: bool,
     busy: bool,
     error: Option<&str>,
     import_open: &mut bool,
@@ -1295,6 +1308,7 @@ fn render_playlists_tab(
             ui,
             s.playlists_title,
             pl,
+            can_delete_selected,
             busy,
             current_id,
             is_playing,
@@ -1306,6 +1320,9 @@ fn render_playlists_tab(
         );
         if d.back {
             action.close_playlist = true;
+        }
+        if let Some(pid) = d.delete_playlist {
+            action.delete_imported_playlist = Some(pid);
         }
         if let Some(cid) = d.open_creator {
             action.open_artist = Some(cid);
@@ -1328,13 +1345,13 @@ fn render_playlists_tab(
     }
 
     // ── Playlists Header + 3rd-Party Import Toggle ───────────────────────────
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
         ui.label(
             egui::RichText::new(s.playlists_title)
                 .font(bold(22.0))
                 .color(TEXT_PRIMARY),
         );
-        ui.add_space(10.0);
         let import_lbl = match lang {
             Language::Vietnamese => "+ Nhập Playlist (Spotify, Apple, Deezer...)",
             Language::English => "+ Import Playlist (Spotify, Apple, Deezer...)",
@@ -1342,28 +1359,26 @@ fn render_playlists_tab(
         if chip_toggle(ui, import_lbl, *import_open, accent).clicked() {
             *import_open = !*import_open;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-            let rresp = rresp
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(s.playlists_refresh_tip);
-            ui.painter().circle_filled(
-                rr.center(),
-                15.0,
-                glass(if rresp.hovered() { 0.14 } else { 0.06 }),
-            );
-            paint_lucide(
-                ui.ctx(),
-                ui.painter(),
-                LUCIDE_REFRESH,
-                rr.center(),
-                15.0,
-                TEXT_PRIMARY,
-            );
-            if rresp.clicked() && !busy {
-                action.refresh_playlists = true;
-            }
-        });
+        let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+        let rresp = rresp
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(s.playlists_refresh_tip);
+        ui.painter().circle_filled(
+            rr.center(),
+            15.0,
+            glass(if rresp.hovered() { 0.14 } else { 0.06 }),
+        );
+        paint_lucide(
+            ui.ctx(),
+            ui.painter(),
+            LUCIDE_REFRESH,
+            rr.center(),
+            15.0,
+            TEXT_PRIMARY,
+        );
+        if rresp.clicked() && !busy {
+            action.refresh_playlists = true;
+        }
     });
 
     if *import_open {
@@ -1392,7 +1407,8 @@ fn render_playlists_tab(
                     .color(TEXT_SECONDARY),
                 );
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                     ui.label(
                         egui::RichText::new(match lang {
                             Language::Vietnamese => "Tên playlist (tuỳ chọn):",
@@ -1403,8 +1419,8 @@ fn render_playlists_tab(
                     );
                     ui.add(
                         egui::TextEdit::singleline(import_name)
-                            .desired_width(240.0)
-                            .hint_text("My Imported Mix"),
+                            .desired_width(ui.available_width().clamp(140.0, 240.0))
+                            .hint_text(s.import_name_hint),
                     );
                 });
                 ui.add_space(6.0);
@@ -1412,15 +1428,16 @@ fn render_playlists_tab(
                     egui::TextEdit::multiline(import_input)
                         .desired_rows(3)
                         .desired_width(ui.available_width())
-                        .hint_text("https://open.spotify.com/playlist/...  hoặc  Artist - Track Title"),
+                        .hint_text(s.import_hint_text),
                 );
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                     let btn_lbl = if import_busy {
                         if let Some((cur, tot)) = import_progress {
-                            format!("Matching {cur}/{tot}...")
+                            import_matching_label(lang, cur, tot)
                         } else {
-                            "Importing...".to_string()
+                            s.import_starting_btn.to_string()
                         }
                     } else {
                         match lang {

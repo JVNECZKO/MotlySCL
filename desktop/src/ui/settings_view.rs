@@ -328,22 +328,21 @@ fn render_audio_tab(
         });
 
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             ui.label(
                 egui::RichText::new(playback_speed_label(lang, config.playback_speed))
                     .font(semibold(13.5))
                     .color(TEXT_PRIMARY),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for &preset in &[2.0f32, 1.5, 1.25, 1.0, 0.75] {
-                    let active = (config.playback_speed - preset).abs() < 0.01;
-                    if chip_toggle(ui, &format!("{preset:.2}×"), active, accent).clicked() {
-                        config.playback_speed = preset;
-                        action.speed_changed = Some(preset);
-                        action.config_changed = true;
-                    }
+            for &preset in &[0.75f32, 1.0, 1.25, 1.5, 2.0] {
+                let active = (config.playback_speed - preset).abs() < 0.01;
+                if chip_toggle(ui, &format!("{preset:.2}×"), active, accent).clicked() {
+                    config.playback_speed = preset;
+                    action.speed_changed = Some(preset);
+                    action.config_changed = true;
                 }
-            });
+            }
         });
         ui.add_space(6.0);
         let mut spd = config.playback_speed;
@@ -362,7 +361,8 @@ fn render_audio_tab(
         }
 
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let pitch_title = match lang {
                 Language::Vietnamese => {
                     format!("Cao độ (Pitch): {:+.1} bán cung", config.playback_pitch)
@@ -376,23 +376,21 @@ fn render_audio_tab(
                     .font(semibold(13.5))
                     .color(TEXT_PRIMARY),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for &semi in &[4.0f32, 2.0, 0.0, -2.0, -4.0] {
-                    let active = (config.playback_pitch - semi).abs() < 0.05;
-                    let lbl = if semi > 0.0 {
-                        format!("+{semi:.0} st")
-                    } else if semi == 0.0 {
-                        "0 st".to_string()
-                    } else {
-                        format!("{semi:.0} st")
-                    };
-                    if chip_toggle(ui, &lbl, active, accent).clicked() {
-                        config.playback_pitch = semi;
-                        action.pitch_changed = Some(semi);
-                        action.config_changed = true;
-                    }
+            for &semi in &[-4.0f32, -2.0, 0.0, 2.0, 4.0] {
+                let active = (config.playback_pitch - semi).abs() < 0.05;
+                let lbl = if semi > 0.0 {
+                    format!("+{semi:.0} st")
+                } else if semi == 0.0 {
+                    "0 st".to_string()
+                } else {
+                    format!("{semi:.0} st")
+                };
+                if chip_toggle(ui, &lbl, active, accent).clicked() {
+                    config.playback_pitch = semi;
+                    action.pitch_changed = Some(semi);
+                    action.config_changed = true;
                 }
-            });
+            }
         });
         ui.add_space(6.0);
         let mut pitch = config.playback_pitch;
@@ -422,7 +420,8 @@ fn render_equalizer_tab(
 
     // ── 10-Band Graphic Equalizer ────────────────────────────────────────────
     section_card(ui, s.eq_title, s.eq_sub, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
             ui.label(
                 egui::RichText::new(s.eq_enable)
                     .font(semibold(13.5))
@@ -432,7 +431,7 @@ fn render_equalizer_tab(
                 action.eq_changed = true;
                 action.config_changed = true;
             }
-            ui.add_space(20.0);
+            ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(s.eq_anti_clip)
                     .font(regular(13.0))
@@ -483,10 +482,10 @@ fn render_equalizer_tab(
                 *built_in == name
             })
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             let mut save_clicked = false;
-            ui.add_enabled(
-                !eq_preset_name.trim().is_empty(),
+            ui.add(
                 egui::TextEdit::singleline(eq_preset_name)
                     .hint_text(s.eq_preset_name_ph)
                     .desired_width(160.0)
@@ -528,12 +527,12 @@ fn render_equalizer_tab(
         });
         if !config.custom_eq_presets.is_empty() {
             ui.add_space(6.0);
+            let mut delete_idx: Option<usize> = None;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                for idx in 0..config.custom_eq_presets.len() {
-                    let selected = config.custom_eq_presets[idx].gains == config.eq_gains
-                        && cur_preset.is_none();
-                    let label = format!("{}  ✕", config.custom_eq_presets[idx].name);
+                for (idx, preset) in config.custom_eq_presets.iter().enumerate() {
+                    let selected = preset.gains == config.eq_gains && cur_preset.is_none();
+                    let label = format!("{}  ×", preset.name);
                     let resp = ui.add(
                         egui::Button::new(
                             egui::RichText::new(label)
@@ -548,14 +547,12 @@ fn render_equalizer_tab(
                     );
                     let chip_rect = resp.rect;
                     if resp.clicked() {
-                        // Click near the trailing ✕ deletes; elsewhere applies.
+                        // Click near the trailing × deletes; elsewhere applies.
                         let pos = ui.input(|i| i.pointer.latest_pos().unwrap_or(chip_rect.center()));
-                        if pos.x > chip_rect.right() - 18.0 {
-                            config.custom_eq_presets.remove(idx);
-                            action.eq_preset_deleted = true;
-                            action.config_changed = true;
+                        if pos.x > chip_rect.right() - 20.0 {
+                            delete_idx = Some(idx);
                         } else {
-                            config.eq_gains = config.custom_eq_presets[idx].gains;
+                            config.eq_gains = preset.gains;
                             config.eq_enabled = true;
                             action.eq_changed = true;
                             action.config_changed = true;
@@ -563,6 +560,11 @@ fn render_equalizer_tab(
                     }
                 }
             });
+            if let Some(idx) = delete_idx {
+                config.custom_eq_presets.remove(idx);
+                action.eq_preset_deleted = true;
+                action.config_changed = true;
+            }
         }
 
         ui.add_space(14.0);
@@ -632,103 +634,115 @@ fn render_equalizer_tab(
         }
 
         ui.add_space(12.0);
-        // 10 Interactive Vertical Band Sliders
-        let col_w = (ui.available_width() / 10.0).max(40.0);
+        // 10 Interactive Vertical Band Sliders (scrolls horizontally only on ultra-narrow widths)
+        let avail_w = ui.available_width();
+        let col_w = (avail_w / 10.0).max(32.0);
+        let total_eq_w = (col_w * 10.0).max(avail_w);
         let slider_h = 128.0;
-        let (sliders_rect, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), slider_h + 38.0), Sense::hover());
+        let mut paint_bands = |ui: &mut Ui| {
+            let (sliders_rect, _) =
+                ui.allocate_exact_size(vec2(total_eq_w, slider_h + 38.0), Sense::hover());
 
-        for i in 0..10 {
-            let col_x = sliders_rect.left() + (i as f32 + 0.5) * col_w;
-            let track_rect = Rect::from_center_size(
-                pos2(col_x, sliders_rect.top() + 18.0 + slider_h * 0.5),
-                vec2(26.0, slider_h),
-            );
-            let resp = ui
-                .interact(
-                    track_rect,
-                    Id::new(("motly_eq_band", i)),
-                    Sense::click_and_drag(),
-                )
-                .on_hover_cursor(CursorIcon::ResizeVertical);
+            for i in 0..10 {
+                let col_x = sliders_rect.left() + (i as f32 + 0.5) * col_w;
+                let track_rect = Rect::from_center_size(
+                    pos2(col_x, sliders_rect.top() + 18.0 + slider_h * 0.5),
+                    vec2(26.0, slider_h),
+                );
+                let resp = ui
+                    .interact(
+                        track_rect,
+                        Id::new(("motly_eq_band", i)),
+                        Sense::click_and_drag(),
+                    )
+                    .on_hover_cursor(CursorIcon::ResizeVertical);
 
-            if resp.double_clicked() {
-                config.eq_gains[i] = 0.0;
-                action.eq_changed = true;
-                action.config_changed = true;
-            } else if let Some(ptr) = resp.interact_pointer_pos() {
-                if resp.dragged() || resp.clicked() {
-                    let norm = 1.0 - ((ptr.y - track_rect.top()) / slider_h).clamp(0.0, 1.0);
-                    let raw_db = (norm * 2.0 - 1.0) * MAX_DB;
-                    let snapped = (raw_db * 2.0).round() * 0.5;
-                    if (config.eq_gains[i] - snapped).abs() > 0.01 {
-                        config.eq_gains[i] = snapped;
-                        if !config.eq_enabled {
-                            config.eq_enabled = true;
+                if resp.double_clicked() {
+                    config.eq_gains[i] = 0.0;
+                    action.eq_changed = true;
+                    action.config_changed = true;
+                } else if let Some(ptr) = resp.interact_pointer_pos() {
+                    if resp.dragged() || resp.clicked() {
+                        let norm = 1.0 - ((ptr.y - track_rect.top()) / slider_h).clamp(0.0, 1.0);
+                        let raw_db = (norm * 2.0 - 1.0) * MAX_DB;
+                        let snapped = (raw_db * 2.0).round() * 0.5;
+                        if (config.eq_gains[i] - snapped).abs() > 0.01 {
+                            config.eq_gains[i] = snapped;
+                            if !config.eq_enabled {
+                                config.eq_enabled = true;
+                            }
+                            action.eq_changed = true;
                         }
-                        action.eq_changed = true;
                     }
                 }
-            }
-            if resp.drag_stopped() || resp.clicked() {
-                action.config_changed = true;
-            }
+                if resp.drag_stopped() || resp.clicked() {
+                    action.config_changed = true;
+                }
 
-            let gain = config.eq_gains[i];
-            let rail = Rect::from_center_size(track_rect.center(), vec2(4.0, slider_h));
-            ui.painter()
-                .rect_filled(rail, CornerRadius::same(2), glass(0.12));
+                let gain = config.eq_gains[i];
+                let rail = Rect::from_center_size(track_rect.center(), vec2(4.0, slider_h));
+                ui.painter()
+                    .rect_filled(rail, CornerRadius::same(2), glass(0.12));
 
-            let mid_y = track_rect.center().y;
-            let knob_y = mid_y - (gain / MAX_DB) * (slider_h * 0.5);
-            let active_fill = if config.eq_enabled {
-                accent
-            } else {
-                TEXT_MUTED
-            };
-            let fill_rect = Rect::from_min_max(
-                pos2(rail.left(), knob_y.min(mid_y)),
-                pos2(rail.right(), knob_y.max(mid_y)),
-            );
-            ui.painter()
-                .rect_filled(fill_rect, CornerRadius::same(2), active_fill);
-            ui.painter().circle_filled(
-                pos2(col_x, knob_y),
-                if resp.hovered() || resp.dragged() {
-                    7.0
-                } else {
-                    5.5
-                },
-                if config.eq_enabled {
-                    Color32::WHITE
-                } else {
-                    TEXT_SECONDARY
-                },
-            );
-
-            // dB readout top, frequency bottom
-            ui.painter().text(
-                pos2(col_x, sliders_rect.top() + 6.0),
-                Align2::CENTER_CENTER,
-                if gain > 0.0 {
-                    format!("+{gain:.0}")
-                } else {
-                    format!("{gain:.0}")
-                },
-                regular(10.5),
-                if gain.abs() > 0.05 && config.eq_enabled {
-                    TEXT_PRIMARY
+                let mid_y = track_rect.center().y;
+                let knob_y = mid_y - (gain / MAX_DB) * (slider_h * 0.5);
+                let active_fill = if config.eq_enabled {
+                    accent
                 } else {
                     TEXT_MUTED
-                },
-            );
-            ui.painter().text(
-                pos2(col_x, sliders_rect.bottom() - 8.0),
-                Align2::CENTER_CENTER,
-                BAND_LABELS[i],
-                semibold(11.0),
-                TEXT_SECONDARY,
-            );
+                };
+                let fill_rect = Rect::from_min_max(
+                    pos2(rail.left(), knob_y.min(mid_y)),
+                    pos2(rail.right(), knob_y.max(mid_y)),
+                );
+                ui.painter()
+                    .rect_filled(fill_rect, CornerRadius::same(2), active_fill);
+                ui.painter().circle_filled(
+                    pos2(col_x, knob_y),
+                    if resp.hovered() || resp.dragged() {
+                        7.0
+                    } else {
+                        5.5
+                    },
+                    if config.eq_enabled {
+                        Color32::WHITE
+                    } else {
+                        TEXT_SECONDARY
+                    },
+                );
+
+                // dB readout top, frequency bottom
+                ui.painter().text(
+                    pos2(col_x, sliders_rect.top() + 6.0),
+                    Align2::CENTER_CENTER,
+                    if gain > 0.0 {
+                        format!("+{gain:.0}")
+                    } else {
+                        format!("{gain:.0}")
+                    },
+                    regular(10.5),
+                    if gain.abs() > 0.05 && config.eq_enabled {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_MUTED
+                    },
+                );
+                ui.painter().text(
+                    pos2(col_x, sliders_rect.bottom() - 8.0),
+                    Align2::CENTER_CENTER,
+                    BAND_LABELS[i],
+                    semibold(11.0),
+                    TEXT_SECONDARY,
+                );
+            }
+        };
+        if total_eq_w > avail_w + 1.0 {
+            egui::ScrollArea::horizontal()
+                .id_salt("motly_eq_cols_scroll")
+                .auto_shrink([false, true])
+                .show(ui, paint_bands);
+        } else {
+            paint_bands(ui);
         }
     });
 }

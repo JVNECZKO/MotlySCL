@@ -127,12 +127,61 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
         return action;
     };
 
-    // ── Two-Column Immersive Stage ───────────────────────────────────────────
-    let content = Rect::from_min_max(
-        pos2(area.left() + 36.0, header_rect.bottom() + 20.0),
-        pos2(area.right() - 36.0, area.bottom() - 20.0),
+    // ── Two-Column Immersive Stage (or Segmented Narrow View) ────────────────
+    let pad_x = if area.width() < 700.0 { 16.0 } else { 36.0 };
+    let mut content = Rect::from_min_max(
+        pos2(area.left() + pad_x, header_rect.bottom() + 14.0),
+        pos2(area.right() - pad_x, area.bottom() - 16.0),
     );
     let wide = content.width() >= 760.0;
+
+    // Narrow mode switcher: Player | Up Next | Lyrics so all panels remain accessible at 620×400
+    let mut narrow_mode = 0u8;
+    if !wide {
+        let mode_id = Id::new("motly_np_narrow_mode");
+        let prev_lyr_id = Id::new("motly_np_prev_show_lyrics");
+        narrow_mode = ui.ctx().data_mut(|d| {
+            let prev_lyr = d.get_temp::<bool>(prev_lyr_id).unwrap_or(false);
+            let mut m = d.get_temp::<u8>(mode_id).unwrap_or(if *props.show_lyrics { 2 } else { 0 });
+            if *props.show_lyrics && !prev_lyr {
+                m = 2;
+            }
+            d.insert_temp(prev_lyr_id, *props.show_lyrics);
+            d.insert_temp(mode_id, m);
+            m
+        });
+
+        let bar_rect = Rect::from_min_size(content.min, vec2(content.width(), 34.0));
+        let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
+        bar_ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let mut next_mode = narrow_mode;
+            if chip_toggle(ui, s.now_playing_tab, narrow_mode == 0, props.accent).clicked() {
+                next_mode = 0;
+            }
+            let queue_lbl = format!("{} · {}", s.up_next, props.queue.len());
+            if chip_toggle(ui, &queue_lbl, narrow_mode == 1, props.accent).clicked() {
+                next_mode = 1;
+                *props.show_lyrics = false;
+            }
+            if chip_toggle(ui, s.lyrics_tab, narrow_mode == 2, props.accent).clicked() {
+                next_mode = 2;
+                *props.show_lyrics = true;
+                if props.lyrics.is_none() && !props.lyrics_busy {
+                    action.fetch_lyrics = true;
+                }
+            }
+            if next_mode != narrow_mode {
+                narrow_mode = next_mode;
+                ui.ctx().data_mut(|d| d.insert_temp(mode_id, next_mode));
+            }
+        });
+        content = Rect::from_min_max(pos2(content.left(), bar_rect.bottom() + 8.0), content.max);
+    }
+
+    let show_left = wide || narrow_mode == 0;
+    let show_right = wide || narrow_mode != 0;
+
     let left_w = if wide {
         (content.width() * 0.48).clamp(300.0, 460.0)
     } else {
@@ -140,191 +189,200 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
     };
 
     let left_rect = Rect::from_min_size(content.min, vec2(left_w, content.height()));
-    let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect));
-    left_ui.vertical_centered(|ui| {
-        let base_art = (left_rect.width() - 40.0)
-            .min(left_rect.height() - 165.0)
-            .clamp(190.0, 356.0);
-        // Subtle pause/play artwork scale breathing (soundcloud_mod .np-cover.is-paused)
-        let play_scale_t = ease_out_cubic(anim_bool(
-            ui.ctx(),
-            Id::new("motly_np_art_breathe"),
-            props.is_playing,
-            0.30,
-        ));
-        let art_side = base_art * (0.95 + 0.05 * play_scale_t);
-        let top_gap = ((left_rect.height() - art_side - 140.0) * 0.35).max(8.0);
-        ui.add_space(top_gap);
+    if show_left {
+        let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect));
+        ScrollArea::vertical()
+            .id_salt("motly_np_left_scroll")
+            .auto_shrink([false, false])
+            .show(&mut left_ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    let base_art = (left_rect.width() - 32.0)
+                        .min(left_rect.height() - 145.0)
+                        .clamp(84.0, 356.0);
+                    // Subtle pause/play artwork scale breathing (soundcloud_mod .np-cover.is-paused)
+                    let play_scale_t = ease_out_cubic(anim_bool(
+                        ui.ctx(),
+                        Id::new("motly_np_art_breathe"),
+                        props.is_playing,
+                        0.30,
+                    ));
+                    let art_side = base_art * (0.95 + 0.05 * play_scale_t);
+                    let top_gap = ((left_rect.height() - art_side - 140.0) * 0.35).max(4.0);
+                    ui.add_space(top_gap);
 
-        let (art_rect, _) = ui.allocate_exact_size(Vec2::splat(art_side), Sense::hover());
-        soft_shadow(ui.painter(), art_rect, 20.0, 34.0, 0.56);
-        paint_artwork_hero(
-            ui,
-            props.artwork,
-            track.artwork_url.as_deref(),
-            art_rect,
-            20.0,
-        );
+                    let (art_rect, _) = ui.allocate_exact_size(Vec2::splat(art_side), Sense::hover());
+                    soft_shadow(ui.painter(), art_rect, 20.0, 34.0, 0.56);
+                    paint_artwork_hero(
+                        ui,
+                        props.artwork,
+                        track.artwork_url.as_deref(),
+                        art_rect,
+                        20.0,
+                    );
 
-        ui.add_space(22.0);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(&track.title)
-                    .font(bold(21.0))
-                    .color(TEXT_PRIMARY),
-            )
-            .wrap(),
-        );
-        ui.add_space(4.0);
-        if let Some(aid) = track.artist_id.filter(|&id| id > 0) {
-            let resp = ui
-                .add(
-                    egui::Label::new(
-                        egui::RichText::new(&track.artist)
-                            .font(regular(14.5))
-                            .color(TEXT_SECONDARY),
-                    )
-                    .sense(Sense::click()),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(view_artist_profile_tip(props.lang, &track.artist));
-            if resp.hovered() {
-                ui.painter().line_segment(
-                    [
-                        pos2(resp.rect.left(), resp.rect.bottom() - 1.0),
-                        pos2(resp.rect.right(), resp.rect.bottom() - 1.0),
-                    ],
-                    egui::Stroke::new(1.0_f32, with_alpha(props.accent, 0.8)),
-                );
-            }
-            if resp.clicked() {
-                action.open_artist = Some(aid);
-            }
-        } else {
-            ui.label(
-                egui::RichText::new(&track.artist)
-                    .font(regular(14.5))
-                    .color(TEXT_SECONDARY),
-            );
-        }
+                    ui.add_space(if art_side < 140.0 { 12.0 } else { 20.0 });
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&track.title)
+                                .font(bold(if art_side < 140.0 { 18.0 } else { 21.0 }))
+                                .color(TEXT_PRIMARY),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    if let Some(aid) = track.artist_id.filter(|&id| id > 0) {
+                        let resp = ui
+                            .add(
+                                egui::Label::new(
+                                    egui::RichText::new(&track.artist)
+                                        .font(regular(14.5))
+                                        .color(TEXT_SECONDARY),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(view_artist_profile_tip(props.lang, &track.artist));
+                        if resp.hovered() {
+                            ui.painter().line_segment(
+                                [
+                                    pos2(resp.rect.left(), resp.rect.bottom() - 1.0),
+                                    pos2(resp.rect.right(), resp.rect.bottom() - 1.0),
+                                ],
+                                egui::Stroke::new(1.0_f32, with_alpha(props.accent, 0.8)),
+                            );
+                        }
+                        if resp.clicked() {
+                            action.open_artist = Some(aid);
+                        }
+                    } else {
+                        ui.label(
+                            egui::RichText::new(&track.artist)
+                                .font(regular(14.5))
+                                .color(TEXT_SECONDARY),
+                        );
+                    }
 
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let group_w = 180.0;
-            let pad = ((ui.available_width() - group_w) * 0.5).max(0.0);
-            ui.add_space(pad);
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        let group_w = 180.0;
+                        let pad = ((ui.available_width() - group_w) * 0.5).max(0.0);
+                        ui.add_space(pad);
 
-            // Quality / Preview / Go+ pill
-            if let Some(q) = props.current_quality {
-                let pill_w = if q.is_preview() { 92.0 } else { 66.0 };
-                let (qr, qresp) = ui.allocate_exact_size(vec2(pill_w, 26.0), Sense::hover());
-                quality_pill(
-                    ui.painter(),
-                    pos2(qr.left(), qr.center().y),
-                    q,
-                    props.accent,
-                );
-                if q.is_preview() {
-                    qresp.on_hover_text(s.preview_badge_tip);
-                }
-            } else if track.is_go_plus {
-                let (qr, _) = ui.allocate_exact_size(vec2(48.0, 26.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(qr, CornerRadius::same(6), with_alpha(GREEN_GO, 0.16));
-                ui.painter().text(
-                    qr.center(),
-                    Align2::CENTER_CENTER,
-                    "GO+",
-                    bold(10.0),
-                    GREEN_GO,
-                );
-            }
+                        // Quality / Preview / Go+ pill
+                        if let Some(q) = props.current_quality {
+                            let pill_w = if q.is_preview() { 92.0 } else { 66.0 };
+                            let (qr, qresp) = ui.allocate_exact_size(vec2(pill_w, 26.0), Sense::hover());
+                            quality_pill(
+                                ui.painter(),
+                                pos2(qr.left(), qr.center().y),
+                                q,
+                                props.accent,
+                            );
+                            if q.is_preview() {
+                                qresp.on_hover_text(s.preview_badge_tip);
+                            }
+                        } else if track.is_go_plus {
+                            let (qr, _) = ui.allocate_exact_size(vec2(48.0, 26.0), Sense::hover());
+                            ui.painter()
+                                .rect_filled(qr, CornerRadius::same(6), with_alpha(GREEN_GO, 0.16));
+                            ui.painter().text(
+                                qr.center(),
+                                Align2::CENTER_CENTER,
+                                "GO+",
+                                bold(10.0),
+                                GREEN_GO,
+                            );
+                        }
 
-            // Like action button
-            let (lr, lresp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-            let lresp = lresp
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(if track.liked {
-                    s.unlike_track_tip
-                } else {
-                    s.like_track_tip
+                        // Like action button
+                        let (lr, lresp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                        let lresp = lresp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(if track.liked {
+                                s.unlike_track_tip
+                            } else {
+                                s.like_track_tip
+                            });
+                        let lh = anim_bool(ui.ctx(), lresp.id.with("h"), lresp.hovered(), 0.14);
+                        ui.painter()
+                            .circle_filled(lr.center(), 17.0, glass(0.08 + 0.08 * lh));
+                        paint_heart(
+                            ui.ctx(),
+                            ui.painter(),
+                            lr.center(),
+                            16.0,
+                            track.liked,
+                            if track.liked {
+                                props.accent
+                            } else {
+                                lerp_color(TEXT_SECONDARY, Color32::WHITE, lh)
+                            },
+                        );
+                        if lresp.clicked() {
+                            action.toggle_like = Some((track.id, !track.liked));
+                        }
+
+                        // Copy link button
+                        if let Some(ref url) = track.permalink_url {
+                            let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                            let cresp = cresp
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(s.copy_sc_link_tip);
+                            let ch = anim_bool(ui.ctx(), cresp.id.with("h"), cresp.hovered(), 0.14);
+                            ui.painter()
+                                .circle_filled(cr.center(), 17.0, glass(0.08 + 0.08 * ch));
+                            paint_lucide(
+                                ui.ctx(),
+                                ui.painter(),
+                                LUCIDE_COPY,
+                                cr.center(),
+                                15.5,
+                                lerp_color(TEXT_SECONDARY, Color32::WHITE, ch),
+                            );
+                            if cresp.clicked() {
+                                action.copy_link = Some(url.clone());
+                            }
+                        }
+                    });
+
+                    if props.current_quality.is_some_and(StreamQuality::is_preview) {
+                        ui.add_space(10.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(s.preview_now_playing_note)
+                                    .font(semibold(11.5))
+                                    .color(AMBER_PREVIEW),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    ui.add_space(12.0);
                 });
-            let lh = anim_bool(ui.ctx(), lresp.id.with("h"), lresp.hovered(), 0.14);
-            ui.painter()
-                .circle_filled(lr.center(), 17.0, glass(0.08 + 0.08 * lh));
-            paint_heart(
-                ui.ctx(),
-                ui.painter(),
-                lr.center(),
-                16.0,
-                track.liked,
-                if track.liked {
-                    props.accent
-                } else {
-                    lerp_color(TEXT_SECONDARY, Color32::WHITE, lh)
-                },
-            );
-            if lresp.clicked() {
-                action.toggle_like = Some((track.id, !track.liked));
-            }
-
-            // Copy link button
-            if let Some(ref url) = track.permalink_url {
-                let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-                let cresp = cresp
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(s.copy_sc_link_tip);
-                let ch = anim_bool(ui.ctx(), cresp.id.with("h"), cresp.hovered(), 0.14);
-                ui.painter()
-                    .circle_filled(cr.center(), 17.0, glass(0.08 + 0.08 * ch));
-                paint_lucide(
-                    ui.ctx(),
-                    ui.painter(),
-                    LUCIDE_COPY,
-                    cr.center(),
-                    15.5,
-                    lerp_color(TEXT_SECONDARY, Color32::WHITE, ch),
-                );
-                if cresp.clicked() {
-                    action.copy_link = Some(url.clone());
-                }
-            }
-        });
-
-        if props.current_quality.is_some_and(StreamQuality::is_preview) {
-            ui.add_space(10.0);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(s.preview_now_playing_note)
-                        .font(semibold(11.5))
-                        .color(AMBER_PREVIEW),
-                )
-                .wrap(),
-            );
-        }
-    });
+            });
+    }
 
     // ── Right Column: Up Next / Synced Lyrics Liquid Glass Panel ─────────────
-    if wide {
-        let right_rect =
-            Rect::from_min_max(pos2(left_rect.right() + 28.0, content.top()), content.max);
+    if show_right {
+        let right_rect = if wide {
+            Rect::from_min_max(pos2(left_rect.right() + 28.0, content.top()), content.max)
+        } else {
+            content
+        };
         paint_liquid_glass_card(ui.painter(), right_rect, 18, 0.25, None);
 
-        let inner = right_rect.shrink2(vec2(16.0, 14.0));
+        let inner = right_rect.shrink2(vec2(14.0, 12.0));
         let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
         rui.horizontal(|ui| {
-            let queue_lbl = format!("{}  ·  {}", s.up_next, props.queue.len());
-            let lyrics_lbl = match props.lang {
-                Language::Vietnamese => "Lời bài hát",
-                Language::English => "Lyrics",
-            };
-            if chip_toggle(ui, &queue_lbl, !*props.show_lyrics, props.accent).clicked() {
-                *props.show_lyrics = false;
-            }
-            if chip_toggle(ui, lyrics_lbl, *props.show_lyrics, props.accent).clicked() {
-                *props.show_lyrics = true;
-                if props.lyrics.is_none() && !props.lyrics_busy {
-                    action.fetch_lyrics = true;
+            if wide {
+                let queue_lbl = format!("{}  ·  {}", s.up_next, props.queue.len());
+                if chip_toggle(ui, &queue_lbl, !*props.show_lyrics, props.accent).clicked() {
+                    *props.show_lyrics = false;
+                }
+                if chip_toggle(ui, s.lyrics_tab, *props.show_lyrics, props.accent).clicked() {
+                    *props.show_lyrics = true;
+                    if props.lyrics.is_none() && !props.lyrics_busy {
+                        action.fetch_lyrics = true;
+                    }
                 }
             }
             if !*props.show_lyrics {
@@ -383,31 +441,25 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
         rui.add_space(8.0);
         if *props.show_lyrics {
             if props.lyrics_busy {
-                rui.add_space(40.0);
+                rui.add_space(32.0);
                 rui.vertical_centered(|ui| {
                     let (sr, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
                     paint_spinner(ui.painter(), sr.center(), 10.0, props.time, props.accent);
                     ui.add_space(8.0);
                     ui.label(
-                        egui::RichText::new(match props.lang {
-                            Language::Vietnamese => "Đang tìm lời bài hát...",
-                            Language::English => "Searching lyrics...",
-                        })
-                        .font(regular(13.0))
-                        .color(TEXT_SECONDARY),
+                        egui::RichText::new(s.lyrics_searching)
+                            .font(regular(13.0))
+                            .color(TEXT_SECONDARY),
                     );
                 });
             } else if let Some(lyr) = props.lyrics {
                 if lyr.instrumental {
-                    rui.add_space(48.0);
+                    rui.add_space(40.0);
                     rui.vertical_centered(|ui| {
                         ui.label(
-                            egui::RichText::new(match props.lang {
-                                Language::Vietnamese => "♪ Nhạc không lời (Instrumental) ♪",
-                                Language::English => "♪ Instrumental Track ♪",
-                            })
-                            .font(semibold(16.0))
-                            .color(TEXT_SECONDARY),
+                            egui::RichText::new(s.lyrics_instrumental)
+                                .font(semibold(16.0))
+                                .color(TEXT_SECONDARY),
                         );
                     });
                 } else if !lyr.synced.is_empty() {
@@ -473,23 +525,19 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                         });
                 }
             } else {
-                rui.add_space(40.0);
+                rui.add_space(32.0);
                 rui.vertical_centered(|ui| {
-                    let msg = props.lyrics_error.unwrap_or(match props.lang {
-                        Language::Vietnamese => "Không tìm thấy lời bài hát cho bản nhạc này.",
-                        Language::English => "No lyrics found for this track.",
-                    });
+                    let msg = match props.lyrics_error {
+                        Some("No lyrics found for this track") | None => s.lyrics_not_found,
+                        Some(other) => other,
+                    };
                     ui.label(
                         egui::RichText::new(msg)
                             .font(regular(13.5))
                             .color(TEXT_MUTED),
                     );
                     ui.add_space(10.0);
-                    let retry_lbl = match props.lang {
-                        Language::Vietnamese => "Tìm lại lời bài hát",
-                        Language::English => "Retry Lyrics",
-                    };
-                    if chip_toggle(ui, retry_lbl, false, props.accent).clicked() {
+                    if chip_toggle(ui, s.lyrics_retry, false, props.accent).clicked() {
                         action.fetch_lyrics = true;
                     }
                 });

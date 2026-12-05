@@ -83,6 +83,7 @@ pub struct TimePitchSource<S: Source> {
     window: Vec<f32>,
     in_buf: VecDeque<f32>,
     overlap: Vec<f32>,
+    has_overlap_tail: bool,
     out_buf: VecDeque<f32>,
     in_eof: bool,
     frac_accum: f32,
@@ -110,6 +111,7 @@ impl<S: Source> TimePitchSource<S> {
             window,
             in_buf: VecDeque::with_capacity(win_frames * channels * 2),
             overlap,
+            has_overlap_tail: false,
             out_buf: VecDeque::with_capacity(hop_out * channels * 2),
             in_eof: false,
             frac_accum: 0.0,
@@ -131,15 +133,34 @@ impl<S: Source> TimePitchSource<S> {
 
         self.fill_input(win_samples);
         if self.in_buf.is_empty() {
+            if self.has_overlap_tail {
+                self.out_buf.extend(self.overlap.iter().copied());
+                self.overlap.fill(0.0);
+                self.has_overlap_tail = false;
+                return !self.out_buf.is_empty();
+            }
             return false;
         }
 
         let avail_frames = self.in_buf.len() / ch;
         if avail_frames < self.hop_out && self.in_eof {
-            // Drain tail cleanly
+            // Drain any overlap tail first, blended cleanly with remaining input samples,
+            // then flush any excess tail samples beyond the overlap window.
+            let mut i = 0;
             while let Some(s) = self.in_buf.pop_front() {
-                self.out_buf.push_back(s);
+                let tail = if self.has_overlap_tail && i < self.overlap.len() {
+                    self.overlap[i]
+                } else {
+                    0.0
+                };
+                self.out_buf.push_back((s + tail).clamp(-1.0, 1.0));
+                i += 1;
             }
+            if self.has_overlap_tail && i < self.overlap.len() {
+                self.out_buf.extend(self.overlap[i..].iter().copied());
+            }
+            self.overlap.fill(0.0);
+            self.has_overlap_tail = false;
             return !self.out_buf.is_empty();
         }
 
@@ -165,6 +186,7 @@ impl<S: Source> TimePitchSource<S> {
                 self.overlap[dst_idx] = sample * w;
             }
         }
+        self.has_overlap_tail = true;
 
         // Advance input by `hop_in = hop_out * stretch` frames (with fractional accumulator)
         let exact_hop = self.hop_out as f32 * stretch + self.frac_accum;
@@ -199,6 +221,7 @@ impl<S: Source> Iterator for TimePitchSource<S> {
         // Zero-overhead passthrough when stretch is ~1.0 (e.g. default 1.0x speed, 0 st pitch)
         if (stretch - 1.0).abs() < 0.005 {
             self.overlap.fill(0.0);
+            self.has_overlap_tail = false;
             self.frac_accum = 0.0;
             if let Some(s) = self.in_buf.pop_front() {
                 return Some(s);
@@ -242,6 +265,7 @@ impl<S: Source> Source for TimePitchSource<S> {
         self.in_buf.clear();
         self.out_buf.clear();
         self.overlap.fill(0.0);
+        self.has_overlap_tail = false;
         self.in_eof = false;
         self.frac_accum = 0.0;
         self.inner.try_seek(pos)
@@ -282,5 +306,20 @@ mod tests {
         );
         let out: Vec<f32> = src.collect();
         assert_eq!(out, data);
+    }
+
+    #[test]
+    fn eof_drains_remaining_overlap_tail_cleanly() {
+        let params = Arc::new(TimePitchParams::default());
+        params.set_speed(1.5);
+        // Exact multiple of hop_out so EOF hits with `in_buf.is_empty()` and pending overlap tail
+        let sr = 48_000u32;
+        let data = vec![0.4f32; sr as usize * 2]; // 1s stereo
+        let src = TimePitchSource::new(SamplesBuffer::new(nz!(2), nz!(48000), data), params);
+        let win_tail_expected = src.hop_out * 2;
+        let out: Vec<f32> = src.collect();
+        assert!(out.len() > win_tail_expected);
+        // Last emitted tail sample should decay smoothly near 0, not stay stuck at 0.4 cut off
+        assert!(out.last().copied().unwrap().abs() < 0.1);
     }
 }

@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use egui::{
     Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Stroke,
@@ -113,12 +113,56 @@ pub fn regular(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
 
+static SEMIBOLD_FAMILY: OnceLock<FontFamily> = OnceLock::new();
+static BOLD_FAMILY: OnceLock<FontFamily> = OnceLock::new();
+
+pub const SCRIPT_JP: u8 = 1 << 0;
+pub const SCRIPT_KR: u8 = 1 << 1;
+pub const SCRIPT_CN: u8 = 1 << 2;
+pub const SCRIPT_SYM: u8 = 1 << 3;
+pub const SCRIPT_INTL: u8 = 1 << 4;
+const ALL_SCRIPT_MASKS: u8 = SCRIPT_JP | SCRIPT_KR | SCRIPT_CN | SCRIPT_SYM | SCRIPT_INTL;
+
 pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(Arc::from("semibold")))
+    let fam = SEMIBOLD_FAMILY.get_or_init(|| FontFamily::Name(Arc::from("semibold")));
+    FontId::new(size, fam.clone())
 }
 
 pub fn bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(Arc::from("bold")))
+    let fam = BOLD_FAMILY.get_or_init(|| FontFamily::Name(Arc::from("bold")));
+    FontId::new(size, fam.clone())
+}
+
+/// Inspects user/media text to determine which heavy system fallback font packs
+/// (Japanese, Korean, Chinese, Symbols/Emoji, other non-Latin scripts) are needed.
+/// Returns `0` for ASCII, Latin/Vietnamese, Greek, Cyrillic, and common punctuation.
+pub fn detect_script_mask(text: &str) -> u8 {
+    let mut mask = 0u8;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            continue;
+        }
+        match ch {
+            '\u{0080}'..='\u{024F}' // Latin-1 Supplement (incl. ×, ·) + Latin Extended A/B
+            | '\u{0370}'..='\u{03FF}' // Greek
+            | '\u{0400}'..='\u{04FF}' // Cyrillic
+            | '\u{1E00}'..='\u{1EFF}' // Latin Extended Additional (Vietnamese)
+            | '\u{2000}'..='\u{206F}' => {} // General Punctuation (—, –, …)
+            '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' => mask |= SCRIPT_JP,
+            '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7AF}' => {
+                mask |= SCRIPT_KR;
+            }
+            '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' => {
+                mask |= SCRIPT_CN;
+            }
+            '\u{2600}'..='\u{27BF}' | '\u{1F000}'..='\u{1FAFF}' => mask |= SCRIPT_SYM,
+            _ => mask |= SCRIPT_INTL,
+        }
+        if mask == ALL_SCRIPT_MASKS {
+            break;
+        }
+    }
+    mask
 }
 
 pub fn apply_theme(ctx: &egui::Context) {
@@ -203,7 +247,7 @@ fn try_insert_font(defs: &mut FontDefinitions, key: &str, paths: &[&str]) -> boo
         };
         if !bytes.is_empty() {
             defs.font_data
-                .insert(key.to_string(), FontData::from_owned(bytes.to_vec()).into());
+                .insert(key.to_string(), FontData::from_static(bytes).into());
             return true;
         }
     }
@@ -252,6 +296,31 @@ fn try_insert_font(defs: &mut FontDefinitions, key: &str, paths: &[&str]) -> boo
 }
 
 fn load_system_fonts(ctx: &egui::Context) {
+    apply_system_fonts(ctx, 0);
+}
+
+/// Ensures any newly encountered CJK / Emoji / non-Latin script fallback fonts are
+/// loaded lazily on demand. Returns `true` if the font atlas was updated.
+pub fn ensure_script_fonts(ctx: &egui::Context, loaded_mask: &mut u8, needed_mask: u8) -> bool {
+    let missing = needed_mask & !*loaded_mask;
+    if missing == 0 {
+        return false;
+    }
+    *loaded_mask |= missing;
+    apply_system_fonts(ctx, *loaded_mask);
+    true
+}
+
+/// Drops heavy optional CJK / Emoji fallback font buffers before hiding to tray so
+/// Windows `K32EmptyWorkingSet` / Linux idle footprint stays minimal.
+pub fn reset_heavy_script_fonts(ctx: &egui::Context, loaded_mask: &mut u8) {
+    if *loaded_mask != 0 {
+        *loaded_mask = 0;
+        apply_system_fonts(ctx, 0);
+    }
+}
+
+fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
     let mut defs = FontDefinitions::default();
 
     let has_reg = try_insert_font(
@@ -281,8 +350,8 @@ fn load_system_fonts(ctx: &egui::Context) {
     );
 
     if has_reg {
-        // Drop unused built-in egui TTF buffers while keeping system Regular + Semibold + Bold
-        // and adding Unicode/CJK/Emoji fallback fonts so CJK, Cyrillic, Thai, and symbols render cleanly.
+        // Drop unused built-in egui TTF buffers while keeping primary Regular + Semibold + Bold.
+        // Heavy CJK (~50 MB) & symbol fallback fonts are loaded lazily only when rendered text needs them.
         defs.font_data
             .retain(|k, _| k == "ui_regular" || k == "ui_semibold");
         let has_bold = try_insert_font(
@@ -297,47 +366,66 @@ fn load_system_fonts(ctx: &egui::Context) {
             ],
         );
 
-        let fallback_specs: &[(&str, &[&str])] = &[
+        let fallback_specs: &[(u8, &str, &[&str])] = &[
             (
+                SCRIPT_JP,
                 "fb_jp",
                 &[
                     r"C:\Windows\Fonts\YuGothR.ttc",
                     r"C:\Windows\Fonts\meiryo.ttc",
                     r"C:\Windows\Fonts\msgothic.ttc",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
                 ],
             ),
             (
+                SCRIPT_KR,
                 "fb_kr",
-                &[r"C:\Windows\Fonts\malgun.ttf", r"C:\Windows\Fonts\gulim.ttc"],
+                &[
+                    r"C:\Windows\Fonts\malgun.ttf",
+                    r"C:\Windows\Fonts\gulim.ttc",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                ],
             ),
             (
+                SCRIPT_CN,
                 "fb_cn",
                 &[
                     r"C:\Windows\Fonts\msyh.ttc",
                     r"C:\Windows\Fonts\simhei.ttf",
                     r"C:\Windows\Fonts\simsun.ttc",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
                 ],
             ),
             (
+                SCRIPT_SYM,
                 "fb_sym",
                 &[
                     r"C:\Windows\Fonts\seguisym.ttf",
                     r"C:\Windows\Fonts\seguiemj.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                 ],
             ),
             (
+                SCRIPT_INTL,
                 "fb_intl",
                 &[
                     r"C:\Windows\Fonts\tahoma.ttf",
                     r"C:\Windows\Fonts\arial.ttf",
-                    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
                 ],
             ),
         ];
 
         let mut fallbacks: Vec<String> = Vec::new();
-        for (key, paths) in fallback_specs {
-            if try_insert_font(&mut defs, key, paths) {
+        for (bit, key, paths) in fallback_specs {
+            if (script_mask & *bit) != 0 && try_insert_font(&mut defs, key, paths) {
                 fallbacks.push((*key).to_string());
             }
         }
@@ -364,10 +452,18 @@ fn load_system_fonts(ctx: &egui::Context) {
         defs.families
             .insert(FontFamily::Proportional, reg_chain.clone());
         defs.families.insert(FontFamily::Monospace, reg_chain);
-        defs.families
-            .insert(FontFamily::Name(Arc::from("semibold")), semi_chain);
-        defs.families
-            .insert(FontFamily::Name(Arc::from("bold")), bold_chain);
+        defs.families.insert(
+            SEMIBOLD_FAMILY
+                .get_or_init(|| FontFamily::Name(Arc::from("semibold")))
+                .clone(),
+            semi_chain,
+        );
+        defs.families.insert(
+            BOLD_FAMILY
+                .get_or_init(|| FontFamily::Name(Arc::from("bold")))
+                .clone(),
+            bold_chain,
+        );
     } else {
         let default_prop = defs
             .families
@@ -375,11 +471,17 @@ fn load_system_fonts(ctx: &egui::Context) {
             .cloned()
             .unwrap_or_default();
         defs.families.insert(
-            FontFamily::Name(Arc::from("semibold")),
+            SEMIBOLD_FAMILY
+                .get_or_init(|| FontFamily::Name(Arc::from("semibold")))
+                .clone(),
             default_prop.clone(),
         );
-        defs.families
-            .insert(FontFamily::Name(Arc::from("bold")), default_prop);
+        defs.families.insert(
+            BOLD_FAMILY
+                .get_or_init(|| FontFamily::Name(Arc::from("bold")))
+                .clone(),
+            default_prop,
+        );
     }
 
     ctx.set_fonts(defs);
@@ -422,5 +524,15 @@ mod tests {
             cur, target,
             "lerp_color must never stall before reaching target"
         );
+    }
+
+    #[test]
+    fn detect_script_mask_skips_latin_and_detects_cjk_emoji_scripts() {
+        assert_eq!(detect_script_mask("ODESZA — The Last Goodbye (feat. Bettye LaVette)"), 0);
+        assert_eq!(detect_script_mask("Sơn Tùng M-TP - Chúng Ta Của Hiện Tại · 256×"), 0);
+        assert_eq!(detect_script_mask("YOASOBI - 夜に駆ける") & SCRIPT_JP, SCRIPT_JP);
+        assert_eq!(detect_script_mask("BTS (방탄소년단)") & SCRIPT_KR, SCRIPT_KR);
+        assert_eq!(detect_script_mask("周杰倫 - 晴天") & SCRIPT_CN, SCRIPT_CN);
+        assert_eq!(detect_script_mask("Night Drive 🌙✨") & SCRIPT_SYM, SCRIPT_SYM);
     }
 }
