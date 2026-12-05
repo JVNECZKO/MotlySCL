@@ -45,12 +45,12 @@
 
 ## Đo đạc hiệu năng & Mức chiếm tài nguyên
 
-| | **MotlySCL (`v1.7.5`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
+| | **MotlySCL (`v1.7.6`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
 | :--- | :--- | :--- | :--- |
 | **RAM (Thu nhỏ xuống Khay hệ thống)** | **5.2 MB** (`0%` CPU) | Tiến trình trình duyệt vẫn chạy nền | Runtime Chromium / WebView2 vẫn thường trực |
 | **RAM (Khi mở cửa sổ / Phát nhạc)** | **Dưới 80 MB** (thường `35–78 MB`) | Nguyên tab trình duyệt + JS VM + media stack | Tiến trình trình duyệt nhúng + âm thanh |
-| **Dung lượng tải xuống** | **10.14 MiB** (`.exe`) · **9.02 MiB** (AppImage) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
-| **Dung lượng trên ổ đĩa** | **~10.14 MiB** (`.exe`) / **~9.02 MiB** (AppImage) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
+| **Dung lượng tải xuống** | **10.58 MiB** (`.exe`) · **9.12 MiB** (AppImage) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
+| **Dung lượng trên ổ đĩa** | **~10.58 MiB** (`.exe`) / **~9.12 MiB** (AppImage) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
 | **Chạy nhân trình duyệt bên trong** | **Không** (Thuần Native Rust OpenGL) | Có | Có |
 
 | Trạng thái | Ảnh chụp thực tế Windows Task Manager |
@@ -58,7 +58,7 @@
 | **Ẩn xuống Khay hệ thống** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="Mức RAM MotlySCL khi ẩn xuống khay hệ thống: 5.2 MB, 0% CPU" width="686" /> |
 | **Đang phát nhạc** (`35.2 MB` tĩnh · `< 80 MB` đỉnh khi cuộn UI) | <img src="docs/ram-playing.png" alt="Mức RAM MotlySCL khi đang phát nhạc: 35.2 MB (dưới 80 MB khi mở cửa sổ), 0% CPU" width="685" /> |
 
-<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>); xem <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.5">Release v1.7.5</a> kèm tệp <code>SHA256SUMS.txt</code> cho cả bản Windows MSVC và Linux AppImage.</sub>
+<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>); xem <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.6">Release v1.7.6</a> kèm tệp <code>SHA256SUMS.txt</code> cho cả bản Windows MSVC và Linux AppImage.</sub>
 
 ---
 

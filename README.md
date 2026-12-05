@@ -45,12 +45,12 @@
 
 ## Benchmarks & Footprint
 
-| | **MotlySCL (`v1.7.5`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
+| | **MotlySCL (`v1.7.6`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **5.2 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Open Window / Playback)** | **< 80 MB** (typically `35–78 MB`) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
-| **Download Size** | **10.14 MiB** (`.exe`) · **9.02 MiB** (AppImage) | Browser required | Full runtime installer |
-| **Installed Disk Size** | **~10.14 MiB** (`.exe`) / **~9.02 MiB** (AppImage) | Browser installation + cache | Runtime + bundled web assets |
+| **Download Size** | **10.58 MiB** (`.exe`) · **9.12 MiB** (AppImage) | Browser required | Full runtime installer |
+| **Installed Disk Size** | **~10.58 MiB** (`.exe`) / **~9.12 MiB** (AppImage) | Browser installation + cache | Runtime + bundled web assets |
 | **Runs a Web Browser Inside** | **No** (Native Rust OpenGL) | Yes | Yes |
 
 | State | Windows Task Manager Capture |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` steady · `< 80 MB` peak while browsing) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB (under 80 MB active window peak), 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (captured on <code>v1.6.0</code>); see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.5">v1.7.5 Release</a> for verified <code>SHA256SUMS.txt</code> artifacts for both Windows MSVC and Linux AppImage.</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (captured on <code>v1.6.0</code>); see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.6">v1.7.6 Release</a> for verified <code>SHA256SUMS.txt</code> artifacts for both Windows MSVC and Linux AppImage.</sub>
 
 ---
 
