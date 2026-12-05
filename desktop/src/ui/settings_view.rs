@@ -683,31 +683,28 @@ fn render_equalizer_tab(
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 for (idx, preset) in config.custom_eq_presets.iter().enumerate() {
                     let selected = preset.gains == config.eq_gains && cur_preset.is_none();
-                    let label = format!("{}  ×", preset.name);
-                    let resp = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(label)
-                                .font(regular(12.0))
-                                .color(if selected {
-                                    TEXT_PRIMARY
-                                } else {
-                                    TEXT_SECONDARY
-                                }),
+                    if chip_toggle(ui, &preset.name, selected, accent).clicked() {
+                        config.eq_gains = preset.gains;
+                        config.eq_enabled = true;
+                        action.eq_changed = true;
+                        action.config_changed = true;
+                    }
+                    let del_resp = ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("×")
+                                    .font(regular(12.0))
+                                    .color(TEXT_MUTED),
+                            )
+                            .small(),
                         )
-                        .small(),
-                    );
-                    let chip_rect = resp.rect;
-                    if resp.clicked() {
-                        // Click near the trailing × deletes; elsewhere applies.
-                        let pos = ui.input(|i| i.pointer.latest_pos().unwrap_or(chip_rect.center()));
-                        if pos.x > chip_rect.right() - 20.0 {
-                            delete_idx = Some(idx);
-                        } else {
-                            config.eq_gains = preset.gains;
-                            config.eq_enabled = true;
-                            action.eq_changed = true;
-                            action.config_changed = true;
-                        }
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(match lang {
+                            Language::Vietnamese => "Xóa preset",
+                            Language::English => "Delete preset",
+                        });
+                    if del_resp.clicked() {
+                        delete_idx = Some(idx);
                     }
                 }
             });

@@ -4,6 +4,7 @@ use std::io::{BufReader, Read, Seek};
 use std::num::NonZero;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -379,7 +380,7 @@ fn attach_source_to_player<S>(
     safe: PanicSafeSource<S>,
     mixer: &Mixer,
     volume: f32,
-    player_rate: f32,
+    rate_nudge_bits: Option<Arc<AtomicU32>>,
     eq_params: Arc<EqParams>,
     time_pitch: Arc<TimePitchParams>,
     loudness: Arc<LoudnessParams>,
@@ -390,14 +391,15 @@ where
 {
     let player = Player::connect_new(mixer);
     player.set_volume(volume.clamp(0.0, 1.0));
-    player.set_speed(player_rate.clamp(0.25, 4.0));
     if start_paused {
         player.pause();
     }
-    player.append(LoudnessSource::new(
-        TimePitchSource::new(EqSource::new(safe, eq_params), time_pitch),
-        loudness,
-    ));
+    let eq_src = EqSource::new(safe, eq_params);
+    let pitch_src = match rate_nudge_bits {
+        Some(nudge) => TimePitchSource::with_nudge(eq_src, time_pitch, Some(nudge)),
+        None => TimePitchSource::new(eq_src, time_pitch),
+    };
+    player.append(LoudnessSource::new(pitch_src, loudness));
     player
 }
 
@@ -439,7 +441,7 @@ pub fn create_player_from_reader<R>(
     opus: bool,
     mixer: &Mixer,
     volume: f32,
-    player_rate: f32,
+    rate_nudge_bits: Option<Arc<AtomicU32>>,
     initial_seek_secs: f64,
     eq_params: Arc<EqParams>,
     time_pitch: Arc<TimePitchParams>,
@@ -457,7 +459,7 @@ where
             safe,
             mixer,
             volume,
-            player_rate,
+            rate_nudge_bits,
             eq_params,
             time_pitch,
             loudness,
@@ -472,7 +474,7 @@ where
             safe,
             mixer,
             volume,
-            player_rate,
+            rate_nudge_bits,
             eq_params,
             time_pitch,
             loudness,
@@ -519,7 +521,7 @@ mod tests {
             false,
             &mixer,
             0.5,
-            1.0,
+            None,
             0.0,
             eq,
             tp,
@@ -546,7 +548,7 @@ mod tests {
             false,
             &mixer,
             0.5,
-            1.0,
+            None,
             0.0,
             eq,
             tp,
@@ -577,7 +579,7 @@ mod tests {
             false,
             &mixer,
             0.5,
-            1.25,
+            None,
             0.4,
             eq,
             tp,
@@ -631,5 +633,99 @@ mod tests {
         assert_eq!(safe.next(), Some(0.25));
         assert_eq!(safe.next(), None);
         assert_eq!(safe.next(), None);
+    }
+
+    struct SineNoneSpanSource {
+        frame: usize,
+        total_frames: usize,
+        ch_idx: usize,
+    }
+
+    impl Iterator for SineNoneSpanSource {
+        type Item = f32;
+
+        fn next(&mut self) -> Option<f32> {
+            if self.frame >= self.total_frames {
+                return None;
+            }
+            let val = 0.4 * (std::f32::consts::TAU * 440.0 * self.frame as f32 / 48_000.0).sin();
+            self.ch_idx += 1;
+            if self.ch_idx >= 2 {
+                self.ch_idx = 0;
+                self.frame += 1;
+            }
+            Some(val)
+        }
+    }
+
+    impl Source for SineNoneSpanSource {
+        fn current_span_len(&self) -> Option<usize> {
+            None
+        }
+
+        fn channels(&self) -> NonZero<u16> {
+            NonZero::new(2).unwrap()
+        }
+
+        fn sample_rate(&self) -> NonZero<u32> {
+            NonZero::new(48_000).unwrap()
+        }
+
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    fn count_rising_zero_crossings(samples: &[f32]) -> usize {
+        samples
+            .windows(2)
+            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+            .count()
+    }
+
+    #[test]
+    fn live_pitch_shift_changes_output_pitch_on_none_span_source_via_mixer() {
+        let (mixer, mut out_mixer) = rodio::mixer::mixer(
+            NonZeroU16::new(2).unwrap(),
+            NonZeroU32::new(48_000).unwrap(),
+        );
+        let safe = PanicSafeSource::try_new(SineNoneSpanSource {
+            frame: 0,
+            total_frames: 48_000 * 4,
+            ch_idx: 0,
+        })
+        .unwrap();
+        let eq = Arc::new(EqParams::default());
+        let tp = Arc::new(TimePitchParams::default());
+        let loud = Arc::new(LoudnessParams::default());
+        let player = attach_source_to_player(safe, &mixer, 1.0, None, eq, tp.clone(), loud, false);
+
+        // Pull 0.25s at 0 st -> ~440 Hz
+        let mut base_left = Vec::with_capacity(12_000);
+        for _ in 0..12_000 {
+            base_left.push(out_mixer.next().unwrap_or(0.0));
+            let _ = out_mixer.next();
+        }
+        let base_crossings = count_rising_zero_crossings(&base_left[2400..]);
+
+        // Shift live to +12 semitones (2.0x frequency = ~880 Hz) while keeping speed = 1.0x
+        tp.set_pitch_semitones(12.0);
+
+        // Settle 100ms then capture 200ms
+        for _ in 0..(4800 * 2) {
+            let _ = out_mixer.next();
+        }
+        let mut shifted_left = Vec::with_capacity(9_600);
+        for _ in 0..9_600 {
+            shifted_left.push(out_mixer.next().unwrap_or(0.0));
+            let _ = out_mixer.next();
+        }
+        let shifted_crossings = count_rising_zero_crossings(&shifted_left);
+        player.stop();
+
+        assert!(
+            shifted_crossings >= (base_crossings * 7) / 4,
+            "+12 st pitch shift via Mixer must roughly double frequency: base={base_crossings} shifted={shifted_crossings}"
+        );
     }
 }

@@ -235,7 +235,7 @@ pub struct AudioEngine {
     transition_gen: Arc<AtomicU64>,
     prefetch_part_seq: Arc<AtomicU64>,
     fade_in_gain_bits: Arc<AtomicU32>,
-    fade_in_speed_nudge_bits: Arc<AtomicU32>,
+    fade_in_nudge: Arc<Mutex<Option<Arc<AtomicU32>>>>,
     next_track_hint: Arc<Mutex<Option<PrefetchTrackHint>>>,
     prefetch: Arc<Mutex<PrefetchState>>,
     fading_out: Arc<Mutex<Option<FadingOutPlayer>>>,
@@ -485,7 +485,7 @@ impl AudioEngine {
             transition_gen: Arc::new(AtomicU64::new(0)),
             prefetch_part_seq: Arc::new(AtomicU64::new(1)),
             fade_in_gain_bits: Arc::new(AtomicU32::new(1.0f32.to_bits())),
-            fade_in_speed_nudge_bits: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            fade_in_nudge: Arc::new(Mutex::new(None)),
             next_track_hint: Arc::new(Mutex::new(None)),
             prefetch: Arc::new(Mutex::new(PrefetchState::Idle)),
             fading_out: Arc::new(Mutex::new(None)),
@@ -889,7 +889,7 @@ impl AudioEngine {
         start_paused: bool,
         initial_seek_secs: f64,
         volume: f32,
-        speed_nudge: f32,
+        rate_nudge_bits: Option<Arc<AtomicU32>>,
     ) -> Result<(Player, Option<f64>, f64), String> {
         let mut file =
             File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
@@ -902,7 +902,6 @@ impl AudioEngine {
         let file =
             File::open(path).map_err(|e| format!("Failed to reopen {}: {e}", path.display()))?;
         let mixer = lock_unpoisoned(&self.mixer).clone();
-        let player_rate = (self.time_pitch.pitch_ratio() * speed_nudge).clamp(0.25, 4.0);
         create_player_from_reader(
             file,
             byte_len,
@@ -910,7 +909,7 @@ impl AudioEngine {
             opus,
             &mixer,
             volume,
-            player_rate,
+            rate_nudge_bits,
             initial_seek_secs,
             self.eq_params.clone(),
             self.time_pitch.clone(),
@@ -926,8 +925,7 @@ impl AudioEngine {
         initial_seek_secs: f64,
     ) -> Result<(Player, Option<f64>, f64), String> {
         let vol = *lock_unpoisoned(&self.volume);
-        let nudge = f32::from_bits(self.fade_in_speed_nudge_bits.load(Ordering::Acquire));
-        self.build_player_from_file_with_params(path, start_paused, initial_seek_secs, vol, nudge)
+        self.build_player_from_file_with_params(path, start_paused, initial_seek_secs, vol, None)
     }
 
     pub fn set_output_device(&self, device_name: Option<String>) {
@@ -946,14 +944,6 @@ impl AudioEngine {
 
     pub fn set_pitch_semitones(&self, semitones: f32) {
         self.time_pitch.set_pitch_semitones(semitones);
-        let rate = self.time_pitch.pitch_ratio();
-        let nudge = f32::from_bits(self.fade_in_speed_nudge_bits.load(Ordering::Acquire));
-        if let Some(ref p) = *lock_unpoisoned(&self.player) {
-            p.set_speed((rate * nudge).clamp(0.25, 4.0));
-        }
-        if let Some(ref f) = *lock_unpoisoned(&self.fading_out) {
-            f.player.set_speed(rate.clamp(0.25, 4.0));
-        }
     }
 
     pub fn set_eq(&self, enabled: bool, gains: &Gains, no_clip: bool) {
@@ -1381,7 +1371,6 @@ impl AudioEngine {
                                 .map_err(|e| format!("GrowingReader failed: {e}"))?;
                             let mixer = lock_unpoisoned(&engine_for_decode.mixer).clone();
                             let vol = *lock_unpoisoned(&engine_for_decode.volume);
-                            let player_rate = engine_for_decode.time_pitch.pitch_ratio();
                             create_player_from_reader(
                                 reader,
                                 total,
@@ -1389,7 +1378,7 @@ impl AudioEngine {
                                 opus,
                                 &mixer,
                                 vol,
-                                player_rate,
+                                None,
                                 0.0,
                                 engine_for_decode.eq_params.clone(),
                                 engine_for_decode.time_pitch.clone(),
@@ -1913,17 +1902,16 @@ impl AudioEngine {
         self.transition_gen.fetch_add(1, Ordering::AcqRel);
         self.fade_in_gain_bits
             .store(1.0f32.to_bits(), Ordering::Release);
-        self.fade_in_speed_nudge_bits
-            .store(1.0f32.to_bits(), Ordering::Release);
+        if let Some(nudge) = lock_unpoisoned(&self.fade_in_nudge).take() {
+            nudge.store(1.0f32.to_bits(), Ordering::Release);
+        }
         *lock_unpoisoned(&self.automix_badge) = None;
         self.cleanup_fading_out();
         self.clear_prefetch();
         if restore_active_player {
             let vol = *lock_unpoisoned(&self.volume);
-            let rate = self.time_pitch.pitch_ratio();
             if let Some(ref p) = *lock_unpoisoned(&self.player) {
                 p.set_volume(vol);
-                p.set_speed(rate);
             }
         }
     }
@@ -2316,6 +2304,12 @@ impl AudioEngine {
                 0.0
             };
             let initial_nudge = prep.plan.in_speed_ratio;
+            let crossfade_nudge = if prep.plan.beat_matched && (initial_nudge - 1.0).abs() > 1e-4 {
+                Some(Arc::new(AtomicU32::new(initial_nudge.to_bits())))
+            } else {
+                None
+            };
+            let nudge_for_build = crossfade_nudge.clone();
             let eng_build = engine.clone();
 
             let built = tokio::task::spawn_blocking(move || {
@@ -2325,7 +2319,7 @@ impl AudioEngine {
                         false,
                         in_start_secs,
                         0.0,
-                        initial_nudge,
+                        nudge_for_build,
                     )
                 } else if let Some(live) = live_opt {
                     let mut head = [0u8; 64];
@@ -2337,7 +2331,6 @@ impl AudioEngine {
                     let reader = GrowingReader::open(live)
                         .map_err(|e| format!("Prefetch GrowingReader failed: {e}"))?;
                     let mixer = lock_unpoisoned(&eng_build.mixer).clone();
-                    let rate = (eng_build.time_pitch.pitch_ratio() * initial_nudge).clamp(0.25, 4.0);
                     create_player_from_reader(
                         reader,
                         total,
@@ -2345,7 +2338,7 @@ impl AudioEngine {
                         opus,
                         &mixer,
                         0.0,
-                        rate,
+                        nudge_for_build,
                         0.0,
                         eng_build.eq_params.clone(),
                         eng_build.time_pitch.clone(),
@@ -2448,9 +2441,7 @@ impl AudioEngine {
             engine
                 .fade_in_gain_bits
                 .store(0.0f32.to_bits(), Ordering::Release);
-            engine
-                .fade_in_speed_nudge_bits
-                .store(initial_nudge.to_bits(), Ordering::Release);
+            *lock_unpoisoned(&engine.fade_in_nudge) = crossfade_nudge.clone();
             *lock_unpoisoned(&engine.automix_badge) = Some(AutoMixBadge {
                 active_until: Instant::now()
                     + Duration::from_secs_f32(prep.plan.fade_secs.max(1.0) + 1.5),
@@ -2512,18 +2503,14 @@ impl AudioEngine {
                     .fade_in_gain_bits
                     .store(in_gain.to_bits(), Ordering::Release);
                 if beat_matched {
-                    engine
-                        .fade_in_speed_nudge_bits
-                        .store(nudge.to_bits(), Ordering::Release);
+                    if let Some(ref nb) = crossfade_nudge {
+                        nb.store(nudge.to_bits(), Ordering::Release);
+                    }
                 }
 
                 let base_vol = *lock_unpoisoned(&engine.volume);
-                let pitch_rate = engine.time_pitch.pitch_ratio();
                 if let Some(ref p) = *lock_unpoisoned(&engine.player) {
                     p.set_volume((base_vol * in_gain).clamp(0.0, 1.0));
-                    if beat_matched {
-                        p.set_speed((pitch_rate * nudge).clamp(0.25, 4.0));
-                    }
                 }
 
                 let drop_old_early = {
@@ -2553,14 +2540,13 @@ impl AudioEngine {
                 engine
                     .fade_in_gain_bits
                     .store(1.0f32.to_bits(), Ordering::Release);
-                engine
-                    .fade_in_speed_nudge_bits
-                    .store(1.0f32.to_bits(), Ordering::Release);
+                if let Some(ref nb) = crossfade_nudge {
+                    nb.store(1.0f32.to_bits(), Ordering::Release);
+                }
+                *lock_unpoisoned(&engine.fade_in_nudge) = None;
                 let base_vol = *lock_unpoisoned(&engine.volume);
-                let pitch_rate = engine.time_pitch.pitch_ratio();
                 if let Some(ref p) = *lock_unpoisoned(&engine.player) {
                     p.set_volume(base_vol);
-                    p.set_speed(pitch_rate);
                 }
                 engine.cleanup_fading_out();
             }

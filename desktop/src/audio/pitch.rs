@@ -1,12 +1,20 @@
-//! Pure-Rust lock-free Hann-windowed Overlap-Add (OLA) time-stretcher so playback
-//! **Speed** (tempo) and **Pitch** (semitones) can be adjusted completely independently.
+//! Pure-Rust lock-free WSOLA time-stretcher + Cubic Hermite pitch resampler
+//! so playback **Speed** (`0.5×..=2.0×`) and **Pitch** (`-12..=+12 st`) are
+//! adjusted independently without relying on `rodio::Player::set_speed`.
 //!
 //! Architecture:
-//! - `rodio::Player::set_speed(pitch_ratio)` shifts pitch by `2^(semitones / 12)`.
-//! - `TimePitchSource` applies OLA time-stretching by `stretch = speed / pitch_ratio`,
-//!   so net tempo is `pitch_ratio * (speed / pitch_ratio) = speed` while pitch stays at
-//!   `pitch_ratio`.
-//! - When `|stretch - 1.0| < 0.005`, runs in zero-overhead direct passthrough mode.
+//! - Stage 1 (`WSOLA`): Waveform-Similarity Overlap-Add time-stretches input frames
+//!   by `stretch = speed / pitch_ratio`, locking grain phase onto the previous grain's
+//!   natural continuation tail via energy-normalized cross-correlation so periodic
+//!   waveforms never cancel out or buzz at grain boundaries.
+//! - Stage 2 (`PitchResampler`): 4-point Catmull-Rom cubic Hermite interpolation
+//!   with linear-phase anti-aliasing prefilter for upward pitch shifts, consuming
+//!   `pitch_ratio * player_nudge` Stage-1 frames per output frame at constant sample rate.
+//! - Keeping `rodio::Player` speed fixed at `1.0` ensures pitch shifts work live on
+//!   all codecs (including `Ogg/Opus` where `current_span_len()` is `None`) with exact
+//!   `Player::get_pos()` timing and zero `rodio::SampleRateConverter` aliasing/overflow.
+//! - When both `stretch` and `pitch_ratio * player_nudge` are `~1.0`, runs in
+//!   bit-exact, zero-allocation direct passthrough mode.
 
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
@@ -39,10 +47,13 @@ impl Default for TimePitchParams {
 
 impl TimePitchParams {
     fn recompute_cached(&self) {
-        let stretch = (self.speed() / self.pitch_ratio()).clamp(0.25, 4.0);
+        let pitch_ratio = self.pitch_ratio();
+        let stretch = (self.speed() / pitch_ratio).clamp(0.25, 4.0);
         self.stretch_bits.store(stretch.to_bits(), Ordering::Relaxed);
-        self.passthrough
-            .store((stretch - 1.0).abs() < 0.005, Ordering::Relaxed);
+        self.passthrough.store(
+            (stretch - 1.0).abs() < 0.005 && (pitch_ratio - 1.0).abs() < 0.0005,
+            Ordering::Relaxed,
+        );
     }
 
     pub fn set_speed(&self, speed: f32) {
@@ -74,12 +85,12 @@ impl TimePitchParams {
         f32::from_bits(self.pitch_semitones_bits.load(Ordering::Relaxed)).clamp(-12.0, 12.0)
     }
 
-    /// Frequency multiplier `2^(semitones / 12)` applied to `rodio::Player::set_speed`.
+    /// Frequency multiplier `2^(semitones / 12)`.
     pub fn pitch_ratio(&self) -> f32 {
         2.0_f32.powf(self.pitch_semitones() / 12.0)
     }
 
-    /// Cached time-stretch factor needed inside `TimePitchSource` so net tempo equals `speed()`.
+    /// Cached time-stretch factor for the WSOLA stage (`speed / pitch_ratio`).
     pub fn stretch_ratio(&self) -> f32 {
         f32::from_bits(self.stretch_bits.load(Ordering::Relaxed)).clamp(0.25, 4.0)
     }
@@ -89,52 +100,189 @@ impl TimePitchParams {
     }
 }
 
-/// Real-time Hann-windowed OLA time-stretcher wrapping any `rodio::Source`.
+#[inline]
+fn sanitize_sample(s: f32) -> f32 {
+    if s.is_finite() {
+        s
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn catmull_rom(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    0.5 * ((2.0 * y1)
+        + (-y0 + y2) * t
+        + (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3) * t2
+        + (-y0 + 3.0 * y1 - 3.0 * y2 + y3) * t3)
+}
+
+#[inline]
+fn frame_mono(slice: &[f32], frame_idx: usize, ch: usize) -> f32 {
+    let base = frame_idx * ch;
+    let mut sum = 0.0f32;
+    for c in 0..ch {
+        sum += slice[base + c];
+    }
+    sum / ch as f32
+}
+
+#[inline]
+fn cross_corr_step(
+    ref_mono: &[f32],
+    in_mono: &[f32],
+    rel_start: usize,
+    cmp_frames: usize,
+    stride: usize,
+    e_ref: f32,
+    e_cand: f32,
+) -> f32 {
+    if e_cand <= 1e-10 {
+        return -1.0;
+    }
+    let mut dot = 0.0f32;
+    let mut f = 0usize;
+    while f < cmp_frames {
+        dot += ref_mono[f] * in_mono[rel_start + f];
+        f += stride;
+    }
+    let scaled_ref = if stride > 1 {
+        e_ref / stride as f32
+    } else {
+        e_ref
+    };
+    let scaled_cand = if stride > 1 {
+        e_cand / stride as f32
+    } else {
+        e_cand
+    };
+    let denom = (scaled_ref * scaled_cand).max(1e-12);
+    dot * dot.abs() / denom
+}
+
+/// Real-time lock-free WSOLA time-stretcher + Cubic Hermite pitch resampler wrapping any `Source`.
 pub struct TimePitchSource<S: Source> {
     inner: S,
     params: Arc<TimePitchParams>,
+    nudge_bits: Option<Arc<AtomicU32>>,
     channels: usize,
     sample_rate: u32,
     win_frames: usize,
     hop_out: usize,
+    seek_radius: usize,
     window: Vec<f32>,
     in_buf: VecDeque<f32>,
     overlap: Vec<f32>,
+    ref_tail_mono: Vec<f32>,
+    in_mono: Vec<f32>,
+    pref_sq: Vec<f32>,
     has_overlap_tail: bool,
     out_buf: VecDeque<f32>,
     in_eof: bool,
-    frac_accum: f32,
-    cached_passthrough: bool,
+    next_nominal_in: f64,
+    // Stage 2 (Cubic Hermite Pitch / AutoMix Resampler) buffers (lazy-allocated)
+    raw_hist: Vec<f32>,
+    frame_scratch: Vec<f32>,
+    raw_hist_len: usize,
+    resamp_ring: VecDeque<f32>,
+    resamp_out: VecDeque<f32>,
+    resamp_pos: f64,
+    resamp_initialized: bool,
+    resamp_eof: bool,
+    resamp_tail_frames: usize,
+    cached_wsola_bypass: bool,
+    cached_resample_ratio: f32,
     check_counter: u8,
 }
 
 impl<S: Source> TimePitchSource<S> {
     pub fn new(inner: S, params: Arc<TimePitchParams>) -> Self {
-        let channels = inner.channels().get() as usize;
+        Self::with_nudge(inner, params, None)
+    }
+
+    pub fn with_nudge(
+        inner: S,
+        params: Arc<TimePitchParams>,
+        nudge_bits: Option<Arc<AtomicU32>>,
+    ) -> Self {
+        let channels = inner.channels().get().max(1) as usize;
         let sample_rate = inner.sample_rate().get();
-        // ~40ms Hann window, even frame count so hop_out = win_frames / 2 sums to exact 1.0.
-        // OLA buffers stay empty (0 bytes) while in default passthrough mode and allocate lazily.
+        // ~40ms periodic Hann window (even length => hop_out = win_frames / 2 sums to exact 1.0).
+        // ±12ms WSOLA search radius spans a full cycle down to ~41 Hz bass fundamentals.
+        // All buffers allocate lazily on first non-1.0x use and shrink back to 0 in passthrough.
         let win_frames = (((sample_rate as usize) * 40 / 1000).clamp(512, 4096)) & !1;
         let hop_out = win_frames / 2;
-        let cached_passthrough = params.is_passthrough();
+        let seek_radius = ((sample_rate as usize) * 12 / 1000).clamp(128, 768);
+        let resample_ratio = Self::compute_resample_ratio(&params, nudge_bits.as_deref());
+        let wsola_bypass = Self::is_wsola_bypass(params.stretch_ratio());
 
         Self {
             inner,
             params,
+            nudge_bits,
             channels,
             sample_rate,
             win_frames,
             hop_out,
+            seek_radius,
             window: Vec::new(),
             in_buf: VecDeque::new(),
             overlap: Vec::new(),
+            ref_tail_mono: Vec::new(),
+            in_mono: Vec::new(),
+            pref_sq: Vec::new(),
             has_overlap_tail: false,
             out_buf: VecDeque::new(),
             in_eof: false,
-            frac_accum: 0.0,
-            cached_passthrough,
+            next_nominal_in: 0.0,
+            raw_hist: Vec::new(),
+            frame_scratch: Vec::new(),
+            raw_hist_len: 0,
+            resamp_ring: VecDeque::new(),
+            resamp_out: VecDeque::new(),
+            resamp_pos: 0.0,
+            resamp_initialized: false,
+            resamp_eof: false,
+            resamp_tail_frames: 0,
+            cached_wsola_bypass: wsola_bypass,
+            cached_resample_ratio: resample_ratio,
             check_counter: 0,
         }
+    }
+
+    #[inline]
+    fn compute_resample_ratio(params: &TimePitchParams, nudge_bits: Option<&AtomicU32>) -> f32 {
+        let nudge = nudge_bits
+            .map(|a| f32::from_bits(a.load(Ordering::Relaxed)))
+            .filter(|n| n.is_finite())
+            .map(|n| n.clamp(0.85, 1.18))
+            .unwrap_or(1.0);
+        (params.pitch_ratio() * nudge).clamp(0.25, 4.0)
+    }
+
+    #[inline]
+    fn is_wsola_bypass(stretch: f32) -> bool {
+        (stretch - 1.0).abs() < 0.005
+    }
+
+    #[inline]
+    fn is_resamp_bypass(resample_ratio: f32) -> bool {
+        (resample_ratio - 1.0).abs() < 0.0005
+    }
+
+    #[inline]
+    fn refresh_params(&mut self) {
+        if self.nudge_bits.is_none() && self.params.is_passthrough() {
+            self.cached_wsola_bypass = true;
+            self.cached_resample_ratio = 1.0;
+            return;
+        }
+        let stretch = self.params.stretch_ratio();
+        self.cached_wsola_bypass = Self::is_wsola_bypass(stretch);
+        self.cached_resample_ratio =
+            Self::compute_resample_ratio(&self.params, self.nudge_bits.as_deref());
     }
 
     fn ensure_ola_buffers(&mut self) {
@@ -143,7 +291,9 @@ impl<S: Source> TimePitchSource<S> {
                 .map(|i| 0.5 * (1.0 - (TAU * i as f32 / self.win_frames as f32).cos()))
                 .collect();
             self.overlap.resize(self.hop_out * self.channels, 0.0);
-            self.in_buf.reserve(self.win_frames * self.channels * 2);
+            self.ref_tail_mono.resize(self.hop_out, 0.0);
+            self.in_buf
+                .reserve((self.win_frames + self.seek_radius * 2) * self.channels);
             self.out_buf.reserve(self.hop_out * self.channels * 2);
         }
     }
@@ -154,131 +304,330 @@ impl<S: Source> TimePitchSource<S> {
             self.window.shrink_to_fit();
             self.overlap.clear();
             self.overlap.shrink_to_fit();
+            self.ref_tail_mono.clear();
+            self.ref_tail_mono.shrink_to_fit();
+            self.in_mono.clear();
+            self.in_mono.shrink_to_fit();
+            self.pref_sq.clear();
+            self.pref_sq.shrink_to_fit();
             self.in_buf.shrink_to_fit();
             self.out_buf.shrink_to_fit();
             self.has_overlap_tail = false;
-            self.frac_accum = 0.0;
+            self.next_nominal_in = 0.0;
+        }
+    }
+
+    fn ensure_resamp_buffers(&mut self) {
+        let ch = self.channels;
+        if self.raw_hist.capacity() == 0 {
+            self.raw_hist.reserve(3 * ch);
+            self.frame_scratch.resize(ch, 0.0);
+            self.resamp_ring.reserve(4 * ch);
+            self.resamp_out.reserve(ch * 4);
+        }
+    }
+
+    fn release_resamp_buffers(&mut self) {
+        if self.resamp_out.is_empty() && self.resamp_ring.is_empty() && self.raw_hist.capacity() > 0
+        {
+            self.raw_hist.clear();
+            self.raw_hist.shrink_to_fit();
+            self.frame_scratch.clear();
+            self.frame_scratch.shrink_to_fit();
+            self.raw_hist_len = 0;
+            self.resamp_ring.clear();
+            self.resamp_ring.shrink_to_fit();
+            self.resamp_out.shrink_to_fit();
+            self.resamp_pos = 0.0;
+            self.resamp_initialized = false;
+            self.resamp_eof = false;
+            self.resamp_tail_frames = 0;
         }
     }
 
     fn fill_input(&mut self, needed_samples: usize) {
         while !self.in_eof && self.in_buf.len() < needed_samples {
             match self.inner.next() {
-                Some(s) => self.in_buf.push_back(s),
+                Some(s) => self.in_buf.push_back(sanitize_sample(s)),
                 None => self.in_eof = true,
             }
         }
     }
 
-    fn produce_grain(&mut self, stretch: f32) -> bool {
-        self.ensure_ola_buffers();
+    fn advance_input_window(&mut self) {
         let ch = self.channels;
-        let win_samples = self.win_frames * ch;
-
-        self.fill_input(win_samples);
-        if self.in_buf.is_empty() {
-            if self.has_overlap_tail {
-                self.out_buf.extend(self.overlap.iter().copied());
-                self.overlap.fill(0.0);
-                self.has_overlap_tail = false;
-                return !self.out_buf.is_empty();
-            }
-            return false;
+        let keep_from = (self.next_nominal_in.floor() as isize - self.seek_radius as isize)
+            .max(0) as usize;
+        if keep_from == 0 {
+            return;
         }
-
         let avail_frames = self.in_buf.len() / ch;
-        if avail_frames < self.hop_out && self.in_eof {
-            // Drain any overlap tail first, blended cleanly with remaining input samples,
-            // then flush any excess tail samples beyond the overlap window.
-            let mut i = 0;
-            while let Some(s) = self.in_buf.pop_front() {
-                let tail = if self.has_overlap_tail && i < self.overlap.len() {
-                    self.overlap[i]
-                } else {
-                    0.0
-                };
-                self.out_buf.push_back((s + tail).clamp(-1.0, 1.0));
-                i += 1;
-            }
-            if self.has_overlap_tail && i < self.overlap.len() {
-                self.out_buf.extend(self.overlap[i..].iter().copied());
-            }
-            self.overlap.fill(0.0);
-            self.has_overlap_tail = false;
-            return !self.out_buf.is_empty();
-        }
-
-        // First half of grain overlaps with previous grain's second half -> emit immediately
-        for f in 0..self.hop_out {
-            let w = self.window[f];
-            for c in 0..ch {
-                let idx = f * ch + c;
-                let sample = self.in_buf.get(idx).copied().unwrap_or(0.0);
-                let out = (self.overlap[idx] + sample * w).clamp(-1.0, 1.0);
-                self.out_buf.push_back(out);
-            }
-        }
-
-        // Second half of grain saved into overlap buffer for next grain
-        for f in 0..self.hop_out {
-            let src_f = f + self.hop_out;
-            let w = self.window[src_f];
-            for c in 0..ch {
-                let src_idx = src_f * ch + c;
-                let dst_idx = f * ch + c;
-                let sample = self.in_buf.get(src_idx).copied().unwrap_or(0.0);
-                self.overlap[dst_idx] = sample * w;
-            }
-        }
-        self.has_overlap_tail = true;
-
-        // Advance input by `hop_in = hop_out * stretch` frames (with fractional accumulator)
-        let exact_hop = self.hop_out as f32 * stretch + self.frac_accum;
-        let hop_in_frames = exact_hop.floor().max(1.0) as usize;
-        self.frac_accum = (exact_hop - hop_in_frames as f32).clamp(0.0, 1.0);
-
-        let drop_samples = (hop_in_frames * ch).min(self.in_buf.len());
-        self.in_buf.drain(..drop_samples);
-        // When `stretch > 2.0` (e.g., 2.0x speed at -12 st), `hop_in_frames` exceeds `win_frames`;
-        // discard the extra input samples directly so high stretch ratios stay tempo-accurate.
-        let mut remaining_skip = hop_in_frames * ch - drop_samples;
-        while remaining_skip > 0 && !self.in_eof {
+        let drain_frames = keep_from.min(avail_frames);
+        self.in_buf.drain(..drain_frames * ch);
+        let mut remaining_skip_samples = (keep_from - drain_frames) * ch;
+        while remaining_skip_samples > 0 && !self.in_eof {
             if self.inner.next().is_some() {
-                remaining_skip -= 1;
+                remaining_skip_samples -= 1;
             } else {
                 self.in_eof = true;
             }
         }
+        self.next_nominal_in = (self.next_nominal_in - keep_from as f64).max(0.0);
+    }
+
+    /// Coarse-to-fine energy-normalized cross-correlation locating the frame start in
+    /// `[lo..=hi]` that best matches `self.ref_tail_mono` over `cmp_frames`.
+    fn find_best_offset(
+        &mut self,
+        lo: usize,
+        hi: usize,
+        target: usize,
+        cmp_frames: usize,
+    ) -> usize {
+        if lo >= hi || cmp_frames == 0 {
+            return lo;
+        }
+        let mut e_ref = 0.0f32;
+        for &r in &self.ref_tail_mono[..cmp_frames] {
+            e_ref += r * r;
+        }
+        if e_ref <= 1e-8 {
+            return target.clamp(lo, hi);
+        }
+
+        let ch = self.channels;
+        let span_frames = (hi - lo) + cmp_frames;
+        let slice = self.in_buf.make_contiguous();
+        self.in_mono.clear();
+        self.in_mono.reserve(span_frames);
+        self.pref_sq.clear();
+        self.pref_sq.reserve(span_frames + 1);
+        self.pref_sq.push(0.0);
+        let mut acc = 0.0f32;
+        for f in 0..span_frames {
+            let m = frame_mono(slice, lo + f, ch);
+            self.in_mono.push(m);
+            acc += m * m;
+            self.pref_sq.push(acc);
+        }
+
+        let radius = self.seek_radius.max(1) as f32;
+        let ref_slice = &self.ref_tail_mono[..cmp_frames];
+        let in_mono = &self.in_mono;
+        let pref_sq = &self.pref_sq;
+
+        let mut best_coarse = target.clamp(lo, hi);
+        let mut best_score = f32::NEG_INFINITY;
+        let mut cand = lo;
+        while cand <= hi {
+            let rel = cand - lo;
+            let e_cand = pref_sq[rel + cmp_frames] - pref_sq[rel];
+            let penalty = 1e-4 * ((cand as isize - target as isize).unsigned_abs() as f32 / radius);
+            let score =
+                cross_corr_step(ref_slice, in_mono, rel, cmp_frames, 4, e_ref, e_cand) - penalty;
+            if score > best_score {
+                best_score = score;
+                best_coarse = cand;
+            }
+            cand += 4;
+        }
+
+        let fine_lo = best_coarse.saturating_sub(4).max(lo);
+        let fine_hi = (best_coarse + 4).min(hi);
+        let mut best_f = best_coarse;
+        let mut best_fine = f32::NEG_INFINITY;
+        for f in fine_lo..=fine_hi {
+            let rel = f - lo;
+            let e_cand = pref_sq[rel + cmp_frames] - pref_sq[rel];
+            let penalty = 1e-4 * ((f as isize - target as isize).unsigned_abs() as f32 / radius);
+            let score =
+                cross_corr_step(ref_slice, in_mono, rel, cmp_frames, 1, e_ref, e_cand) - penalty;
+            if score > best_fine {
+                best_fine = score;
+                best_f = f;
+            }
+        }
+        best_f
+    }
+
+    fn store_tail(&mut self, tail_start: usize, cmp_frames: usize) {
+        let ch = self.channels;
+        let slice = self.in_buf.make_contiguous();
+        for f in 0..self.hop_out {
+            let w = self.window[self.hop_out + f];
+            let src_f = tail_start + f;
+            for c in 0..ch {
+                let sample = slice.get(src_f * ch + c).copied().unwrap_or(0.0);
+                self.overlap[f * ch + c] = sample * w;
+            }
+            self.ref_tail_mono[f] = if f < cmp_frames && (src_f + 1) * ch <= slice.len() {
+                frame_mono(slice, src_f, ch)
+            } else {
+                0.0
+            };
+        }
+        self.has_overlap_tail = true;
+    }
+
+    fn flush_remaining_tail(&mut self, avail_frames: usize) -> bool {
+        let ch = self.channels;
+        let overlap_n = avail_frames.min(self.hop_out);
+        for f in 0..overlap_n {
+            let w = self.window[f];
+            for c in 0..ch {
+                let s = self.in_buf.pop_front().unwrap_or(0.0);
+                self.out_buf.push_back(self.overlap[f * ch + c] + s * w);
+            }
+        }
+        for f in overlap_n..self.hop_out {
+            for c in 0..ch {
+                self.out_buf.push_back(self.overlap[f * ch + c]);
+            }
+        }
+        self.in_buf.clear();
+        self.overlap.fill(0.0);
+        self.has_overlap_tail = false;
+        self.next_nominal_in = 0.0;
+        !self.out_buf.is_empty()
+    }
+
+    /// Emits one phase-aligned grain matching `self.overlap`'s tail into `self.out_buf` and
+    /// drains `in_buf` right up to `best_f + hop_out`, so passthrough resumes at exact phase.
+    fn produce_passthrough_exit_bridge(&mut self) -> bool {
+        if !self.has_overlap_tail {
+            return false;
+        }
+        let ch = self.channels;
+        let target_f = self.next_nominal_in.round().max(0.0) as isize;
+        let search_lo = (target_f - self.seek_radius as isize).max(0) as usize;
+        let search_hi = (target_f + self.seek_radius as isize).max(0) as usize;
+        self.fill_input((search_hi + self.hop_out) * ch);
+
+        let avail_frames = self.in_buf.len() / ch;
+        if avail_frames < self.hop_out {
+            return self.flush_remaining_tail(avail_frames);
+        }
+
+        let hi = search_hi.min(avail_frames - self.hop_out);
+        let lo = search_lo.min(hi);
+        let target = (target_f as usize).clamp(lo, hi);
+        let best_f = self.find_best_offset(lo, hi, target, self.hop_out);
+
+        {
+            let slice = self.in_buf.make_contiguous();
+            for f in 0..self.hop_out {
+                let w = self.window[f];
+                for c in 0..ch {
+                    let s = slice[(best_f + f) * ch + c];
+                    self.out_buf.push_back(self.overlap[f * ch + c] + s * w);
+                }
+            }
+        }
+        self.in_buf.drain(..(best_f + self.hop_out) * ch);
+        self.overlap.fill(0.0);
+        self.has_overlap_tail = false;
+        self.next_nominal_in = 0.0;
         true
     }
-}
 
-impl<S: Source> Iterator for TimePitchSource<S> {
-    type Item = f32;
+    fn produce_grain(&mut self, stretch: f32) -> bool {
+        self.ensure_ola_buffers();
+        let ch = self.channels;
 
-    fn next(&mut self) -> Option<f32> {
+        // First grain entering WSOLA from passthrough/start: emit `hop_out` at unity gain so
+        // amplitude never dips toward 0.0 against an empty overlap buffer.
+        if !self.has_overlap_tail {
+            self.fill_input(self.win_frames * ch);
+            let avail_frames = self.in_buf.len() / ch;
+            if avail_frames == 0 {
+                return false;
+            }
+            if avail_frames < self.win_frames && self.in_eof {
+                while let Some(s) = self.in_buf.pop_front() {
+                    self.out_buf.push_back(s);
+                }
+                return !self.out_buf.is_empty();
+            }
+
+            {
+                let slice = self.in_buf.make_contiguous();
+                self.out_buf.extend(&slice[..self.hop_out * ch]);
+            }
+            self.store_tail(self.hop_out, self.hop_out);
+            self.next_nominal_in = f64::from(self.hop_out as u32) * f64::from(stretch);
+            self.advance_input_window();
+            return true;
+        }
+
+        let target_f = self.next_nominal_in.round().max(0.0) as isize;
+        let search_lo = (target_f - self.seek_radius as isize).max(0) as usize;
+        let search_hi = (target_f + self.seek_radius as isize).max(0) as usize;
+        self.fill_input((search_hi + self.win_frames) * ch);
+
+        let avail_frames = self.in_buf.len() / ch;
+        if avail_frames == 0 {
+            for f in 0..self.hop_out {
+                for c in 0..ch {
+                    self.out_buf.push_back(self.overlap[f * ch + c]);
+                }
+            }
+            self.overlap.fill(0.0);
+            self.has_overlap_tail = false;
+            self.next_nominal_in = 0.0;
+            return !self.out_buf.is_empty();
+        }
+        if avail_frames < self.hop_out && self.in_eof {
+            return self.flush_remaining_tail(avail_frames);
+        }
+        if avail_frames < self.win_frames && self.in_eof {
+            // Final partial grain (< win_frames, >= hop_out): blend 0..hop_out and taper remainder
+            // smoothly via the falling half of `window` into `overlap` for clean EOF decay.
+            {
+                let slice = self.in_buf.make_contiguous();
+                for f in 0..self.hop_out {
+                    let w = self.window[f];
+                    for c in 0..ch {
+                        let s = slice[f * ch + c];
+                        self.out_buf.push_back(self.overlap[f * ch + c] + s * w);
+                    }
+                }
+            }
+            self.store_tail(self.hop_out, self.hop_out);
+            self.in_buf.clear();
+            self.next_nominal_in = 0.0;
+            return true;
+        }
+
+        let hi = search_hi.min(avail_frames - self.win_frames);
+        let lo = search_lo.min(hi);
+        let target = (target_f as usize).clamp(lo, hi);
+        let best_f = self.find_best_offset(lo, hi, target, self.hop_out);
+
+        {
+            let slice = self.in_buf.make_contiguous();
+            for f in 0..self.hop_out {
+                let w = self.window[f];
+                for c in 0..ch {
+                    let s = slice[(best_f + f) * ch + c];
+                    self.out_buf.push_back(self.overlap[f * ch + c] + s * w);
+                }
+            }
+        }
+        self.store_tail(best_f + self.hop_out, self.hop_out);
+        self.next_nominal_in += f64::from(self.hop_out as u32) * f64::from(stretch);
+        self.advance_input_window();
+        true
+    }
+
+    /// Pulls a single sample from Stage 1 (WSOLA or bypassed `in_buf`/`inner`), executing a
+    /// phase-aligned exit grain when returning from stretched WSOLA back to 1.0× passthrough.
+    fn next_stage1_sample(&mut self) -> Option<f32> {
         if let Some(s) = self.out_buf.pop_front() {
             return Some(s);
         }
-
-        // Check passthrough immediately whenever `out_buf` empties from grain processing
-        // (~every 20 ms) so returning to 1.0x/0 st takes effect at the next grain boundary.
-        if !self.cached_passthrough {
-            self.cached_passthrough = self.params.is_passthrough();
-            self.check_counter = 1;
-        } else {
-            if self.check_counter == 0 {
-                self.cached_passthrough = self.params.is_passthrough();
-            }
-            self.check_counter = self.check_counter.wrapping_add(1) & 63;
-        }
-
-        // Zero-overhead passthrough when stretch is ~1.0 (e.g. default 1.0x speed, 0 st pitch)
-        if self.cached_passthrough {
-            if self.has_overlap_tail {
-                self.overlap.fill(0.0);
-                self.has_overlap_tail = false;
-                self.frac_accum = 0.0;
+        if self.cached_wsola_bypass {
+            if self.has_overlap_tail && self.produce_passthrough_exit_bridge() {
+                return self.out_buf.pop_front();
             }
             if let Some(s) = self.in_buf.pop_front() {
                 return Some(s);
@@ -287,17 +636,231 @@ impl<S: Source> Iterator for TimePitchSource<S> {
             if self.in_eof {
                 return None;
             }
-            let s = self.inner.next();
-            if s.is_none() {
-                self.in_eof = true;
+            match self.inner.next() {
+                Some(s) => Some(sanitize_sample(s)),
+                None => {
+                    self.in_eof = true;
+                    None
+                }
             }
-            return s;
+        } else {
+            let stretch = self.params.stretch_ratio();
+            if self.produce_grain(stretch) {
+                self.out_buf.pop_front()
+            } else {
+                None
+            }
+        }
+    }
+
+    fn pull_stage1_into_scratch(&mut self) -> bool {
+        let ch = self.channels;
+        if self.frame_scratch.len() != ch {
+            self.frame_scratch.resize(ch, 0.0);
+        }
+        for c in 0..ch {
+            if let Some(s) = self.next_stage1_sample() {
+                self.frame_scratch[c] = s;
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Reads 1 raw Stage-1 frame into `raw_hist` and appends a linear-phase 3-tap FIR filtered
+    /// frame directly onto `resamp_ring` with zero heap allocation (`k = 0.0` for `ratio <= 1.0`).
+    fn push_filtered_frame_to_ring(&mut self, k: f32) -> bool {
+        let ch = self.channels;
+        if self.raw_hist_len == 0 {
+            self.raw_hist.resize(3 * ch, 0.0);
+            if !self.pull_stage1_into_scratch() {
+                return false;
+            }
+            self.raw_hist[0..ch].copy_from_slice(&self.frame_scratch);
+            self.raw_hist[ch..2 * ch].copy_from_slice(&self.frame_scratch);
+            if self.pull_stage1_into_scratch() {
+                self.raw_hist[2 * ch..3 * ch].copy_from_slice(&self.frame_scratch);
+                self.raw_hist_len = 3;
+            } else {
+                self.raw_hist.copy_within(ch..2 * ch, 2 * ch);
+                self.raw_hist_len = 2;
+            }
+        } else if self.raw_hist_len >= 2 {
+            // Advance sliding 3-frame raw window: [r1, r2, new]
+            self.raw_hist.copy_within(ch..3 * ch, 0);
+            if self.raw_hist_len == 3 && self.pull_stage1_into_scratch() {
+                self.raw_hist[2 * ch..3 * ch].copy_from_slice(&self.frame_scratch);
+            } else {
+                self.raw_hist_len = self.raw_hist_len.saturating_sub(1);
+                if self.raw_hist_len < 2 {
+                    self.raw_hist_len = 0;
+                    return false;
+                }
+                self.raw_hist.copy_within(ch..2 * ch, 2 * ch);
+            }
+        } else {
+            return false;
         }
 
-        let stretch = self.params.stretch_ratio();
-        if self.produce_grain(stretch) {
-            self.out_buf.pop_front()
+        let center_w = 1.0 - 2.0 * k;
+        for c in 0..ch {
+            let filtered = k * self.raw_hist[c]
+                + center_w * self.raw_hist[ch + c]
+                + k * self.raw_hist[2 * ch + c];
+            self.resamp_ring.push_back(filtered);
+        }
+        true
+    }
+
+    fn repeat_last_resamp_frame(&mut self) {
+        let len = self.resamp_ring.len();
+        let ch = self.channels;
+        if len < ch {
+            return;
+        }
+        let start = len - ch;
+        for c in 0..ch {
+            let v = self.resamp_ring[start + c];
+            self.resamp_ring.push_back(v);
+        }
+    }
+
+    fn init_resampler(&mut self, k: f32) -> bool {
+        self.ensure_resamp_buffers();
+        self.raw_hist_len = 0;
+        self.resamp_ring.clear();
+        self.resamp_eof = false;
+        self.resamp_pos = 0.0;
+
+        if !self.push_filtered_frame_to_ring(k) {
+            self.resamp_eof = true;
+            return false;
+        }
+        // Duplicate f0 into slot 1 so Catmull-Rom t=0.0 yields exact f0 on entry.
+        self.repeat_last_resamp_frame();
+        self.resamp_tail_frames = 1;
+
+        for _ in 0..2 {
+            if self.push_filtered_frame_to_ring(k) {
+                self.resamp_tail_frames += 1;
+            } else {
+                self.resamp_eof = true;
+                self.repeat_last_resamp_frame();
+            }
+        }
+        self.resamp_initialized = true;
+        true
+    }
+
+    fn step_resampler_frame(&mut self, resample_ratio: f32) -> bool {
+        let ch = self.channels;
+        let k = if resample_ratio > 1.02 {
+            0.20 * (resample_ratio - 1.0).clamp(0.0, 1.0)
         } else {
+            0.0
+        };
+
+        if !self.resamp_initialized && !self.init_resampler(k) {
+            return false;
+        }
+        if self.resamp_tail_frames == 0 {
+            return false;
+        }
+
+        {
+            let ring = self.resamp_ring.make_contiguous();
+            let t = self.resamp_pos.clamp(0.0, 1.0) as f32;
+            for c in 0..ch {
+                let val = catmull_rom(
+                    ring[c],
+                    ring[ch + c],
+                    ring[2 * ch + c],
+                    ring[3 * ch + c],
+                    t,
+                );
+                self.resamp_out.push_back(val);
+            }
+        }
+
+        self.resamp_pos += f64::from(resample_ratio);
+        while self.resamp_pos >= 1.0 {
+            self.resamp_pos -= 1.0;
+            self.resamp_ring.drain(..ch);
+            self.resamp_tail_frames = self.resamp_tail_frames.saturating_sub(1);
+            if !self.resamp_eof {
+                if self.push_filtered_frame_to_ring(k) {
+                    self.resamp_tail_frames += 1;
+                } else {
+                    self.resamp_eof = true;
+                    self.repeat_last_resamp_frame();
+                }
+            } else {
+                self.repeat_last_resamp_frame();
+            }
+        }
+        true
+    }
+
+    fn flush_resampler_to_bypass(&mut self) {
+        if !self.resamp_initialized {
+            return;
+        }
+        let ch = self.channels;
+        let ring = self.resamp_ring.make_contiguous();
+        let valid = self.resamp_tail_frames.min(3);
+        let skip = usize::from(self.resamp_pos >= 0.5 && valid > 1);
+        for f in skip..valid {
+            let start = (1 + f) * ch;
+            self.resamp_out.extend(&ring[start..start + ch]);
+        }
+        if self.raw_hist_len == 3 {
+            self.resamp_out.extend(&self.raw_hist[2 * ch..3 * ch]);
+        }
+        self.resamp_ring.clear();
+        self.raw_hist_len = 0;
+        self.resamp_pos = 0.0;
+        self.resamp_initialized = false;
+        self.resamp_eof = false;
+        self.resamp_tail_frames = 0;
+    }
+}
+
+impl<S: Source> Iterator for TimePitchSource<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if let Some(s) = self.resamp_out.pop_front() {
+            return Some(s);
+        }
+
+        // Refresh atomics immediately whenever buffered stage empties or every 64 samples in bypass.
+        if self.out_buf.is_empty() || !self.cached_wsola_bypass {
+            self.refresh_params();
+            self.check_counter = 1;
+        } else {
+            if self.check_counter == 0 {
+                self.refresh_params();
+            }
+            self.check_counter = self.check_counter.wrapping_add(1) & 63;
+        }
+
+        let resamp_bypass = Self::is_resamp_bypass(self.cached_resample_ratio);
+        if resamp_bypass {
+            if self.resamp_initialized {
+                self.flush_resampler_to_bypass();
+                if let Some(s) = self.resamp_out.pop_front() {
+                    return Some(s);
+                }
+            }
+            self.release_resamp_buffers();
+            return self.next_stage1_sample();
+        }
+
+        if self.step_resampler_frame(self.cached_resample_ratio) {
+            self.resamp_out.pop_front()
+        } else {
+            self.release_resamp_buffers();
             None
         }
     }
@@ -323,11 +886,19 @@ impl<S: Source> Source for TimePitchSource<S> {
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
         self.in_buf.clear();
         self.out_buf.clear();
+        self.resamp_out.clear();
+        self.resamp_ring.clear();
         self.overlap.fill(0.0);
+        self.ref_tail_mono.fill(0.0);
+        self.raw_hist_len = 0;
         self.has_overlap_tail = false;
         self.in_eof = false;
-        self.frac_accum = 0.0;
-        self.cached_passthrough = self.params.is_passthrough();
+        self.next_nominal_in = 0.0;
+        self.resamp_pos = 0.0;
+        self.resamp_initialized = false;
+        self.resamp_eof = false;
+        self.resamp_tail_frames = 0;
+        self.refresh_params();
         self.check_counter = 0;
         self.inner.try_seek(pos)
     }
@@ -343,7 +914,7 @@ mod tests {
     fn stretch_ratio_above_2x_maintains_accurate_total_duration_scale() {
         let params = Arc::new(TimePitchParams::default());
         params.set_speed(2.0);
-        params.set_pitch_semitones(-12.0); // pitch_ratio = 0.5 -> stretch_ratio = 4.0
+        params.set_pitch_semitones(-12.0); // pitch_ratio = 0.5 -> WSOLA 4.0 -> Resampler 0.5 => net 2.0x speed
         assert!((params.stretch_ratio() - 4.0).abs() < 0.001);
 
         let sr = 48_000u32;
@@ -352,8 +923,8 @@ mod tests {
         let out_samples = src.count();
         let out_secs = out_samples as f64 / (sr as f64 * 2.0);
         assert!(
-            (out_secs - 1.0).abs() < 0.15,
-            "4s input at 4x stretch must emit ~1.0s output, got {out_secs:.3}s"
+            (out_secs - 2.0).abs() < 0.15,
+            "4s input at 2x net speed (-12 st) must emit ~2.0s output, got {out_secs:.3}s"
         );
     }
 
@@ -439,5 +1010,186 @@ mod tests {
         assert_eq!(src.overlap.capacity(), 0);
         assert_eq!(src.in_buf.capacity(), 0);
         assert_eq!(src.out_buf.capacity(), 0);
+    }
+
+    fn stereo_sine(freq_hz: f32, amp: f32, sr: u32, secs: f32) -> Vec<f32> {
+        let frames = (sr as f32 * secs) as usize;
+        let mut out = Vec::with_capacity(frames * 2);
+        for f in 0..frames {
+            let v = amp * (std::f32::consts::TAU * freq_hz * f as f32 / sr as f32).sin();
+            out.push(v);
+            out.push(v);
+        }
+        out
+    }
+
+    #[test]
+    fn speed_up_preserves_phase_continuity_without_crackling() {
+        for &(freq, speed) in &[(300.0f32, 1.25f32), (250.0, 1.5), (440.0, 2.0)] {
+            let params = Arc::new(TimePitchParams::default());
+            params.set_speed(speed);
+            let sr = 48_000u32;
+            let samples = stereo_sine(freq, 0.5, sr, 1.5);
+            let src = TimePitchSource::new(SamplesBuffer::new(nz!(2), nz!(48000), samples), params);
+            let out: Vec<f32> = src.collect();
+            let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+            let start = (sr as usize) / 10;
+            let end = left.len().saturating_sub((sr as usize) / 10);
+            assert!(end > start + 2000, "insufficient output frames at {speed}x");
+
+            // Measure 8 ms window RMS stability: fixed-hop unaligned OLA cancels out-of-phase
+            // frequencies down near 0 RMS every 20 ms hop (causing harsh 50 Hz buzz/crackling).
+            let win = (sr as usize) * 8 / 1000;
+            let mut min_rms = f32::MAX;
+            let mut max_rms = 0.0f32;
+            for chunk in left[start..end].chunks_exact(win) {
+                let rms = (chunk.iter().map(|s| s * s).sum::<f32>() / win as f32).sqrt();
+                min_rms = min_rms.min(rms);
+                max_rms = max_rms.max(rms);
+            }
+            let ratio = min_rms / max_rms.max(1e-6);
+            assert!(
+                ratio >= 0.80,
+                "Severe OLA cancellation / 50 Hz buzz at {freq}Hz {speed}x: min_rms={min_rms:.4} max_rms={max_rms:.4} (ratio={ratio:.3})"
+            );
+
+            let max_step = left[start..end]
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0f32, f32::max);
+            let ideal_step = 0.5 * std::f32::consts::TAU * freq / sr as f32;
+            assert!(
+                max_step <= ideal_step * 2.5,
+                "Phase discontinuity click at {freq}Hz {speed}x: max_step={max_step:.4} vs ideal={ideal_step:.4}"
+            );
+        }
+    }
+
+    #[test]
+    fn passthrough_roundtrip_transitions_without_step_click() {
+        let params = Arc::new(TimePitchParams::default());
+        let sr = 48_000u32;
+        let samples = stereo_sine(440.0, 0.5, sr, 2.0);
+        let mut src = TimePitchSource::new(
+            SamplesBuffer::new(nz!(2), nz!(48000), samples),
+            params.clone(),
+        );
+
+        let mut left = Vec::with_capacity(sr as usize);
+        // 0.2s passthrough -> 0.4s stretched 1.5x -> 0.3s passthrough
+        for _ in 0..(sr as usize / 5) {
+            left.push(src.next().unwrap());
+            let _ = src.next().unwrap();
+        }
+        params.set_speed(1.5);
+        for _ in 0..((sr as usize * 2) / 5) {
+            left.push(src.next().unwrap());
+            let _ = src.next().unwrap();
+        }
+        params.set_speed(1.0);
+        for _ in 0..((sr as usize * 3) / 10) {
+            left.push(src.next().unwrap());
+            let _ = src.next().unwrap();
+        }
+
+        let max_step = left
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
+        let ideal_step = 0.5 * std::f32::consts::TAU * 440.0 / sr as f32;
+        assert!(
+            max_step <= ideal_step * 2.5,
+            "Passthrough <-> stretched transition click: max_step={max_step:.4} (ideal={ideal_step:.4})"
+        );
+    }
+
+    #[test]
+    fn eq_boost_headroom_not_hard_clipped_before_loudness_limiter() {
+        let params = Arc::new(TimePitchParams::default());
+        params.set_speed(1.5);
+        let samples = stereo_sine(220.0, 1.4, 48_000, 0.5);
+        let src = TimePitchSource::new(SamplesBuffer::new(nz!(2), nz!(48000), samples), params);
+        let peak = src.map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(
+            peak > 1.25,
+            "TimePitchSource hard-clipped headroom ({peak:.3}) before downstream soft limiter"
+        );
+    }
+
+    #[test]
+    fn automix_nudge_adjusts_tempo_and_returns_cleanly_to_passthrough() {
+        let params = Arc::new(TimePitchParams::default());
+        let nudge = Arc::new(AtomicU32::new(1.05f32.to_bits()));
+        let sr = 48_000u32;
+        let samples = stereo_sine(440.0, 0.5, sr, 2.0);
+        let mut src = TimePitchSource::with_nudge(
+            SamplesBuffer::new(nz!(2), nz!(48000), samples),
+            params,
+            Some(nudge.clone()),
+        );
+
+        let mut left = Vec::with_capacity(sr as usize);
+        for _ in 0..(sr as usize / 4) {
+            left.push(src.next().unwrap());
+            let _ = src.next().unwrap();
+        }
+        nudge.store(1.0f32.to_bits(), Ordering::Relaxed);
+        for _ in 0..(sr as usize / 2) {
+            left.push(src.next().unwrap());
+            let _ = src.next().unwrap();
+        }
+
+        let max_step = left
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
+        let ideal_step = 0.5 * std::f32::consts::TAU * 440.0 / sr as f32;
+        assert!(
+            max_step <= ideal_step * 2.5,
+            "AutoMix nudge -> 1.0 transition produced step click: max_step={max_step:.4}"
+        );
+        assert_eq!(src.raw_hist.capacity(), 0);
+        assert_eq!(src.frame_scratch.capacity(), 0);
+    }
+
+    #[test]
+    fn pitch_shift_and_speed_combined_keep_waveform_clean() {
+        for &(speed, pitch_st) in &[(1.5f32, 5.0f32), (1.25, -4.0), (0.75, 7.0)] {
+            let params = Arc::new(TimePitchParams::default());
+            params.set_speed(speed);
+            params.set_pitch_semitones(pitch_st);
+            let sr = 48_000u32;
+            let samples = stereo_sine(330.0, 0.5, sr, 1.4);
+            let src = TimePitchSource::new(SamplesBuffer::new(nz!(2), nz!(48000), samples), params);
+            let out: Vec<f32> = src.collect();
+            let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+            let start = (sr as usize) / 10;
+            let end = left.len().saturating_sub((sr as usize) / 10);
+            assert!(end > start + 2000);
+            let rms = (left[start..end].iter().map(|s| s * s).sum::<f32>()
+                / (end - start) as f32)
+                .sqrt();
+            assert!(
+                rms > 0.25 && rms < 0.45,
+                "Unexpected RMS={rms:.4} at {speed}x {pitch_st:+.1} st"
+            );
+            assert!(left.iter().all(|s| s.is_finite() && s.abs() < 0.8));
+        }
+    }
+
+    #[test]
+    fn mono_and_nan_inputs_do_not_panic_or_corrupt_output() {
+        let params = Arc::new(TimePitchParams::default());
+        params.set_speed(1.35);
+        let sr = 44_100u32;
+        let mut mono: Vec<f32> = (0..(sr as usize))
+            .map(|f| 0.4 * (std::f32::consts::TAU * 220.0 * f as f32 / sr as f32).sin())
+            .collect();
+        mono[1200] = f32::NAN;
+        mono[5000] = f32::INFINITY;
+        let src = TimePitchSource::new(SamplesBuffer::new(nz!(1), nz!(44100), mono), params);
+        let out: Vec<f32> = src.collect();
+        assert!(!out.is_empty());
+        assert!(out.iter().all(|s| s.is_finite()));
     }
 }

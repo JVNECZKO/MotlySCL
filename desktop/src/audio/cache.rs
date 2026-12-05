@@ -11,7 +11,9 @@ use crate::models::StreamQuality;
 
 const MIN_AUDIO_SIZE: u64 = 8192;
 const AUDIO_SNIFF_LEN: usize = 16;
-const WRITE_BUF_CAPACITY: usize = 256 * 1024;
+// Flush every 32 KB post-startup (~1-2s of compressed audio) so playback speeds of
+// 1.5x-2.0x never drain ahead of BufWriter and block the decoder in wait_for().
+const WRITE_BUF_CAPACITY: usize = 32 * 1024;
 const STARTUP_FLUSH_BYTES: u64 = 192 * 1024;
 const READ_STALL_LIMIT: Duration = Duration::from_secs(25);
 
