@@ -111,7 +111,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 - **Latest `v1.7.7` Verified Checksums ([Release `v1.7.7` & `SHA256SUMS.txt`](https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.7)):**
   - `motly-scl.exe` (`11,481,088` bytes / `10.95 MiB` Windows x64 MSVC): `7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795` ([VirusTotal Report](https://www.virustotal.com/gui/file/7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795?nocache=1))
-  - `MotlySCL-x86_64.AppImage` (`9,660,920` bytes / `9.21 MiB` Linux x86_64): `b7f2364d0217f380264f749f594118710bce325a3c25fd7d0e438ba11c95846a`
+  - `MotlySCL-x86_64.AppImage` (`9,587,192` bytes / `9.14 MiB` Linux x86_64, `ubuntu:20.04` / `GLIBC_2.30` with bundled `libasound.so.2`): `1873fe0325bc41c943a1c3a89faddb308036f9a5a17be31d89341f04ecf13a64`
 
 ---
 
@@ -127,4 +127,4 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 - **Kiểm soát bảo mật (`v1.7.0`–`v1.7.7`):**
   - `oauth_token` và `oauth_session_id` trên Windows được **mã hóa bằng Windows DPAPI** (`CryptProtectData`); trên Linux được lưu vào **Secret Service** (`org.motlysuana.MotlySCL`, tự xóa entry Secret Service và dọn `.bak` khi đăng xuất, không bao giờ để token plaintext lại ổ đĩa nếu dịch vụ chưa bật); bản nhập cookie Firefox sao chép ra file tạm `O_EXCL` quyền `0o600` rồi xóa ngay lập tức.
   - **Phát trực tiếp từ nguồn SoundCloud chính thức:** Ứng dụng chỉ tải và phát âm thanh từ API và CDN chính thức của SoundCloud (các bài khóa Widevine/PlayReady CENC phát thử **bản 30s chính chủ** kèm nhãn `PREVIEW 30S` và không lưu vào cache vĩnh viễn).
-  - `desktop/Cargo.lock` được commit trong repository và mọi pipeline CI / Release đều build với `--locked` (bản `v1.7.7`: `motly-scl.exe` SHA-256 `7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795` · [VirusTotal](https://www.virustotal.com/gui/file/7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795?nocache=1); `MotlySCL-x86_64.AppImage` SHA-256 `b7f2364d0217f380264f749f594118710bce325a3c25fd7d0e438ba11c95846a`).
+  - `desktop/Cargo.lock` được commit trong repository và mọi pipeline CI / Release đều build với `--locked` (bản `v1.7.7`: `motly-scl.exe` SHA-256 `7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795` · [VirusTotal](https://www.virustotal.com/gui/file/7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795?nocache=1); `MotlySCL-x86_64.AppImage` SHA-256 `1873fe0325bc41c943a1c3a89faddb308036f9a5a17be31d89341f04ecf13a64`).
