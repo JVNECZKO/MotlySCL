@@ -532,12 +532,13 @@ impl MotlyApp {
             if let Some(prof) = d.profile {
                 app.profile_view_open = true;
                 app.active_profile = Some(prof);
-                app.profile_popular = app.likes_tracks.clone();
-                app.profile_tracks = app.likes_tracks.clone();
-                app.profile_playlists = app.playlists.clone();
+                app.profile_popular = d.profile_popular.clone();
+                app.profile_tracks = d.profile_popular;
+                app.profile_playlists = d.profile_playlists;
             }
             app.queue = d.tracks;
-            app.queue_index = Some(0);
+            let q_idx = d.queue_index.min(app.queue.len().saturating_sub(1));
+            app.queue_index = Some(q_idx);
             app.active_tab = d.active_tab;
             app.settings_tab = d.settings_tab;
             app.now_playing_open = d.now_playing_open;
@@ -555,15 +556,25 @@ impl MotlyApp {
             app.config.eq_gains = d.eq_gains;
             app.config.transition_mode = d.transition_mode;
             app.config.normalize_volume = d.normalize_volume;
+            app.config.theme_preset = d.theme_preset;
+            app.config.backdrop_style = d.backdrop_style;
+            app.config.accent_mode = d.accent_mode;
+            app.config.language = d.language;
             app.output_devices = d.output_devices;
             app.cache_bytes = d.cache_bytes;
             app.cache_tracks = d.cache_tracks;
-            app.drag_seek_secs = Some(108.0);
-            app.accent_color = egui::Color32::from_rgb(255, 96, 36);
-            if let Some(pal) = app.artwork.palette_for(app.queue[0].artwork_url.as_deref()) {
-                app.backdrop.snap_to(pal);
-                app.dominant_tint = pal.dominant;
-            }
+            let cur_art_url = app.queue[q_idx].artwork_url.as_deref();
+            let pal = app
+                .artwork
+                .palette_for(cur_art_url)
+                .unwrap_or_else(crate::artwork::ArtworkPalette::idle);
+            app.backdrop.snap_to(pal);
+            app.dominant_tint = pal.dominant;
+            app.accent_color = resolve_accent(
+                app.config.accent_mode,
+                app.artwork.accent_for(cur_art_url),
+            );
+            set_active_theme(app.config.theme_preset);
         }
 
         if app.config.check_updates_on_startup && !is_demo {
@@ -2777,8 +2788,8 @@ impl NativeApp for MotlyApp {
             if !snap.has_track {
                 snap.has_track = true;
                 snap.is_playing = true;
-                snap.position_secs = 108.0;
-                snap.duration_secs = 222.0;
+                snap.position_secs = d_snap.position_secs;
+                snap.duration_secs = d_snap.duration_secs;
                 snap.automix_badge = d_snap.automix_badge;
                 snap.ab_loop = d_snap.ab_loop;
                 snap.sleep_timer = d_snap.sleep_timer;
