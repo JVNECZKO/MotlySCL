@@ -199,6 +199,8 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                     queue: props.queue,
                     queue_index: props.queue_index,
                     show_lyrics: props.show_lyrics,
+                    enable_lyrics: props.config.enable_lyrics,
+                    enable_discover: props.config.enable_discover,
                     lyrics: props.lyrics,
                     lyrics_busy: props.lyrics_busy,
                     lyrics_error: props.lyrics_error,
@@ -266,7 +268,9 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                 *props.settings_tab as u8
             },
         );
-        let slide_y = {
+        let slide_y = if !props.config.enable_backdrop_effects {
+            0.0
+        } else {
             let key_id = Id::new("motly_page_key");
             let time_id = Id::new("motly_page_t0");
             let changed = ctx.data_mut(|d| {
@@ -390,6 +394,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                     props.can_delete_selected_playlist,
                     props.playlists_busy,
                     props.playlists_error,
+                    props.config.enable_miniplayer_and_import,
                     props.import_open,
                     props.import_input,
                     props.import_name,
@@ -1286,6 +1291,7 @@ fn render_playlists_tab(
     can_delete_selected: bool,
     busy: bool,
     error: Option<&str>,
+    import_enabled: bool,
     import_open: &mut bool,
     import_input: &mut String,
     import_name: &mut String,
@@ -1344,6 +1350,10 @@ fn render_playlists_tab(
         return;
     }
 
+    if !import_enabled {
+        *import_open = false;
+    }
+
     // ── Playlists Header + 3rd-Party Import Toggle ───────────────────────────
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
@@ -1352,12 +1362,14 @@ fn render_playlists_tab(
                 .font(bold(22.0))
                 .color(TEXT_PRIMARY),
         );
-        let import_lbl = match lang {
-            Language::Vietnamese => "+ Nhập Playlist (Spotify, Apple, Deezer...)",
-            Language::English => "+ Import Playlist (Spotify, Apple, Deezer...)",
-        };
-        if chip_toggle(ui, import_lbl, *import_open, accent).clicked() {
-            *import_open = !*import_open;
+        if import_enabled {
+            let import_lbl = match lang {
+                Language::Vietnamese => "+ Nhập Playlist (Spotify, Apple, Deezer...)",
+                Language::English => "+ Import Playlist (Spotify, Apple, Deezer...)",
+            };
+            if chip_toggle(ui, import_lbl, *import_open, accent).clicked() {
+                *import_open = !*import_open;
+            }
         }
         let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
         let rresp = rresp
@@ -1381,7 +1393,7 @@ fn render_playlists_tab(
         }
     });
 
-    if *import_open {
+    if import_enabled && *import_open {
         ui.add_space(10.0);
         egui::Frame::NONE
             .fill(glass(0.06))

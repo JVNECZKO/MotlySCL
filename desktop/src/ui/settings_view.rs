@@ -19,10 +19,13 @@ use crate::i18n::{
 use crate::models::{LoginBrowserTab, SettingsTab, User};
 use crate::ui::icons::{paint_brand_mark, paint_lucide, LUCIDE_REFRESH, LUCIDE_SPEAKER};
 use crate::ui::login_view::{render_account_login_card, LoginViewProps};
+use crate::ui::performance_view::render_performance_tab;
 use crate::ui::theme::{
     bold, glass, regular, semibold, with_alpha, ACCENT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::widgets::{chip_toggle, paint_liquid_glass_card, pill_button, toggle_switch};
+use crate::ui::widgets::{
+    card_divider, chip_toggle, liquid_glass_card_frame, pill_button, toggle_switch,
+};
 
 pub struct SettingsViewProps<'a> {
     pub active_tab: &'a mut SettingsTab,
@@ -71,6 +74,10 @@ pub struct SettingsAction {
     pub open_external_url: Option<String>,
     pub copy_text: Option<String>,
     pub view_my_profile: Option<u64>,
+    pub features_changed: bool,
+    pub trim_ram_now: bool,
+    pub ultra_lite_toast: bool,
+    pub features_restored_toast: bool,
 }
 
 pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> SettingsAction {
@@ -105,17 +112,23 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
     });
     ui.add_space(12.0);
 
+    if *props.active_tab == SettingsTab::Equalizer && !props.config.enable_dsp {
+        *props.active_tab = SettingsTab::Audio;
+    }
+
     // ── Section Tabs ─────────────────────────────────────────────────────────
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let tabs = [
-            (SettingsTab::Audio, s.tab_audio),
-            (SettingsTab::Equalizer, s.tab_equalizer),
-            (SettingsTab::Appearance, s.tab_appearance),
-            (SettingsTab::Storage, s.tab_storage),
-            (SettingsTab::Account, s.tab_account),
-            (SettingsTab::About, s.tab_about),
-        ];
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        let mut tabs = Vec::with_capacity(7);
+        tabs.push((SettingsTab::Audio, s.tab_audio));
+        if props.config.enable_dsp {
+            tabs.push((SettingsTab::Equalizer, s.tab_equalizer));
+        }
+        tabs.push((SettingsTab::Appearance, s.tab_appearance));
+        tabs.push((SettingsTab::Performance, s.tab_performance));
+        tabs.push((SettingsTab::Storage, s.tab_storage));
+        tabs.push((SettingsTab::Account, s.tab_account));
+        tabs.push((SettingsTab::About, s.tab_about));
         for (tab, label) in tabs {
             if chip_toggle(ui, label, *props.active_tab == tab, props.accent).clicked() {
                 *props.active_tab = tab;
@@ -146,16 +159,21 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
                     props.accent,
                 ),
                 SettingsTab::Equalizer => {
-                    render_equalizer_tab(
-                        ui,
-                        &mut action,
-                        props.config,
-                        props.eq_preset_name,
-                        props.accent,
-                    )
+                    if props.config.enable_dsp {
+                        render_equalizer_tab(
+                            ui,
+                            &mut action,
+                            props.config,
+                            props.eq_preset_name,
+                            props.accent,
+                        )
+                    }
                 }
                 SettingsTab::Appearance => {
                     render_appearance_tab(ui, &mut action, props.config, props.accent)
+                }
+                SettingsTab::Performance => {
+                    render_performance_tab(ui, &mut action, props.config, props.accent)
                 }
                 SettingsTab::Storage => render_storage_tab(
                     ui,
@@ -197,34 +215,74 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
     action
 }
 
-fn section_card(ui: &mut Ui, title: &str, subtitle: &str, add_contents: impl FnOnce(&mut Ui)) {
-    let resp = egui::Frame::NONE
-        .fill(Color32::TRANSPARENT)
-        .inner_margin(egui::Margin::same(18))
-        .show(ui, |ui| {
-            let panel_rect = ui.max_rect().expand(18.0);
-            paint_liquid_glass_card(ui.painter(), panel_rect, 16, 0.20, None);
-            ui.set_width(ui.available_width());
-            if !title.is_empty() {
-                ui.label(
-                    egui::RichText::new(title)
-                        .font(semibold(15.0))
-                        .color(TEXT_PRIMARY),
-                );
-                if !subtitle.is_empty() {
-                    ui.add_space(2.0);
-                    ui.label(
+pub fn section_card(ui: &mut Ui, title: &str, subtitle: &str, add_contents: impl FnOnce(&mut Ui)) {
+    liquid_glass_card_frame(ui, 16, 0.14, None, 18, |ui| {
+        ui.set_width(ui.available_width());
+        if !title.is_empty() {
+            ui.label(
+                egui::RichText::new(title)
+                    .font(semibold(15.5))
+                    .color(TEXT_PRIMARY),
+            );
+            if !subtitle.is_empty() {
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
                         egui::RichText::new(subtitle)
                             .font(regular(12.5))
                             .color(TEXT_SECONDARY),
-                    );
-                }
-                ui.add_space(12.0);
+                    )
+                    .wrap(),
+                );
             }
-            add_contents(ui);
-        });
-    let _ = resp;
+            ui.add_space(12.0);
+        }
+        add_contents(ui);
+    });
     ui.add_space(14.0);
+}
+
+pub fn setting_toggle_row(
+    ui: &mut Ui,
+    id_salt: &str,
+    title: &str,
+    subtitle: &str,
+    value: &mut bool,
+    accent: Color32,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let text_w = (ui.available_width() - 62.0).max(120.0);
+        ui.vertical(|ui| {
+            ui.set_max_width(text_w);
+            ui.set_min_width(text_w.min(ui.available_width()));
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(title)
+                        .font(semibold(13.5))
+                        .color(TEXT_PRIMARY),
+                )
+                .wrap(),
+            );
+            if !subtitle.is_empty() {
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(subtitle)
+                            .font(regular(12.0))
+                            .color(TEXT_SECONDARY),
+                    )
+                    .wrap(),
+                );
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if toggle_switch(ui, id_salt, value, accent) {
+                changed = true;
+            }
+        });
+    });
+    changed
 }
 
 fn render_audio_tab(
@@ -307,103 +365,96 @@ fn render_audio_tab(
 
     // ── Streaming Quality & Playback Speed ───────────────────────────────────
     section_card(ui, s.stream_quality_title, s.stream_quality_sub, |ui| {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new(s.prefer_hq_title)
-                        .font(semibold(13.5))
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    egui::RichText::new(s.prefer_hq_sub)
-                        .font(regular(12.0))
-                        .color(TEXT_SECONDARY),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if toggle_switch(ui, "prefer_hq", &mut config.prefer_hq, accent) {
-                    action.config_changed = true;
-                }
-            });
-        });
-
-        ui.add_space(14.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            ui.label(
-                egui::RichText::new(playback_speed_label(lang, config.playback_speed))
-                    .font(semibold(13.5))
-                    .color(TEXT_PRIMARY),
-            );
-            for &preset in &[0.75f32, 1.0, 1.25, 1.5, 2.0] {
-                let active = (config.playback_speed - preset).abs() < 0.01;
-                if chip_toggle(ui, &format!("{preset:.2}×"), active, accent).clicked() {
-                    config.playback_speed = preset;
-                    action.speed_changed = Some(preset);
-                    action.config_changed = true;
-                }
-            }
-        });
-        ui.add_space(6.0);
-        let mut spd = config.playback_speed;
-        ui.style_mut().spacing.slider_width = (ui.available_width() - 8.0).max(160.0);
-        let slider = ui.add(
-            egui::Slider::new(&mut spd, 0.5..=2.0)
-                .step_by(0.05)
-                .show_value(false),
-        );
-        if slider.changed() {
-            config.playback_speed = spd;
-            action.speed_changed = Some(spd);
-            // Persist on any change (keyboard arrows, scroll wheel) not
-            // only on drag release.
+        if setting_toggle_row(
+            ui,
+            "prefer_hq",
+            s.prefer_hq_title,
+            s.prefer_hq_sub,
+            &mut config.prefer_hq,
+            accent,
+        ) {
             action.config_changed = true;
         }
 
-        ui.add_space(14.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            let pitch_title = match lang {
-                Language::Vietnamese => {
-                    format!("Cao độ (Pitch): {:+.1} bán cung", config.playback_pitch)
+        if config.enable_dsp {
+            card_divider(ui);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                ui.label(
+                    egui::RichText::new(playback_speed_label(lang, config.playback_speed))
+                        .font(semibold(13.5))
+                        .color(TEXT_PRIMARY),
+                );
+                for &preset in &[0.75f32, 1.0, 1.25, 1.5, 2.0] {
+                    let active = (config.playback_speed - preset).abs() < 0.01;
+                    if chip_toggle(ui, &format!("{preset:.2}×"), active, accent).clicked() {
+                        config.playback_speed = preset;
+                        action.speed_changed = Some(preset);
+                        action.config_changed = true;
+                    }
                 }
-                Language::English => {
-                    format!("Pitch Shift: {:+.1} semitones", config.playback_pitch)
-                }
-            };
-            ui.label(
-                egui::RichText::new(pitch_title)
-                    .font(semibold(13.5))
-                    .color(TEXT_PRIMARY),
+            });
+            ui.add_space(6.0);
+            let mut spd = config.playback_speed;
+            ui.style_mut().spacing.slider_width = (ui.available_width() - 8.0).max(160.0);
+            let slider = ui.add(
+                egui::Slider::new(&mut spd, 0.5..=2.0)
+                    .step_by(0.05)
+                    .show_value(false),
             );
-            for &semi in &[-4.0f32, -2.0, 0.0, 2.0, 4.0] {
-                let active = (config.playback_pitch - semi).abs() < 0.05;
-                let lbl = if semi > 0.0 {
-                    format!("+{semi:.0} st")
-                } else if semi == 0.0 {
-                    "0 st".to_string()
-                } else {
-                    format!("{semi:.0} st")
-                };
-                if chip_toggle(ui, &lbl, active, accent).clicked() {
-                    config.playback_pitch = semi;
-                    action.pitch_changed = Some(semi);
-                    action.config_changed = true;
-                }
+            if slider.changed() {
+                config.playback_speed = spd;
+                action.speed_changed = Some(spd);
+                // Persist on any change (keyboard arrows, scroll wheel) not
+                // only on drag release.
+                action.config_changed = true;
             }
-        });
-        ui.add_space(6.0);
-        let mut pitch = config.playback_pitch;
-        ui.style_mut().spacing.slider_width = (ui.available_width() - 8.0).max(160.0);
-        let p_slider = ui.add(
-            egui::Slider::new(&mut pitch, -12.0..=12.0)
-                .step_by(0.5)
-                .show_value(false),
-        );
-        if p_slider.changed() {
-            config.playback_pitch = pitch;
-            action.pitch_changed = Some(pitch);
-            action.config_changed = true;
+
+            ui.add_space(14.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                let pitch_title = match lang {
+                    Language::Vietnamese => {
+                        format!("Cao độ (Pitch): {:+.1} bán cung", config.playback_pitch)
+                    }
+                    Language::English => {
+                        format!("Pitch Shift: {:+.1} semitones", config.playback_pitch)
+                    }
+                };
+                ui.label(
+                    egui::RichText::new(pitch_title)
+                        .font(semibold(13.5))
+                        .color(TEXT_PRIMARY),
+                );
+                for &semi in &[-4.0f32, -2.0, 0.0, 2.0, 4.0] {
+                    let active = (config.playback_pitch - semi).abs() < 0.05;
+                    let lbl = if semi > 0.0 {
+                        format!("+{semi:.0} st")
+                    } else if semi == 0.0 {
+                        "0 st".to_string()
+                    } else {
+                        format!("{semi:.0} st")
+                    };
+                    if chip_toggle(ui, &lbl, active, accent).clicked() {
+                        config.playback_pitch = semi;
+                        action.pitch_changed = Some(semi);
+                        action.config_changed = true;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            let mut pitch = config.playback_pitch;
+            ui.style_mut().spacing.slider_width = (ui.available_width() - 8.0).max(160.0);
+            let p_slider = ui.add(
+                egui::Slider::new(&mut pitch, -12.0..=12.0)
+                    .step_by(0.5)
+                    .show_value(false),
+            );
+            if p_slider.changed() {
+                config.playback_pitch = pitch;
+                action.pitch_changed = Some(pitch);
+                action.config_changed = true;
+            }
         }
     });
 }
@@ -822,6 +873,26 @@ fn render_appearance_tab(
             }
         });
 
+        if !config.enable_backdrop_effects {
+            ui.add_space(10.0);
+            let hint = match lang {
+                Language::Vietnamese => {
+                    "Hiệu ứng nền động & Liquid Glass đang TẮT trong tab Hiệu năng — app dùng nền tĩnh siêu nhẹ."
+                }
+                Language::English => {
+                    "Dynamic Backdrop & Liquid Glass are OFF in the Performance tab — using ultra-light flat backdrop."
+                }
+            };
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(hint)
+                        .font(regular(12.0))
+                        .color(with_alpha(accent, 0.92)),
+                )
+                .wrap(),
+            );
+        }
+
         ui.add_space(14.0);
         ui.label(
             egui::RichText::new(brightness_label(
@@ -862,50 +933,29 @@ fn render_appearance_tab(
     });
 
     section_card(ui, s.density_title, s.density_sub, |ui| {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new(s.compact_rows_title)
-                        .font(semibold(13.5))
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    egui::RichText::new(s.compact_rows_sub)
-                        .font(regular(12.0))
-                        .color(TEXT_SECONDARY),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if toggle_switch(ui, "compact_rows", &mut config.compact_rows, accent) {
-                    action.config_changed = true;
-                }
-            });
-        });
+        if setting_toggle_row(
+            ui,
+            "compact_rows",
+            s.compact_rows_title,
+            s.compact_rows_sub,
+            &mut config.compact_rows,
+            accent,
+        ) {
+            action.config_changed = true;
+        }
 
         if cfg!(target_os = "windows") {
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(s.frameless_title)
-                            .font(semibold(13.5))
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(s.frameless_sub)
-                                .font(regular(12.0))
-                                .color(TEXT_SECONDARY),
-                        )
-                        .wrap(),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if toggle_switch(ui, "frameless_tb", &mut config.frameless_titlebar, accent) {
-                        action.config_changed = true;
-                    }
-                });
-            });
+            card_divider(ui);
+            if setting_toggle_row(
+                ui,
+                "frameless_tb",
+                s.frameless_title,
+                s.frameless_sub,
+                &mut config.frameless_titlebar,
+                accent,
+            ) {
+                action.config_changed = true;
+            }
         }
     });
 }
@@ -1008,25 +1058,16 @@ fn render_account_tab(
     );
 
     section_card(ui, s.tray_card_title, s.tray_card_sub, |ui| {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new(s.close_to_tray_title)
-                        .font(semibold(13.5))
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    egui::RichText::new(s.close_to_tray_sub)
-                        .font(regular(12.0))
-                        .color(TEXT_SECONDARY),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if toggle_switch(ui, "close_to_tray", &mut config.close_to_tray, accent) {
-                    action.config_changed = true;
-                }
-            });
-        });
+        if setting_toggle_row(
+            ui,
+            "close_to_tray",
+            s.close_to_tray_title,
+            s.close_to_tray_sub,
+            &mut config.close_to_tray,
+            accent,
+        ) {
+            action.config_changed = true;
+        }
     });
 }
 

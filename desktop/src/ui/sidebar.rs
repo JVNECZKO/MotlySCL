@@ -35,6 +35,7 @@ pub struct SidebarProps<'a> {
     pub dominant_tint: Color32,
     pub opacity_mul: f32,
     pub frameless: bool,
+    pub enable_discover: bool,
     pub lang: Language,
 }
 
@@ -162,38 +163,37 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                 Language::Vietnamese => "Khám phá",
                 Language::English => "Discover",
             };
-            let nav_items = [
-                (NavTab::Discover, discover_label, None),
-                (NavTab::Search, s.nav_search, None),
-                (
-                    NavTab::Likes,
-                    s.nav_likes,
-                    (props.likes_count > 0).then_some(props.likes_count),
-                ),
-                (
-                    NavTab::Playlists,
-                    s.nav_playlists,
-                    (!props.playlists.is_empty()).then_some(props.playlists.len()),
-                ),
-                (
-                    NavTab::Queue,
-                    s.nav_queue,
-                    (props.queue_count > 0).then_some(props.queue_count),
-                ),
-            ];
+            let mut nav_items: Vec<(NavTab, &str, Option<usize>)> = Vec::with_capacity(5);
+            if props.enable_discover {
+                nav_items.push((NavTab::Discover, discover_label, None));
+            }
+            nav_items.push((NavTab::Search, s.nav_search, None));
+            nav_items.push((
+                NavTab::Likes,
+                s.nav_likes,
+                (props.likes_count > 0).then_some(props.likes_count),
+            ));
+            nav_items.push((
+                NavTab::Playlists,
+                s.nav_playlists,
+                (!props.playlists.is_empty()).then_some(props.playlists.len()),
+            ));
+            nav_items.push((
+                NavTab::Queue,
+                s.nav_queue,
+                (props.queue_count > 0).then_some(props.queue_count),
+            ));
 
             // Pre-paint the sliding active glass pill before text so text stays crisp on top.
             let nav_start_y = body.cursor().top();
             let row_h = 40.0;
             let row_stride = row_h + body.spacing().item_spacing.y;
-            let active_top_idx = match *props.active_tab {
-                NavTab::Discover => Some(0usize),
-                NavTab::Search => Some(1),
-                NavTab::Likes => Some(2),
-                NavTab::Playlists if props.selected_playlist_id.is_none() => Some(3),
-                NavTab::Queue => Some(4),
-                _ => None,
-            };
+            let active_top_idx = nav_items.iter().position(|(tab, _, _)| match *tab {
+                NavTab::Playlists => {
+                    *props.active_tab == NavTab::Playlists && props.selected_playlist_id.is_none()
+                }
+                t => *props.active_tab == t,
+            });
             if !props.now_playing_open {
                 if let Some(idx) = active_top_idx {
                     let target_y = nav_start_y + idx as f32 * row_stride;

@@ -117,6 +117,7 @@ pub enum SettingsTab {
     Audio,
     Equalizer,
     Appearance,
+    Performance,
     Storage,
     Account,
     About,

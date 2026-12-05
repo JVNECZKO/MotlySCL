@@ -9,6 +9,7 @@ use image::imageops::FilterType;
 use tokio::sync::Semaphore;
 
 use crate::api::catalog::compact_artwork_url;
+use crate::config::ArtworkMode;
 
 pub const ARTWORK_LRU_CAPACITY: usize = 28;
 const THUMB_SIZE_PX: u32 = 96;
@@ -63,6 +64,7 @@ pub struct ArtworkCache {
     sem: Arc<Semaphore>,
     rt: tokio::runtime::Handle,
     window_hidden: Arc<AtomicBool>,
+    mode: ArtworkMode,
 }
 
 impl ArtworkCache {
@@ -86,6 +88,32 @@ impl ArtworkCache {
             sem: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)),
             rt,
             window_hidden,
+            mode: ArtworkMode::Full,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn mode(&self) -> ArtworkMode {
+        self.mode
+    }
+
+    /// Updates artwork caching mode cleanly and evicts disabled textures immediately from VRAM/RAM.
+    pub fn set_mode(&mut self, mode: ArtworkMode) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        match mode {
+            ArtworkMode::Full => {}
+            ArtworkMode::NowPlayingOnly => {
+                self.textures.clear();
+                self.inflight.clear();
+            }
+            ArtworkMode::Off => {
+                self.release_gpu_textures();
+                self.accents.clear();
+                self.palettes.clear();
+            }
         }
     }
 
@@ -104,6 +132,9 @@ impl ArtworkCache {
             if item.is_hero {
                 if self.hero_inflight.as_deref() == Some(item.url.as_str()) {
                     self.hero_inflight = None;
+                }
+                if self.mode == ArtworkMode::Off {
+                    continue;
                 }
                 if let Some(color_img) = item.image {
                     let handle = ctx.load_texture(
@@ -125,6 +156,9 @@ impl ArtworkCache {
             }
 
             self.inflight.remove(&item.url);
+            if self.mode != ArtworkMode::Full {
+                continue;
+            }
             if let Some(color_img) = item.image {
                 let handle = ctx.load_texture(&item.url, color_img, TextureOptions::LINEAR);
                 if let Some((evicted_url, _)) = self.textures.push(item.url.clone(), handle) {
@@ -158,6 +192,9 @@ impl ArtworkCache {
 
     /// Returns a cached `96×96` texture handle (promoting it in the LRU) or schedules async download.
     pub fn get_or_request(&mut self, ctx: &Context, raw_url: &str) -> Option<&TextureHandle> {
+        if self.mode != ArtworkMode::Full {
+            return None;
+        }
         let url = compact_artwork_url(Some(raw_url))?;
         if self.textures.contains(&url) {
             return self.textures.get(&url);
@@ -173,6 +210,9 @@ impl ArtworkCache {
 
     /// Returns a crisp `320×320` texture for the active Now Playing track (replacing any previous hero).
     pub fn get_or_request_hero(&mut self, ctx: &Context, raw_url: &str) -> Option<&TextureHandle> {
+        if self.mode == ArtworkMode::Off {
+            return None;
+        }
         let hero_url = hero_artwork_url(raw_url);
         if self.hero.as_ref().is_some_and(|(u, _)| u == &hero_url) {
             return self.hero.as_ref().map(|(_, h)| h);
@@ -183,7 +223,26 @@ impl ArtworkCache {
             self.hero_inflight = Some(hero_url.clone());
             self.spawn_fetch(ctx.clone(), hero_url, HERO_SIZE_PX, true);
         }
-        self.get_or_request(ctx, raw_url)
+        if self.mode == ArtworkMode::Full {
+            self.get_or_request(ctx, raw_url)
+        } else {
+            None
+        }
+    }
+
+    /// Returns a texture handle for the currently playing track in Player Bar / Miniplayer:
+    /// uses thumbnail LRU in `Full` mode, reuses/fetches hero cover in `NowPlayingOnly` mode,
+    /// and returns `None` in `Off` mode.
+    pub fn get_or_request_active_thumb(
+        &mut self,
+        ctx: &Context,
+        raw_url: &str,
+    ) -> Option<&TextureHandle> {
+        match self.mode {
+            ArtworkMode::Full => self.get_or_request(ctx, raw_url),
+            ArtworkMode::NowPlayingOnly => self.get_or_request_hero(ctx, raw_url),
+            ArtworkMode::Off => None,
+        }
     }
 
     /// Returns the extracted dominant accent color for a track's artwork if decoded.
@@ -583,5 +642,28 @@ mod tests {
         assert_eq!(cache.len(), ARTWORK_LRU_CAPACITY);
         assert!(cache.get("url-0").is_none());
         assert!(cache.get("url-63").is_some());
+    }
+
+    #[test]
+    fn artwork_mode_off_and_now_playing_skip_list_requests() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::new();
+        let hidden = Arc::new(AtomicBool::new(false));
+        let mut cache = ArtworkCache::new(rt.handle().clone(), http, hidden);
+        let ctx = Context::default();
+
+        cache.set_mode(ArtworkMode::NowPlayingOnly);
+        assert_eq!(cache.mode(), ArtworkMode::NowPlayingOnly);
+        assert!(cache
+            .get_or_request(&ctx, "https://i1.sndcdn.com/artworks-abc-large.jpg")
+            .is_none());
+        assert!(cache.inflight.is_empty());
+
+        cache.set_mode(ArtworkMode::Off);
+        assert_eq!(cache.mode(), ArtworkMode::Off);
+        assert!(cache
+            .get_or_request_active_thumb(&ctx, "https://i1.sndcdn.com/artworks-abc-large.jpg")
+            .is_none());
+        assert!(cache.hero_inflight.is_none());
     }
 }

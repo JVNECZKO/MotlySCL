@@ -160,6 +160,7 @@ pub struct Strings {
     pub tab_audio: &'static str,
     pub tab_equalizer: &'static str,
     pub tab_appearance: &'static str,
+    pub tab_performance: &'static str,
     pub tab_storage: &'static str,
     pub tab_account: &'static str,
     pub tab_about: &'static str,
@@ -285,6 +286,34 @@ pub struct Strings {
     pub import_name_hint: &'static str,
     pub import_no_matches: &'static str,
     pub import_starting_btn: &'static str,
+
+    // Performance & Feature Toggles
+    pub perf_mode_title: &'static str,
+    pub perf_mode_sub: &'static str,
+    pub perf_enable_ultra_lite: &'static str,
+    pub perf_restore_defaults: &'static str,
+    pub perf_status_full: &'static str,
+    pub perf_status_lite: &'static str,
+    pub perf_visual_card_title: &'static str,
+    pub perf_visual_card_sub: &'static str,
+    pub perf_backdrop_title: &'static str,
+    pub perf_backdrop_sub: &'static str,
+    pub perf_artwork_title: &'static str,
+    pub perf_artwork_sub: &'static str,
+    pub perf_cjk_title: &'static str,
+    pub perf_cjk_sub: &'static str,
+    pub perf_modules_card_title: &'static str,
+    pub perf_modules_card_sub: &'static str,
+    pub perf_discover_title: &'static str,
+    pub perf_discover_sub: &'static str,
+    pub perf_lyrics_title: &'static str,
+    pub perf_lyrics_sub: &'static str,
+    pub perf_dsp_title: &'static str,
+    pub perf_dsp_sub: &'static str,
+    pub perf_extras_title: &'static str,
+    pub perf_extras_sub: &'static str,
+    pub toast_ultra_lite_on: &'static str,
+    pub toast_features_restored: &'static str,
 }
 
 static ENGLISH_STRINGS: Strings = Strings {
@@ -407,6 +436,7 @@ static ENGLISH_STRINGS: Strings = Strings {
     tab_audio: "Audio",
     tab_equalizer: "Equalizer",
     tab_appearance: "Appearance",
+    tab_performance: "Performance",
     tab_storage: "Storage & Cache",
     tab_account: "Account & General",
     tab_about: "About",
@@ -530,6 +560,33 @@ static ENGLISH_STRINGS: Strings = Strings {
     import_name_hint: "My Imported Mix",
     import_no_matches: "No matching tracks found on SoundCloud.",
     import_starting_btn: "Importing...",
+
+    perf_mode_title: "Memory & Performance Profile",
+    perf_mode_sub: "Everything is enabled by default for the full visual experience. Disabling modules takes effect right away, frees RAM/VRAM, and stays OFF across future launches.",
+    perf_enable_ultra_lite: "Enable Ultra-Lite Mode (Lowest RAM)",
+    perf_restore_defaults: "Restore All Features",
+    perf_status_full: "Full Experience (All ON)",
+    perf_status_lite: "Ultra-Lite Active",
+    perf_visual_card_title: "Graphics, Artwork & Font Memory",
+    perf_visual_card_sub: "These controls directly cut RAM, GPU texture memory (VRAM), and open-window working set.",
+    perf_backdrop_title: "Animated Backdrop & Liquid Glass Effects",
+    perf_backdrop_sub: "Renders flowing 3-color cover shimmer, card specular sheen, and shadows. Turning OFF switches to fast flat surfaces.",
+    perf_artwork_title: "Cover Artwork Texture Cache",
+    perf_artwork_sub: "Skip row thumbnails or all cover downloads to reduce OpenGL driver RAM on lightweight PCs.",
+    perf_cjk_title: "On-Demand Japanese / Korean / Chinese / Emoji Fonts",
+    perf_cjk_sub: "Loads heavy system font packs (+15–50 MB on Windows) only when needed. Turn OFF for guaranteed 0 MB fallback font overhead.",
+    perf_modules_card_title: "Optional App Features",
+    perf_modules_card_sub: "Turn OFF features you rarely use to simplify the interface and immediately release their memory buffers.",
+    perf_discover_title: "Discover Charts & Related Tracks Radio",
+    perf_discover_sub: "Trending/Top 50 charts tab in sidebar and Radio autoplay button in Now Playing.",
+    perf_lyrics_title: "Synced Lyrics (LRCLib)",
+    perf_lyrics_sub: "Time-synced and plain lyrics lookup via lrclib.net in Now Playing & Player Bar.",
+    perf_dsp_title: "10-Band Equalizer & Speed / Pitch Shift DSP",
+    perf_dsp_sub: "Hides Equalizer tab & Speed/Pitch sliders and bypasses DSP processing (your saved EQ curve stays preserved).",
+    perf_extras_title: "Floating Miniplayer (Ctrl+M) & Playlist Importer",
+    perf_extras_sub: "Hides the always-on-top Miniplayer trigger and third-party Spotify/Apple/Deezer playlist import panel.",
+    toast_ultra_lite_on: "Ultra-Lite Mode enabled — unused modules hidden & RAM trimmed",
+    toast_features_restored: "All visual & app features restored",
 };
 
 static VIETNAMESE_STRINGS: Strings = Strings {
@@ -652,6 +709,7 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     tab_audio: "Âm thanh",
     tab_equalizer: "Equalizer",
     tab_appearance: "Giao diện",
+    tab_performance: "Hiệu năng",
     tab_storage: "Bộ nhớ đệm",
     tab_account: "Tài khoản & Chung",
     tab_about: "Giới thiệu",
@@ -775,6 +833,33 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     import_name_hint: "Danh sách nhạc đã nhập",
     import_no_matches: "Không tìm thấy bài hát khớp trên SoundCloud.",
     import_starting_btn: "Đang đồng bộ...",
+
+    perf_mode_title: "Cấu hình Hiệu năng & Mức ăn RAM",
+    perf_mode_sub: "Mặc định mọi tính năng đều bật cho trải nghiệm đầy đủ. Tắt mục nào sẽ ẩn giao diện, giải phóng RAM/GPU ngay lập tức và luôn giữ TẮT ở các lần mở app sau.",
+    perf_enable_ultra_lite: "Bật chế độ Siêu nhẹ (Ultra-Lite)",
+    perf_restore_defaults: "Bật lại toàn bộ mặc định",
+    perf_status_full: "Đầy đủ tính năng (Mặc định)",
+    perf_status_lite: "Chế độ Siêu nhẹ",
+    perf_visual_card_title: "Đồ họa, Ảnh bìa & Font chữ (Giảm RAM trực tiếp)",
+    perf_visual_card_sub: "Tắt các mục này giúp giảm rõ rệt bộ nhớ đệm GPU (VRAM), tải font hệ thống và RAM khi mở cửa sổ.",
+    perf_backdrop_title: "Nền động Kawarp & Hiệu ứng kính Liquid Glass",
+    perf_backdrop_sub: "Hiển thị nền ảnh bìa chuyển động, đổ bóng và viền sáng kính mờ. Tắt để chuyển sang nền phẳng siêu nhẹ.",
+    perf_artwork_title: "Bộ nhớ đệm ảnh bìa Album",
+    perf_artwork_sub: "Giảm hoặc tắt tải ảnh bìa ở danh sách để cắt giảm RAM driver OpenGL trên máy cấu hình thấp.",
+    perf_cjk_title: "Tự động nạp font Nhật / Hàn / Trung / Emoji",
+    perf_cjk_sub: "Chỉ nạp gói font hệ thống (+15–50 MB trên Windows) khi gặp bài CJK. Tắt hẳn để đảm bảo 0 MB RAM font phụ.",
+    perf_modules_card_title: "Các tính năng mở rộng (Ẩn UI & Xả bộ nhớ)",
+    perf_modules_card_sub: "Ẩn những tính năng bạn không dùng để giao diện gọn gàng tối đa và xả sạch dữ liệu liên quan.",
+    perf_discover_title: "Trang Khám phá (Discover) & Radio bài tương tự",
+    perf_discover_sub: "Ẩn mục Khám phá ở thanh bên cùng nút Radio trong Now Playing, đồng thời xả danh sách bảng xếp hạng.",
+    perf_lyrics_title: "Lời bài hát đồng bộ (Lyrics LRCLib)",
+    perf_lyrics_sub: "Ẩn nút/tab Lời bài hát khỏi thanh phát & Now Playing và ngừng gọi tra cứu từ lrclib.net.",
+    perf_dsp_title: "Bộ cân bằng Equalizer 10 dải & Speed / Pitch",
+    perf_dsp_sub: "Ẩn tab Equalizer, thanh Speed/Pitch và bỏ qua xử lý DSP (vẫn giữ nguyên cấu hình EQ đã lưu của bạn).",
+    perf_extras_title: "Miniplayer nổi (Ctrl+M) & Nhập Playlist ngoài",
+    perf_extras_sub: "Ẩn nút Miniplayer luôn nổi trên cùng và khung nhập playlist từ Spotify / Apple Music / Deezer.",
+    toast_ultra_lite_on: "Đã bật chế độ Siêu nhẹ — ẩn bớt tính năng và thu hồi RAM",
+    toast_features_restored: "Đã bật lại toàn bộ giao diện & tính năng đầy đủ",
 };
 
 pub const fn tr(lang: Language) -> &'static Strings {
@@ -942,6 +1027,13 @@ pub fn imported_playlist_toast(lang: Language, title: &str, count: usize) -> Str
     match lang {
         Language::English => format!("Imported '{title}' ({count} tracks)"),
         Language::Vietnamese => format!("Đã nhập '{title}' ({count} bài)"),
+    }
+}
+
+pub fn perf_custom_status_label(lang: Language, disabled_count: usize) -> String {
+    match lang {
+        Language::English => format!("Custom ({disabled_count}/7 off)"),
+        Language::Vietnamese => format!("Tùy chỉnh (Tắt {disabled_count}/7)"),
     }
 }
 

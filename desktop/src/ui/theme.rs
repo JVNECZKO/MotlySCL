@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use egui::{
@@ -9,6 +9,7 @@ use egui::{
 use crate::config::{AccentMode, ThemePreset};
 
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
+static BACKDROP_EFFECTS_ENABLED: AtomicBool = AtomicBool::new(true);
 
 pub fn set_active_theme(preset: ThemePreset) {
     ACTIVE_THEME.store(preset.as_u8(), Ordering::Relaxed);
@@ -16,6 +17,14 @@ pub fn set_active_theme(preset: ThemePreset) {
 
 pub fn active_theme() -> ThemePreset {
     ThemePreset::from_u8(ACTIVE_THEME.load(Ordering::Relaxed))
+}
+
+pub fn set_backdrop_effects_enabled(enabled: bool) {
+    BACKDROP_EFFECTS_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn backdrop_effects_enabled() -> bool {
+    BACKDROP_EFFECTS_ENABLED.load(Ordering::Relaxed)
 }
 
 const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {

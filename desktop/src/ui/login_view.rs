@@ -14,7 +14,7 @@ use crate::ui::theme::{
     bold, glass, lerp_color, regular, semibold, with_alpha, ERROR_RED, GREEN_GO, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::widgets::{chip_toggle, paint_liquid_glass_card, paint_spinner, pill_button};
+use crate::ui::widgets::{chip_toggle, liquid_glass_card_frame, paint_spinner, pill_button};
 
 pub struct LoginViewProps<'a> {
     pub config: &'a AppConfig,
@@ -39,34 +39,26 @@ pub fn render_account_login_card(
 ) {
     let s = tr(props.lang);
 
-    let card_resp = egui::Frame::NONE
-        .fill(Color32::TRANSPARENT)
-        .inner_margin(egui::Margin::same(18))
-        .show(ui, |ui| {
-            let panel_rect = ui.max_rect().expand(18.0);
-            paint_liquid_glass_card(ui.painter(), panel_rect, 16, 0.20, None);
-            ui.set_width(ui.available_width());
+    liquid_glass_card_frame(ui, 16, 0.14, None, 18, |ui| {
+        ui.label(
+            egui::RichText::new(s.account_card_title)
+                .font(semibold(15.0))
+                .color(TEXT_PRIMARY),
+        );
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new(s.account_card_sub)
+                .font(regular(12.5))
+                .color(TEXT_SECONDARY),
+        );
+        ui.add_space(12.0);
 
-            ui.label(
-                egui::RichText::new(s.account_card_title)
-                    .font(semibold(15.0))
-                    .color(TEXT_PRIMARY),
-            );
-            ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new(s.account_card_sub)
-                    .font(regular(12.5))
-                    .color(TEXT_SECONDARY),
-            );
-            ui.add_space(12.0);
-
-            if let Some(u) = props.user {
-                render_signed_in_profile(ui, action, &props, u);
-            } else {
-                render_signed_out_browser_tabs(ui, action, props);
-            }
-        });
-    let _ = card_resp;
+        if let Some(u) = props.user {
+            render_signed_in_profile(ui, action, &props, u);
+        } else {
+            render_signed_out_browser_tabs(ui, action, props);
+        }
+    });
     ui.add_space(14.0);
 }
 
@@ -77,7 +69,8 @@ fn render_signed_in_profile(
     u: &User,
 ) {
     let s = tr(props.lang);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         let (av, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
         ui.painter().circle_filled(
             av.center(),
@@ -131,17 +124,19 @@ fn render_signed_in_profile(
                     }),
             );
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if pill_button(ui, s.sign_out_btn, false, props.accent).clicked() {
-                action.logout = true;
-            }
-            if pill_button(ui, s.sync_library_btn, true, props.accent).clicked() {
-                action.refresh_library = true;
-            }
-            if pill_button(ui, s.view_profile_btn, false, props.accent).clicked() {
-                action.view_my_profile = Some(u.id);
-            }
-        });
+    });
+    ui.add_space(10.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        if pill_button(ui, s.view_profile_btn, false, props.accent).clicked() {
+            action.view_my_profile = Some(u.id);
+        }
+        if pill_button(ui, s.sync_library_btn, true, props.accent).clicked() {
+            action.refresh_library = true;
+        }
+        if pill_button(ui, s.sign_out_btn, false, props.accent).clicked() {
+            action.logout = true;
+        }
     });
 }
 
@@ -170,26 +165,17 @@ fn render_signed_out_browser_tabs(
     ui.add_space(12.0);
 
     // ── Focused Frosted Guidance Card for Selected Browser ────────────────────
-    egui::Frame::NONE
-        .fill(Color32::TRANSPARENT)
-        .inner_margin(egui::Margin::same(14))
-        .show(ui, |ui| {
-            let sub_rect = ui.max_rect().expand(14.0);
-            paint_liquid_glass_card(ui.painter(), sub_rect, 12, 0.12, None);
-            ui.set_width(ui.available_width());
-
-            match *props.browser_tab {
-                LoginBrowserTab::ChromiumAndAll => {
-                    render_chromium_tab(ui, action, &props);
-                }
-                LoginBrowserTab::FirefoxFamily => {
-                    render_firefox_tab(ui, action, &mut props);
-                }
-                LoginBrowserTab::ManualToken => {
-                    render_manual_tab(ui, action, &mut props);
-                }
-            }
-        });
+    liquid_glass_card_frame(ui, 12, 0.08, None, 14, |ui| match *props.browser_tab {
+        LoginBrowserTab::ChromiumAndAll => {
+            render_chromium_tab(ui, action, &props);
+        }
+        LoginBrowserTab::FirefoxFamily => {
+            render_firefox_tab(ui, action, &mut props);
+        }
+        LoginBrowserTab::ManualToken => {
+            render_manual_tab(ui, action, &mut props);
+        }
+    });
 
     if let Some(err) = props.auth_error {
         ui.add_space(8.0);

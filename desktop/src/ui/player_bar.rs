@@ -25,7 +25,8 @@ use crate::ui::theme::{
     spring_scale, with_alpha, GLASS_MODAL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::widgets::{
-    paint_artwork, paint_liquid_glass_panel, paint_spinner, quality_pill, soft_shadow, text_elided,
+    paint_artwork_active, paint_liquid_glass_panel, paint_spinner, quality_pill, soft_shadow,
+    text_elided,
 };
 
 pub const PLAYER_BAR_HEIGHT: f32 = 90.0;
@@ -42,6 +43,9 @@ pub struct PlayerBarProps<'a> {
     pub now_playing_open: bool,
     pub lyrics_open: bool,
     pub queue_open: bool,
+    pub enable_lyrics: bool,
+    pub enable_dsp: bool,
+    pub enable_miniplayer: bool,
     pub drag_seek: &'a mut Option<f64>,
     pub volume: &'a mut f32,
     pub muted_restore: &'a mut Option<f32>,
@@ -361,7 +365,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     art_resp.hovered(),
                     0.14,
                 ));
-                paint_artwork(
+                paint_artwork_active(
                     ui,
                     props.artwork,
                     track.artwork_url.as_deref(),
@@ -668,7 +672,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 cursor_x -= 30.0;
             }
 
-            if cursor_x - 15.0 >= right_min {
+            if props.enable_dsp && cursor_x - 15.0 >= right_min {
                 if transport_icon(
                     ui,
                     pos2(cursor_x, cy),
@@ -685,7 +689,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 cursor_x -= 30.0;
             }
 
-            if cursor_x - 15.0 >= right_min {
+            if props.enable_lyrics && cursor_x - 15.0 >= right_min {
                 if transport_icon(
                     ui,
                     pos2(cursor_x, cy),
@@ -702,7 +706,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 cursor_x -= 30.0;
             }
 
-            if cursor_x - 15.0 >= right_min {
+            if props.enable_miniplayer && cursor_x - 15.0 >= right_min {
                 let mini_tip = match props.lang {
                     Language::Vietnamese => "Trình phát thu nhỏ (Ctrl+M)",
                     Language::English => "Floating Miniplayer (Ctrl+M)",

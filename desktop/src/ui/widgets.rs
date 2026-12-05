@@ -94,7 +94,8 @@ pub fn paint_liquid_glass_panel(
     draw_shadow: bool,
 ) {
     let theme = crate::ui::theme::active_theme();
-    let eff_radius = if theme == crate::config::ThemePreset::FlatMinimal {
+    let effects = crate::ui::theme::backdrop_effects_enabled();
+    let eff_radius = if theme == crate::config::ThemePreset::FlatMinimal || !effects {
         radius.min(10)
     } else {
         radius
@@ -102,7 +103,13 @@ pub fn paint_liquid_glass_panel(
     let cr = CornerRadius::same(eff_radius);
     let r = eff_radius as f32;
 
-    if draw_shadow && !matches!(theme, crate::config::ThemePreset::OledBlack | crate::config::ThemePreset::FlatMinimal) {
+    if effects
+        && draw_shadow
+        && !matches!(
+            theme,
+            crate::config::ThemePreset::OledBlack | crate::config::ThemePreset::FlatMinimal
+        )
+    {
         soft_shadow(painter, rect, r, 24.0, 0.36);
         let aura = egui::epaint::Shadow {
             offset: [0, 4],
@@ -115,34 +122,39 @@ pub fn paint_liquid_glass_panel(
 
     let (body_fill, rim_alpha, draw_refraction) = match theme {
         crate::config::ThemePreset::OledBlack => (
-            Color32::from_rgba_unmultiplied(4, 4, 6, base_alpha.max(235)),
+            Color32::from_rgba_unmultiplied(4, 4, 6, base_alpha.max(242)),
             0.07,
             false,
         ),
         crate::config::ThemePreset::MidnightBlue => (
-            Color32::from_rgba_unmultiplied(9, 14, 28, base_alpha.max(165)),
+            Color32::from_rgba_unmultiplied(9, 14, 28, base_alpha.max(if effects { 165 } else { 228 })),
             0.10,
-            true,
+            effects,
         ),
         crate::config::ThemePreset::NordDark => (
-            Color32::from_rgba_unmultiplied(26, 31, 42, base_alpha.max(185)),
+            Color32::from_rgba_unmultiplied(26, 31, 42, base_alpha.max(if effects { 185 } else { 232 })),
             0.10,
             false,
         ),
         crate::config::ThemePreset::RosePine => (
-            Color32::from_rgba_unmultiplied(24, 20, 36, base_alpha.max(175)),
+            Color32::from_rgba_unmultiplied(24, 20, 36, base_alpha.max(if effects { 175 } else { 230 })),
             0.10,
-            true,
+            effects,
         ),
         crate::config::ThemePreset::FlatMinimal => (
-            Color32::from_rgba_unmultiplied(16, 17, 22, base_alpha.max(210)),
+            Color32::from_rgba_unmultiplied(16, 17, 22, base_alpha.max(225)),
             0.08,
             false,
         ),
         crate::config::ThemePreset::LiquidGlass => (
-            Color32::from_rgba_unmultiplied(11, 12, 18, base_alpha),
+            Color32::from_rgba_unmultiplied(
+                11,
+                12,
+                18,
+                if effects { base_alpha } else { base_alpha.max(230) },
+            ),
             0.10,
-            true,
+            effects,
         ),
     };
 
@@ -190,6 +202,101 @@ pub fn paint_liquid_glass_panel(
     );
 }
 
+/// Builds vector shapes for a sleek smoked Liquid Glass card (used both for immediate
+/// painting and deferred slot replacement once exact card layout bounds are known).
+pub fn liquid_glass_card_shapes(
+    rect: Rect,
+    radius: u8,
+    hover_t: f32,
+    accent: Option<Color32>,
+) -> Vec<Shape> {
+    let theme = crate::ui::theme::active_theme();
+    let effects = crate::ui::theme::backdrop_effects_enabled();
+    let eff_radius = if theme == crate::config::ThemePreset::FlatMinimal || !effects {
+        radius.min(10)
+    } else {
+        radius
+    };
+    let cr = CornerRadius::same(eff_radius);
+    let mut shapes = Vec::with_capacity(4);
+
+    if effects
+        && hover_t > 0.02
+        && !matches!(
+            theme,
+            crate::config::ThemePreset::OledBlack | crate::config::ThemePreset::FlatMinimal
+        )
+    {
+        let shadow = egui::epaint::Shadow {
+            offset: [0, 4],
+            blur: 16,
+            spread: 0,
+            color: shade(0.24 * hover_t),
+        };
+        shapes.push(shadow.as_shape(rect, cr).into());
+    }
+
+    let base_fill = match theme {
+        crate::config::ThemePreset::OledBlack => {
+            Color32::from_rgba_unmultiplied(10, 10, 14, (232.0 + 14.0 * hover_t) as u8)
+        }
+        crate::config::ThemePreset::MidnightBlue => {
+            Color32::from_rgba_unmultiplied(15, 22, 42, (164.0 + 22.0 * hover_t) as u8)
+        }
+        crate::config::ThemePreset::NordDark => {
+            Color32::from_rgba_unmultiplied(33, 39, 54, (176.0 + 22.0 * hover_t) as u8)
+        }
+        crate::config::ThemePreset::RosePine => {
+            Color32::from_rgba_unmultiplied(30, 25, 44, (166.0 + 22.0 * hover_t) as u8)
+        }
+        crate::config::ThemePreset::FlatMinimal => {
+            Color32::from_rgba_unmultiplied(22, 24, 31, (222.0 + 16.0 * hover_t) as u8)
+        }
+        crate::config::ThemePreset::LiquidGlass => {
+            let a = if effects {
+                (144.0 + 22.0 * hover_t) as u8
+            } else {
+                (220.0 + 16.0 * hover_t) as u8
+            };
+            Color32::from_rgba_unmultiplied(17, 19, 28, a)
+        }
+    };
+
+    let fill = match accent {
+        Some(acc) => lerp_color(base_fill, with_alpha(acc, 0.24), 0.34 + 0.34 * hover_t),
+        None => base_fill,
+    };
+    shapes.push(egui::epaint::RectShape::filled(rect, cr, fill).into());
+
+    // Subtle specular top highlight rim inside rounded corners for glass depth
+    if effects
+        && !matches!(
+            theme,
+            crate::config::ThemePreset::OledBlack | crate::config::ThemePreset::FlatMinimal
+        )
+        && rect.width() > f32::from(eff_radius) * 2.5
+    {
+        let inset = f32::from(eff_radius).max(6.0);
+        shapes.push(Shape::line_segment(
+            [
+                pos2(rect.left() + inset, rect.top() + 0.8),
+                pos2(rect.right() - inset, rect.top() + 0.8),
+            ],
+            Stroke::new(1.0_f32, with_alpha(Color32::WHITE, 0.11 + 0.05 * hover_t)),
+        ));
+    }
+
+    let rim = match accent {
+        Some(acc) => with_alpha(acc, 0.38 + 0.22 * hover_t),
+        None => glass(if effects { 0.11 + 0.06 * hover_t } else { 0.09 + 0.05 * hover_t }),
+    };
+    shapes.push(
+        egui::epaint::RectShape::stroke(rect, cr, Stroke::new(1.0_f32, rim), StrokeKind::Inside)
+            .into(),
+    );
+    shapes
+}
+
 /// Paints a sleek rounded Liquid Glass card (`Settings` blocks, dialogs, queue dock)
 /// with smooth hover elevation and clean uniform border.
 pub fn paint_liquid_glass_card(
@@ -199,21 +306,41 @@ pub fn paint_liquid_glass_card(
     hover_t: f32,
     accent: Option<Color32>,
 ) {
-    let cr = CornerRadius::same(radius);
-    let fill = match accent {
-        Some(acc) => lerp_color(
-            Color32::from_rgba_unmultiplied(18, 20, 28, 128),
-            with_alpha(acc, 0.22),
-            0.35 + 0.35 * hover_t,
-        ),
-        None => Color32::from_rgba_unmultiplied(255, 255, 255, (12.0 + 10.0 * hover_t) as u8),
-    };
-    painter.rect_filled(rect, cr, fill);
-    let rim = match accent {
-        Some(acc) => with_alpha(acc, 0.34 + 0.22 * hover_t),
-        None => glass(0.09 + 0.06 * hover_t),
-    };
-    painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, rim), StrokeKind::Inside);
+    for shape in liquid_glass_card_shapes(rect, radius, hover_t, accent) {
+        painter.add(shape);
+    }
+}
+
+/// Wraps arbitrary content inside a properly measured Liquid Glass card (`Shape::Noop` slot
+/// filled with exact measured `resp.response.rect` after layout so tall cards never stretch or overlap).
+pub fn liquid_glass_card_frame<R>(
+    ui: &mut Ui,
+    radius: u8,
+    hover_t: f32,
+    accent: Option<Color32>,
+    margin: i8,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let bg_idx = ui.painter().add(Shape::Noop);
+    let resp = egui::Frame::NONE
+        .fill(Color32::TRANSPARENT)
+        .inner_margin(egui::Margin::same(margin))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add_contents(ui)
+        });
+    let card_rect = resp.response.rect;
+    let shapes = liquid_glass_card_shapes(card_rect, radius, hover_t, accent);
+    ui.painter().set(bg_idx, Shape::Vec(shapes));
+    resp.inner
+}
+
+/// Paints a hairline divider inside Settings / Glass cards.
+pub fn card_divider(ui: &mut Ui) {
+    ui.add_space(6.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(r, 0.0, glass(0.07));
+    ui.add_space(6.0);
 }
 
 fn radial_glow(painter: &Painter, center: Pos2, rx: f32, ry: f32, color: Color32) {
@@ -273,6 +400,34 @@ pub fn paint_artwork(
     let cr = CornerRadius::same(radius.round() as u8);
     if let Some(u) = url {
         if let Some(tex) = artwork.get_or_request(ui.ctx(), u) {
+            ui.painter().add(
+                egui::epaint::RectShape::filled(rect, cr, Color32::WHITE)
+                    .with_texture(tex.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
+            );
+            ui.painter().rect_stroke(
+                rect,
+                cr,
+                Stroke::new(0.8_f32, glass(0.14)),
+                StrokeKind::Inside,
+            );
+            return;
+        }
+    }
+    paint_music_placeholder(ui.ctx(), ui.painter(), rect, cr);
+}
+
+/// Paints the active track artwork in Player Bar / Miniplayer so `ArtworkMode::NowPlayingOnly`
+/// keeps active track cover visible while disabling all background row thumbnail downloads.
+pub fn paint_artwork_active(
+    ui: &Ui,
+    artwork: &mut ArtworkCache,
+    url: Option<&str>,
+    rect: Rect,
+    radius: f32,
+) {
+    let cr = CornerRadius::same(radius.round() as u8);
+    if let Some(u) = url {
+        if let Some(tex) = artwork.get_or_request_active_thumb(ui.ctx(), u) {
             ui.painter().add(
                 egui::epaint::RectShape::filled(rect, cr, Color32::WHITE)
                     .with_texture(tex.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),

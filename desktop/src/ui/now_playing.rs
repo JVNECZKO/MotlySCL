@@ -33,6 +33,8 @@ pub struct NowPlayingProps<'a> {
     pub queue: &'a [Track],
     pub queue_index: Option<usize>,
     pub show_lyrics: &'a mut bool,
+    pub enable_lyrics: bool,
+    pub enable_discover: bool,
     pub lyrics: Option<&'a TrackLyrics>,
     pub lyrics_busy: bool,
     pub lyrics_error: Option<&'a str>,
@@ -62,6 +64,9 @@ pub struct NowPlayingAction {
 pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlayingAction {
     let mut action = NowPlayingAction::default();
     let s = tr(props.lang);
+    if !props.enable_lyrics {
+        *props.show_lyrics = false;
+    }
     let slide_offset = (1.0 - props.slide_t.clamp(0.0, 1.0)) * 30.0;
     let area = ui.max_rect().translate(vec2(0.0, slide_offset));
 
@@ -146,6 +151,9 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
             if *props.show_lyrics && !prev_lyr {
                 m = 2;
             }
+            if !props.enable_lyrics && m == 2 {
+                m = 0;
+            }
             d.insert_temp(prev_lyr_id, *props.show_lyrics);
             d.insert_temp(mode_id, m);
             m
@@ -164,7 +172,9 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                 next_mode = 1;
                 *props.show_lyrics = false;
             }
-            if chip_toggle(ui, s.lyrics_tab, narrow_mode == 2, props.accent).clicked() {
+            if props.enable_lyrics
+                && chip_toggle(ui, s.lyrics_tab, narrow_mode == 2, props.accent).clicked()
+            {
                 next_mode = 2;
                 *props.show_lyrics = true;
                 if props.lyrics.is_none() && !props.lyrics_busy {
@@ -378,7 +388,9 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                 if chip_toggle(ui, &queue_lbl, !*props.show_lyrics, props.accent).clicked() {
                     *props.show_lyrics = false;
                 }
-                if chip_toggle(ui, s.lyrics_tab, *props.show_lyrics, props.accent).clicked() {
+                if props.enable_lyrics
+                    && chip_toggle(ui, s.lyrics_tab, *props.show_lyrics, props.accent).clicked()
+                {
                     *props.show_lyrics = true;
                     if props.lyrics.is_none() && !props.lyrics_busy {
                         action.fetch_lyrics = true;
@@ -430,9 +442,11 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                         action.shuffle_queue = true;
                     }
 
-                    ui.add_space(4.0);
-                    if chip_toggle(ui, "Radio", false, props.accent).clicked() {
-                        action.start_radio = true;
+                    if props.enable_discover {
+                        ui.add_space(4.0);
+                        if chip_toggle(ui, "Radio", false, props.accent).clicked() {
+                            action.start_radio = true;
+                        }
                     }
                 });
             }

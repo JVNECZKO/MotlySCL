@@ -17,7 +17,7 @@ use crate::ui::theme::{
     anim_bool, format_duration_secs, glass, lerp_color, regular, semibold, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::ui::widgets::{paint_artwork, paint_liquid_glass_panel, text_elided};
+use crate::ui::widgets::{paint_artwork_active, paint_liquid_glass_panel, text_elided};
 
 pub struct MiniplayerProps<'a> {
     pub artwork: &'a mut ArtworkCache,
@@ -59,7 +59,7 @@ pub fn render_miniplayer(ctx: &egui::Context, props: MiniplayerProps<'_>) -> Min
         let art_rect = Rect::from_min_size(inner.min, Vec2::splat(art_size));
 
         if let Some(track) = props.current_track {
-            paint_artwork(ui, props.artwork, track.artwork_url.as_deref(), art_rect, 12.0);
+            paint_artwork_active(ui, props.artwork, track.artwork_url.as_deref(), art_rect, 12.0);
         } else {
             ui.painter()
                 .rect_filled(art_rect, CornerRadius::same(12), glass(0.08));

@@ -51,6 +51,34 @@ impl BackdropStyle {
     }
 }
 
+/// Controls cover-art download & GPU texture memory footprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtworkMode {
+    /// Downloads and caches covers across all track lists, playlists, and active player (`default`).
+    #[default]
+    Full,
+    /// Skips list/row thumbnails; loads cover art ONLY for the active track in Player Bar / Now Playing.
+    NowPlayingOnly,
+    /// Disables all cover-art downloads and GPU artwork textures (lowest RAM/VRAM).
+    Off,
+}
+
+impl ArtworkMode {
+    pub const ALL: [Self; 3] = [Self::Full, Self::NowPlayingOnly, Self::Off];
+
+    pub fn label(self, lang: Language) -> &'static str {
+        match (lang, self) {
+            (Language::English, Self::Full) => "Full (All Lists)",
+            (Language::English, Self::NowPlayingOnly) => "Now Playing Only",
+            (Language::English, Self::Off) => "Off (Lowest RAM)",
+            (Language::Vietnamese, Self::Full) => "Đầy đủ (Mọi danh sách)",
+            (Language::Vietnamese, Self::NowPlayingOnly) => "Chỉ bài đang phát",
+            (Language::Vietnamese, Self::Off) => "Tắt (Nhẹ RAM nhất)",
+        }
+    }
+}
+
 /// Visual theme preset controlling panel surface colors, contrast, and layout feel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -256,6 +284,63 @@ pub struct AppConfig {
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
     pub sidebar_collapsed: bool,
+
+    // Modular Performance & Feature Toggles (all default ON; disabled features stay OFF across restarts)
+    #[serde(default = "default_true")]
+    pub enable_backdrop_effects: bool,
+    #[serde(default)]
+    pub artwork_mode: ArtworkMode,
+    #[serde(default = "default_true")]
+    pub enable_cjk_fonts: bool,
+    #[serde(default = "default_true")]
+    pub enable_discover: bool,
+    #[serde(default = "default_true")]
+    pub enable_lyrics: bool,
+    #[serde(default = "default_true")]
+    pub enable_dsp: bool,
+    #[serde(default = "default_true")]
+    pub enable_miniplayer_and_import: bool,
+}
+
+impl AppConfig {
+    pub fn apply_ultra_lite(&mut self) {
+        self.enable_backdrop_effects = false;
+        self.artwork_mode = ArtworkMode::NowPlayingOnly;
+        self.enable_cjk_fonts = false;
+        self.enable_discover = false;
+        self.enable_lyrics = false;
+        self.enable_dsp = false;
+        self.enable_miniplayer_and_import = false;
+    }
+
+    pub fn restore_all_features(&mut self) {
+        self.enable_backdrop_effects = true;
+        self.artwork_mode = ArtworkMode::Full;
+        self.enable_cjk_fonts = true;
+        self.enable_discover = true;
+        self.enable_lyrics = true;
+        self.enable_dsp = true;
+        self.enable_miniplayer_and_import = true;
+    }
+
+    pub fn disabled_feature_count(&self) -> usize {
+        [
+            !self.enable_backdrop_effects,
+            self.artwork_mode != ArtworkMode::Full,
+            !self.enable_cjk_fonts,
+            !self.enable_discover,
+            !self.enable_lyrics,
+            !self.enable_dsp,
+            !self.enable_miniplayer_and_import,
+        ]
+        .into_iter()
+        .filter(|&off| off)
+        .count()
+    }
+
+    pub fn is_ultra_lite(&self) -> bool {
+        self.disabled_feature_count() == 7
+    }
 }
 
 impl Default for AppConfig {
@@ -284,6 +369,13 @@ impl Default for AppConfig {
             frameless_titlebar: default_frameless(),
             close_to_tray: default_close_to_tray(),
             sidebar_collapsed: false,
+            enable_backdrop_effects: true,
+            artwork_mode: ArtworkMode::Full,
+            enable_cjk_fonts: true,
+            enable_discover: true,
+            enable_lyrics: true,
+            enable_dsp: true,
+            enable_miniplayer_and_import: true,
         }
     }
 }
@@ -925,6 +1017,44 @@ mod tests {
         let recovered = AppConfig::load_from(&path);
         assert_eq!(recovered.oauth_token, None);
         assert_eq!(recovered.oauth_session_id, None);
+        // Existing legacy configs default to all features enabled
+        assert!(recovered.enable_backdrop_effects);
+        assert_eq!(recovered.artwork_mode, ArtworkMode::Full);
+        assert!(recovered.enable_cjk_fonts);
+        assert!(recovered.enable_discover);
+        assert!(recovered.enable_lyrics);
+        assert!(recovered.enable_dsp);
+        assert!(recovered.enable_miniplayer_and_import);
+        assert_eq!(recovered.disabled_feature_count(), 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabled_performance_toggles_stay_off_across_save_and_reload() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("motly_cfg_perf_{}_{}", std::process::id(), seq));
+        let path = dir.join("config.json");
+
+        let mut cfg = AppConfig::default();
+        cfg.apply_ultra_lite();
+        cfg.artwork_mode = ArtworkMode::Off;
+        assert!(cfg.is_ultra_lite());
+        cfg.save_to(&path).expect("save_to must succeed");
+
+        let reloaded = AppConfig::load_from(&path);
+        assert!(!reloaded.enable_backdrop_effects);
+        assert_eq!(reloaded.artwork_mode, ArtworkMode::Off);
+        assert!(!reloaded.enable_cjk_fonts);
+        assert!(!reloaded.enable_discover);
+        assert!(!reloaded.enable_lyrics);
+        assert!(!reloaded.enable_dsp);
+        assert!(!reloaded.enable_miniplayer_and_import);
+        assert!(reloaded.is_ultra_lite());
 
         let _ = fs::remove_dir_all(&dir);
     }
