@@ -5,7 +5,7 @@ use reqwest::Client;
 use serde::Deserialize;
 
 const MAX_LYRICS_BYTES: usize = 512 * 1024;
-const LYRICS_USER_AGENT: &str = "MotlySCL/1.7.5 (https://motlysuana.org)";
+const LYRICS_USER_AGENT: &str = concat!("MotlySCL/", env!("CARGO_PKG_VERSION"), " (https://motlysuana.org)");
 
 #[derive(Debug, Clone)]
 pub struct LyricLine {
