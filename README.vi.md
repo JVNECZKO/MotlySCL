@@ -165,9 +165,9 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 - [ ] **Bản macOS (`.app` Universal):** Hỗ trợ thanh menu, macOS Keychain và phím media chuẩn `MPNowPlayingInfoCenter`.
 - [x] **Thông báo cập nhật 1 lần (`v1.7.7`):** Hiện thẻ báo bản mới ở thanh bên & mục **Giới thiệu** bằng đúng 1 yêu cầu `HEAD` 0-byte khi mở app (tùy chọn bật/tắt) hoặc bấm kiểm tra thủ công (không chạy ngầm, không tự tải `.exe`).
 
-### `v1.9` — Trình phát nâng cao, Lưu Offline & Lời bài hát
+### `v1.9` — Trình phát nâng cao, Sắp xếp Hàng đợi & Visualizer
 - [x] **Crossfade, AutoMix căn nhịp, Chuẩn hóa âm lượng, Lặp A–B & Sleep Timer (`v1.7.7`):** Chuyển bài mượt đều năng lượng + căn nhịp BPM (`AutoMix`), cân bằng âm lượng `-14 dBFS` chống vỡ tiếng, lặp đoạn A–B trên thanh tua và hẹn giờ tắt nhạc giảm âm êm ái.
-- [ ] **Quản lý Hàng đợi & Nghe Offline:** [x] Đã có Lịch sử nghe gần đây (`recent_history.json`), *Phát tiếp theo* và đẩy lên/xuống hàng đợi ở `v1.7.7`; [ ] kéo thả sắp xếp playlist, ghim playlist ra sidebar và tải lưu nghe ngoại tuyến đang phát triển tiếp.
+- [ ] **Quản lý Hàng đợi & Playlist:** [x] Đã có Lịch sử nghe gần đây (`recent_history.json`), *Phát tiếp theo* và đẩy lên/xuống hàng đợi ở `v1.7.7`; [ ] kéo thả sắp xếp playlist và ghim playlist ra sidebar đang phát triển tiếp (chỉ phát trực tuyến, không hỗ trợ tải lưu offline).
 - [ ] **Lời bài hát đồng bộ (`LRCLib`) & Visualizer âm thanh:** [x] Đã có lyric đồng bộ thời gian thực `LRCLib` ở Now Playing; [ ] thanh phổ tần số GPU nhẹ đang phát triển tiếp.
 
 ### `v2.0` — Khám phá âm nhạc, Theme Engine & Hệ sinh thái mở

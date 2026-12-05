@@ -165,9 +165,9 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 - [ ] **Native macOS Builds (`.app` Universal):** Menu bar tray controls, macOS Keychain storage, and native `MPNowPlayingInfoCenter` hardware media key support.
 - [x] **One-Shot Update Checker (`v1.7.7`):** Non-intrusive release badge in Sidebar & Settings → **About** checking GitHub Releases once at launch (toggleable) or manually via a single 0-byte `HEAD` request (zero background polling, zero auto-download).
 
-### `v1.9` — Playback Depth, Offline Library & Lyrics
+### `v1.9` — Playback Depth, Queue Organization & Visualizer
 - [x] **Crossfade, AutoMix Beat-Sync, Loudness Normalization, A–B Loop & Sleep Timer (`v1.7.7`):** Equal-power crossfade + lightweight BPM beat-matching (`AutoMix`), `-14 dBFS` RMS volume normalization with soft peak limiter, interactive seekbar A–B section loop, and fade-out Sleep Timer.
-- [ ] **Queue Controls & Offline Library:** [x] Recently Played history (`recent_history.json`), `Play Next`, and queue Move Up/Down reordering shipped in `v1.7.7`; [ ] drag-and-drop playlist ordering, pinned sidebar playlists, and offline caching remain planned.
+- [ ] **Queue Controls & Playlist Organization:** [x] Recently Played history (`recent_history.json`), `Play Next`, and queue Move Up/Down reordering shipped in `v1.7.7`; [ ] drag-and-drop playlist ordering and pinned sidebar playlists remain planned (online streaming only — no offline downloading).
 - [ ] **Synced Lyrics (`LRCLib`) & Audio Visualizer:** [x] Clickable time-synced `LRCLib` lyrics shipped in Now Playing; [ ] optional low-CPU GPU spectrum/waveform visualizer remains planned.
 
 ### `v2.0` — Discovery, Theme Engine & Ecosystem
