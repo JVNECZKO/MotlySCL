@@ -49,8 +49,8 @@
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **2.0–8 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Open Window / Playback)** | **< 90 MB** (typically `35–85 MB`) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
-| **Download Size** | **~11.0 MiB** (`.exe`) · **~9.1 MiB** (AppImage) | Browser required | Full runtime installer |
-| **Installed Disk Size** | **~11.0 MiB** (`.exe`) / **~9.1 MiB** (AppImage) | Browser installation + cache | Runtime + bundled web assets |
+| **Download Size** | **~11.0 MiB** (`.exe`) · **~9.5 MiB** (AppImage) | Browser required | Full runtime installer |
+| **Installed Disk Size** | **~11.0 MiB** (`.exe`) / **~9.5 MiB** (AppImage) | Browser installation + cache | Runtime + bundled web assets |
 | **Runs a Web Browser Inside** | **No** (Native Rust OpenGL) | Yes | Yes |
 
 | State | Windows Task Manager Capture |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`2.0–8 MB` · `5.2 MB` capture · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` snapshot · `< 90 MB` open window) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB (under 90 MB open window), 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures). Official <code>v1.7.7</code> artifacts weigh <code>10.95 MiB</code> (<code>11,481,088</code> bytes · <a href="https://www.virustotal.com/gui/file/7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795?nocache=1">VirusTotal Report</a>) for Windows MSVC <code>motly-scl.exe</code> and <code>9.14 MiB</code> (<code>9,587,192</code> bytes, Ubuntu 20.04 / <code>GLIBC_2.30</code> compatible) for Linux <code>MotlySCL-x86_64.AppImage</code> — see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.7">v1.7.7 Release</a> for verified <code>SHA256SUMS.txt</code>.</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures). Official <code>v1.7.7</code> artifacts weigh <code>10.95 MiB</code> (<code>11,481,088</code> bytes · <a href="https://www.virustotal.com/gui/file/7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795?nocache=1">VirusTotal Report</a>) for Windows MSVC <code>motly-scl.exe</code> and <code>9.46 MiB</code> (<code>9,914,872</code> bytes, Ubuntu 20.04 / <code>GLIBC_2.30</code> compatible) for Linux <code>MotlySCL-x86_64.AppImage</code> — see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.7">v1.7.7 Release</a> for verified <code>SHA256SUMS.txt</code>.</sub>
 
 ---
 
@@ -118,7 +118,7 @@ Six live Liquid Glass views across MotlySCL `v1.7.7` — **Liked Tracks & Quick 
 
 ## Quick Start
 
-1. Download `motly-scl.exe` (`10.95 MiB`, Windows x64 MSVC — [VirusTotal v1.7.7 Scan](https://www.virustotal.com/gui/file/7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795?nocache=1)) or `MotlySCL-x86_64.AppImage` (`9.14 MiB`, Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2`) from the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against `SHA256SUMS.txt`.
+1. Download `motly-scl.exe` (`10.95 MiB`, Windows x64 MSVC — [VirusTotal v1.7.7 Scan](https://www.virustotal.com/gui/file/7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795?nocache=1)) or `MotlySCL-x86_64.AppImage` (`9.46 MiB`, Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2`, `libxkbcommon*` & X11/Wayland runtime libs) from the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against `SHA256SUMS.txt`.
 2. Run `motly-scl.exe` on Windows, or `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` on Linux. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
 
 Linux AppImages support X11/Wayland, native window decorations and resizing, **MPRIS D-Bus** media controls, **StatusNotifier (`ksni`)** system tray, automatic default audio route switching, and embedded `Noto Sans` for crisp Vietnamese rendering across distributions. On Wayland sessions with XWayland available, MotlySCL defaults to XWayland for reliable window resizing (`MOTLY_FORCE_WAYLAND=1` opts into native Wayland). Credentials on Linux are stored via **Secret Service** (GNOME Keyring / KWallet); if unavailable, settings still persist while credentials stay in-memory only for the session.
