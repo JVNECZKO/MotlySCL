@@ -1,0 +1,803 @@
+//! Zero-allocation immediate-mode floating Liquid Glass overlays:
+//! - Quick Audio Popover (AutoMix, Volume Normalization, Quick EQ, Speed, Sleep Timer, A-B Loop)
+//! - Slide-Out Queue & Recently Played Drawer
+//! - Keyboard & Mouse Shortcuts Modal
+
+use egui::{
+    pos2, vec2, Align2, Area, Color32, CornerRadius, CursorIcon, Id, Order, Rect, ScrollArea,
+    Sense, Stroke, StrokeKind, Vec2,
+};
+
+use crate::audio::eq::PRESETS;
+use crate::audio::SleepTimerStatus;
+use crate::config::{AppConfig, TransitionMode};
+use crate::i18n::{eq_preset_label, sleep_remaining_label, tr, Language};
+use crate::models::Track;
+use crate::ui::icons::{paint_lucide, LUCIDE_SHUFFLE, LUCIDE_TRASH, LUCIDE_X};
+use crate::ui::player_bar::PLAYER_BAR_HEIGHT;
+use crate::ui::settings_view::setting_toggle_row;
+use crate::ui::theme::{
+    bold, format_duration_secs, glass, regular, semibold, with_alpha, TEXT_PRIMARY,
+    TEXT_SECONDARY,
+};
+use crate::ui::titlebar::TITLEBAR_HEIGHT;
+use crate::ui::widgets::{
+    card_divider, chip_toggle, empty_state, paint_liquid_glass_panel, pill_button, soft_shadow,
+    track_row,
+};
+
+#[derive(Default)]
+pub struct QuickAudioAction {
+    pub close: bool,
+    pub eq_changed: bool,
+    pub speed_changed: Option<f32>,
+    pub transition_changed: bool,
+    pub normalize_changed: Option<bool>,
+    pub set_sleep_mins: Option<u32>,
+    pub set_sleep_end_of_track: bool,
+    pub cycle_ab_loop: bool,
+    pub clear_ab_loop: bool,
+    pub open_full_settings: bool,
+    pub open_shortcuts: bool,
+    pub config_changed: bool,
+}
+
+pub struct QuickAudioProps<'a> {
+    pub config: &'a mut AppConfig,
+    pub sleep_timer: Option<SleepTimerStatus>,
+    pub ab_loop: Option<(f64, Option<f64>)>,
+    pub has_track: bool,
+    pub accent: Color32,
+    pub dominant_tint: Color32,
+}
+
+pub fn render_quick_audio_popover(
+    ctx: &egui::Context,
+    props: QuickAudioProps<'_>,
+) -> QuickAudioAction {
+    let mut act = QuickAudioAction::default();
+    let s = tr(props.config.language);
+    let lang = props.config.language;
+    let screen = ctx.content_rect();
+    let pop_w = (screen.width() - 32.0).clamp(260.0, 356.0);
+    let max_h = (screen.height() - PLAYER_BAR_HEIGHT - TITLEBAR_HEIGHT - 24.0).clamp(240.0, 490.0);
+
+    let mut panel_rect = Rect::NOTHING;
+    Area::new(Id::new("motly_quick_audio_popover"))
+        .order(Order::Foreground)
+        .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -(PLAYER_BAR_HEIGHT + 8.0)))
+        .constrain_to(screen)
+        .show(ctx, |ui| {
+            ui.set_max_width(pop_w);
+            ui.set_max_height(max_h);
+            let frame = egui::Frame::NONE
+                .fill(Color32::TRANSPARENT)
+                .inner_margin(egui::Margin::same(16));
+            let resp = frame.show(ui, |ui| {
+                ui.set_width(pop_w - 32.0);
+                // Header
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(s.quick_audio_title)
+                            .font(bold(15.0))
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                        let xresp = xresp.on_hover_cursor(CursorIcon::PointingHand);
+                        if xresp.hovered() {
+                            ui.painter().circle_filled(xr.center(), 12.0, glass(0.14));
+                        }
+                        paint_lucide(
+                            ui.ctx(),
+                            ui.painter(),
+                            LUCIDE_X,
+                            xr.center(),
+                            14.0,
+                            TEXT_SECONDARY,
+                        );
+                        if xresp.clicked() {
+                            act.close = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+
+                ScrollArea::vertical()
+                    .id_salt("motly_quick_audio_scroll")
+                    .max_height((max_h - 68.0).max(160.0))
+                    .show(ui, |ui| {
+                        if props.config.enable_dsp {
+                            // Transitions
+                            ui.label(
+                                egui::RichText::new(s.transition_card_title)
+                                    .font(semibold(12.5))
+                                    .color(TEXT_SECONDARY),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                                for mode in TransitionMode::ALL {
+                                    let lbl = match mode {
+                                        TransitionMode::Off => s.transition_mode_off,
+                                        TransitionMode::Crossfade => s.transition_mode_crossfade,
+                                        TransitionMode::AutoMix => s.transition_mode_automix,
+                                    };
+                                    let active = props.config.transition_mode == mode;
+                                    if chip_toggle(ui, lbl, active, props.accent).clicked()
+                                        && !active
+                                    {
+                                        props.config.transition_mode = mode;
+                                        act.transition_changed = true;
+                                        act.config_changed = true;
+                                    }
+                                }
+                                if props.config.transition_mode != TransitionMode::Off {
+                                    for &sec in &[3.0f32, 5.0, 8.0] {
+                                        let active =
+                                            (props.config.transition_secs - sec).abs() < 0.05;
+                                        if chip_toggle(
+                                            ui,
+                                            &format!("{sec:.0}s"),
+                                            active,
+                                            props.accent,
+                                        )
+                                        .clicked()
+                                        {
+                                            props.config.transition_secs = sec;
+                                            act.transition_changed = true;
+                                            act.config_changed = true;
+                                        }
+                                    }
+                                }
+                            });
+
+                            card_divider(ui);
+                            if setting_toggle_row(
+                                ui,
+                                "qa_norm",
+                                s.norm_title,
+                                "",
+                                &mut props.config.normalize_volume,
+                                props.accent,
+                            ) {
+                                act.normalize_changed = Some(props.config.normalize_volume);
+                                act.config_changed = true;
+                            }
+
+                            card_divider(ui);
+                            if setting_toggle_row(
+                                ui,
+                                "qa_eq",
+                                s.eq_enable,
+                                "",
+                                &mut props.config.eq_enabled,
+                                props.accent,
+                            ) {
+                                act.eq_changed = true;
+                                act.config_changed = true;
+                            }
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                                for &(preset_name, preset_gains) in PRESETS.iter().filter(|&&(name, _)| {
+                                    matches!(
+                                        name,
+                                        "Flat"
+                                            | "Bass Boost"
+                                            | "Vocal"
+                                            | "Electronic"
+                                            | "Late Night"
+                                    )
+                                }) {
+                                    let active = if preset_name == "Flat" {
+                                        !props.config.eq_enabled
+                                    } else {
+                                        props.config.eq_enabled
+                                            && (0..10).all(|i| {
+                                                (props.config.eq_gains[i] - preset_gains[i]).abs()
+                                                    < 0.05
+                                            })
+                                    };
+                                    if chip_toggle(
+                                        ui,
+                                        eq_preset_label(lang, preset_name),
+                                        active,
+                                        props.accent,
+                                    )
+                                    .clicked()
+                                    {
+                                        props.config.eq_gains = preset_gains;
+                                        props.config.eq_enabled = preset_name != "Flat";
+                                        act.eq_changed = true;
+                                        act.config_changed = true;
+                                    }
+                                }
+                            });
+
+                            card_divider(ui);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                                for &spd in &[0.75f32, 1.0, 1.25, 1.5] {
+                                    let active = (props.config.playback_speed - spd).abs() < 0.01;
+                                    if chip_toggle(ui, &format!("{spd:.2}×"), active, props.accent)
+                                        .clicked()
+                                    {
+                                        props.config.playback_speed = spd;
+                                        act.speed_changed = Some(spd);
+                                        act.config_changed = true;
+                                    }
+                                }
+                            });
+
+                            card_divider(ui);
+                        }
+
+                        // Sleep Timer
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(s.sleep_timer_title)
+                                    .font(semibold(12.5))
+                                    .color(TEXT_SECONDARY),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    match props.sleep_timer {
+                                        Some(SleepTimerStatus::EndOfTrack) => {
+                                            ui.label(
+                                                egui::RichText::new(s.sleep_end_track)
+                                                    .font(semibold(11.5))
+                                                    .color(props.accent),
+                                            );
+                                        }
+                                        Some(SleepTimerStatus::RemainingSecs(sec)) => {
+                                            ui.label(
+                                                egui::RichText::new(sleep_remaining_label(lang, sec))
+                                                    .font(semibold(11.5))
+                                                    .color(props.accent),
+                                            );
+                                        }
+                                        None => {}
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                            if chip_toggle(
+                                ui,
+                                s.sleep_off,
+                                props.sleep_timer.is_none(),
+                                props.accent,
+                            )
+                            .clicked()
+                            {
+                                act.set_sleep_mins = Some(0);
+                            }
+                            if chip_toggle(
+                                ui,
+                                s.sleep_end_track,
+                                props.sleep_timer == Some(SleepTimerStatus::EndOfTrack),
+                                props.accent,
+                            )
+                            .clicked()
+                            {
+                                act.set_sleep_end_of_track = true;
+                            }
+                            for &mins in &[15u32, 30, 45, 60] {
+                                let label = match lang {
+                                    Language::Vietnamese => format!("{mins}p"),
+                                    Language::English => format!("{mins}m"),
+                                };
+                                let active = matches!(
+                                    props.sleep_timer,
+                                    Some(SleepTimerStatus::RemainingSecs(sec))
+                                        if sec <= u64::from(mins) * 60
+                                            && sec > u64::from(mins.saturating_sub(15)) * 60
+                                );
+                                if chip_toggle(ui, &label, active, props.accent).clicked() {
+                                    act.set_sleep_mins = Some(mins);
+                                }
+                            }
+                        });
+
+                        // A-B Loop
+                        if props.has_track {
+                            card_divider(ui);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(s.ab_loop_title)
+                                        .font(semibold(12.5))
+                                        .color(TEXT_SECONDARY),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if let Some((a, b_opt)) = props.ab_loop {
+                                            let txt = match b_opt {
+                                                Some(b) => format!(
+                                                    "{} → {}",
+                                                    format_duration_secs(a),
+                                                    format_duration_secs(b)
+                                                ),
+                                                None => format!("A: {}", format_duration_secs(a)),
+                                            };
+                                            ui.label(
+                                                egui::RichText::new(txt)
+                                                    .font(semibold(11.5))
+                                                    .color(props.accent),
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let btn_lbl = match props.ab_loop {
+                                    None => s.ab_set_a,
+                                    Some((_, None)) => s.ab_set_b,
+                                    Some((_, Some(_))) => s.ab_clear,
+                                };
+                                if chip_toggle(ui, btn_lbl, props.ab_loop.is_some(), props.accent)
+                                    .clicked()
+                                {
+                                    act.cycle_ab_loop = true;
+                                }
+                                if props.ab_loop.is_some()
+                                    && pill_button(ui, s.sleep_off, false, props.accent).clicked()
+                                {
+                                    act.clear_ab_loop = true;
+                                }
+                            });
+                        }
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if pill_button(ui, s.quick_open_settings, false, props.accent).clicked()
+                            {
+                                act.open_full_settings = true;
+                                act.close = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if pill_button(ui, "?", false, props.accent)
+                                        .on_hover_text(s.shortcuts_title)
+                                        .clicked()
+                                    {
+                                        act.open_shortcuts = true;
+                                        act.close = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+            });
+            panel_rect = resp.response.rect;
+        });
+
+    // Paint Liquid Glass card background cleanly behind the Foreground layer content
+    // by inserting into the same foreground Area background if possible — wait:
+    // Area draws shapes immediately, so draw the frame first using egui::Area layer!
+    if panel_rect.width() > 10.0 {
+        let bg_layer = egui::LayerId::new(Order::Middle, Id::new("motly_qa_glass_bg"));
+        let p = ctx.layer_painter(bg_layer);
+        paint_liquid_glass_panel(&p, panel_rect, 18, 224, props.dominant_tint, true);
+    }
+    if !act.close && panel_rect.width() > 10.0 && clicked_outside_panel(ctx, panel_rect) {
+        act.close = true;
+    }
+
+    act
+}
+
+fn clicked_outside_panel(ctx: &egui::Context, panel_rect: Rect) -> bool {
+    if egui::Popup::is_any_open(ctx) {
+        return false;
+    }
+    let dock_top = ctx.content_rect().bottom() - PLAYER_BAR_HEIGHT - 14.0;
+    ctx.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !panel_rect.contains(p) && p.y < dock_top)
+    })
+}
+
+#[derive(Default)]
+pub struct QueueDrawerAction {
+    pub close: bool,
+    pub play_queue_index: Option<usize>,
+    pub remove_queue_index: Option<usize>,
+    pub play_track_in_list: Option<(usize, Vec<Track>)>,
+    pub play_next_track: Option<Track>,
+    pub enqueue_track: Option<Track>,
+    pub move_queue_item: Option<(usize, isize)>,
+    pub toggle_like: Option<(u64, bool)>,
+    pub open_artist: Option<u64>,
+    pub copy_link: Option<String>,
+    pub shuffle_queue: bool,
+    pub clear_queue: bool,
+    pub clear_recent_history: bool,
+}
+
+pub struct QueueDrawerProps<'a> {
+    pub queue: &'a [Track],
+    pub queue_index: Option<usize>,
+    pub recent_history: &'a [Track],
+    pub recent_tab: &'a mut bool,
+    pub is_playing: bool,
+    pub artwork: &'a mut crate::artwork::ArtworkCache,
+    pub accent: Color32,
+    pub dominant_tint: Color32,
+    pub time: f64,
+    pub lang: Language,
+}
+
+pub fn render_queue_drawer(ctx: &egui::Context, props: QueueDrawerProps<'_>) -> QueueDrawerAction {
+    let mut act = QueueDrawerAction::default();
+    let s = tr(props.lang);
+    let screen = ctx.content_rect();
+    let drawer_w = (screen.width() - 28.0).clamp(280.0, 356.0);
+    let top_y = TITLEBAR_HEIGHT + 10.0;
+    let drawer_h = (screen.height() - top_y - PLAYER_BAR_HEIGHT - 8.0).max(200.0);
+    let left_x = (screen.right() - drawer_w - 10.0).max(10.0);
+
+    let bg_layer = egui::LayerId::new(Order::Middle, Id::new("motly_qdrawer_bg"));
+    let rect = Rect::from_min_size(pos2(left_x, top_y), vec2(drawer_w, drawer_h));
+    paint_liquid_glass_panel(
+        &ctx.layer_painter(bg_layer),
+        rect,
+        20,
+        226,
+        props.dominant_tint,
+        true,
+    );
+
+    Area::new(Id::new("motly_queue_drawer"))
+        .order(Order::Foreground)
+        .fixed_pos(rect.min + vec2(12.0, 12.0))
+        .show(ctx, |ui| {
+            ui.set_width(drawer_w - 24.0);
+            ui.set_max_height(drawer_h - 24.0);
+
+            ui.horizontal(|ui| {
+                if chip_toggle(
+                    ui,
+                    &format!("{} ({})", s.queue_tab_up_next, props.queue.len()),
+                    !*props.recent_tab,
+                    props.accent,
+                )
+                .clicked()
+                {
+                    *props.recent_tab = false;
+                }
+                if chip_toggle(
+                    ui,
+                    &format!("{} ({})", s.queue_tab_recent, props.recent_history.len()),
+                    *props.recent_tab,
+                    props.accent,
+                )
+                .clicked()
+                {
+                    *props.recent_tab = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                    let xresp = xresp.on_hover_cursor(CursorIcon::PointingHand);
+                    if xresp.hovered() {
+                        ui.painter().circle_filled(xr.center(), 12.0, glass(0.14));
+                    }
+                    paint_lucide(
+                        ui.ctx(),
+                        ui.painter(),
+                        LUCIDE_X,
+                        xr.center(),
+                        14.0,
+                        TEXT_SECONDARY,
+                    );
+                    if xresp.clicked() {
+                        act.close = true;
+                    }
+
+                    if *props.recent_tab {
+                        if !props.recent_history.is_empty() {
+                            let (cr, cresp) =
+                                ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                            let cresp = cresp
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(s.clear_history_btn);
+                            if cresp.hovered() {
+                                ui.painter().circle_filled(cr.center(), 12.0, glass(0.12));
+                            }
+                            paint_lucide(
+                                ui.ctx(),
+                                ui.painter(),
+                                LUCIDE_TRASH,
+                                cr.center(),
+                                13.5,
+                                TEXT_SECONDARY,
+                            );
+                            if cresp.clicked() {
+                                act.clear_recent_history = true;
+                            }
+                        }
+                    } else if !props.queue.is_empty() {
+                        let (cr, cresp) =
+                            ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                        let cresp = cresp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(s.clear_queue_tip);
+                        if cresp.hovered() {
+                            ui.painter().circle_filled(cr.center(), 12.0, glass(0.12));
+                        }
+                        paint_lucide(
+                            ui.ctx(),
+                            ui.painter(),
+                            LUCIDE_TRASH,
+                            cr.center(),
+                            13.5,
+                            TEXT_SECONDARY,
+                        );
+                        if cresp.clicked() {
+                            act.clear_queue = true;
+                        }
+
+                        let (sr, sresp) =
+                            ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                        let sresp = sresp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(s.shuffle_upcoming_tip);
+                        if sresp.hovered() {
+                            ui.painter().circle_filled(sr.center(), 12.0, glass(0.12));
+                        }
+                        paint_lucide(
+                            ui.ctx(),
+                            ui.painter(),
+                            LUCIDE_SHUFFLE,
+                            sr.center(),
+                            13.5,
+                            TEXT_SECONDARY,
+                        );
+                        if sresp.clicked() {
+                            act.shuffle_queue = true;
+                        }
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+            let cur_id = props
+                .queue_index
+                .and_then(|idx| props.queue.get(idx))
+                .map(|t| t.id);
+
+            if *props.recent_tab {
+                if props.recent_history.is_empty() {
+                    empty_state(ui, s.recent_empty_title, s.recent_empty_sub);
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt("motly_drawer_recent")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for (i, t) in props.recent_history.iter().enumerate() {
+                                let r = track_row(
+                                    ui,
+                                    ("qd_rec", i, t.id),
+                                    i,
+                                    t,
+                                    cur_id == Some(t.id),
+                                    props.is_playing,
+                                    false,
+                                    true,
+                                    props.artwork,
+                                    props.accent,
+                                    props.time,
+                                    props.lang,
+                                );
+                                if r.play {
+                                    act.play_track_in_list =
+                                        Some((i, props.recent_history.to_vec()));
+                                }
+                                if r.play_next {
+                                    act.play_next_track = Some(t.clone());
+                                }
+                                if r.enqueue {
+                                    act.enqueue_track = Some(t.clone());
+                                }
+                                if r.toggle_like {
+                                    act.toggle_like = Some((t.id, !t.liked));
+                                }
+                                if r.copy_link {
+                                    act.copy_link = t.permalink_url.clone();
+                                }
+                                if let Some(aid) = r.open_artist {
+                                    act.open_artist = Some(aid);
+                                }
+                            }
+                        });
+                }
+            } else if props.queue.is_empty() {
+                empty_state(ui, s.queue_empty_title, s.queue_empty_sub);
+            } else {
+                ScrollArea::vertical()
+                    .id_salt("motly_drawer_up_next")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (i, t) in props.queue.iter().enumerate() {
+                            let r = track_row(
+                                ui,
+                                ("qd_q", i, t.id),
+                                i,
+                                t,
+                                props.queue_index == Some(i),
+                                props.is_playing,
+                                true,
+                                true,
+                                props.artwork,
+                                props.accent,
+                                props.time,
+                                props.lang,
+                            );
+                            if r.play {
+                                act.play_queue_index = Some(i);
+                            }
+                            if r.play_next {
+                                act.play_next_track = Some(t.clone());
+                            }
+                            if r.move_up {
+                                act.move_queue_item = Some((i, -1));
+                            }
+                            if r.move_down {
+                                act.move_queue_item = Some((i, 1));
+                            }
+                            if r.remove {
+                                act.remove_queue_index = Some(i);
+                            }
+                            if r.toggle_like {
+                                act.toggle_like = Some((t.id, !t.liked));
+                            }
+                            if r.copy_link {
+                                act.copy_link = t.permalink_url.clone();
+                            }
+                            if let Some(aid) = r.open_artist {
+                                act.open_artist = Some(aid);
+                            }
+                        }
+                    });
+            }
+        });
+
+    if !act.close && clicked_outside_panel(ctx, rect) {
+        act.close = true;
+    }
+
+    act
+}
+
+pub fn render_shortcuts_modal(
+    ctx: &egui::Context,
+    accent: Color32,
+    dominant_tint: Color32,
+    lang: Language,
+) -> bool {
+    let mut close = false;
+    let s = tr(lang);
+    let screen = ctx.content_rect();
+
+    let mw = (screen.width() - 48.0).clamp(300.0, 480.0);
+    let mh = 390.0;
+    let mrect = Rect::from_center_size(screen.center(), vec2(mw, mh));
+
+    // Dimmed modal scrim that blocks background clicks and dismisses on outside click
+    Area::new(Id::new("motly_shortcuts_scrim"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, 0.0, Color32::from_black_alpha(150));
+            soft_shadow(ui.painter(), mrect, 20.0, 26.0, 0.50);
+            paint_liquid_glass_panel(ui.painter(), mrect, 20, 236, dominant_tint, true);
+            if resp.clicked()
+                && !ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| mrect.contains(p)))
+            {
+                close = true;
+            }
+        });
+
+    Area::new(Id::new("motly_shortcuts_modal"))
+        .order(Order::Foreground)
+        .fixed_pos(mrect.min + vec2(20.0, 18.0))
+        .show(ctx, |ui| {
+            ui.set_width(mw - 40.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(s.shortcuts_title)
+                        .font(bold(17.0))
+                        .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                    let xresp = xresp.on_hover_cursor(CursorIcon::PointingHand);
+                    if xresp.hovered() {
+                        ui.painter().circle_filled(xr.center(), 12.0, glass(0.14));
+                    }
+                    paint_lucide(
+                        ui.ctx(),
+                        ui.painter(),
+                        LUCIDE_X,
+                        xr.center(),
+                        14.0,
+                        TEXT_SECONDARY,
+                    );
+                    if xresp.clicked() {
+                        close = true;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            let rows: &[(&str, &str)] = match lang {
+                Language::Vietnamese => &[
+                    ("Space", "Phát / Tạm dừng"),
+                    ("Ctrl + Left / Right", "Bài trước / Bài tiếp theo"),
+                    ("Left / Right  hoặc  J / L", "Tua lùi / tiến 5 giây"),
+                    ("M", "Tắt / Bật tiếng"),
+                    ("Lăn chuột lên thanh âm lượng", "Tăng / Giảm âm lượng ±5%"),
+                    ("Ctrl + V", "Dán & mở thẳng link SoundCloud"),
+                    ("Chuột phải vào bài hát", "Phát tiếp theo, Đẩy lên/xuống, Sao chép link"),
+                    ("Ctrl + M", "Bật / Tắt Miniplayer nổi"),
+                    ("Ctrl + + / - / 0", "Phóng to / Thu nhỏ giao diện"),
+                    ("Esc", "Đóng cửa sổ nổi / Now Playing"),
+                    ("?  hoặc  Ctrl + /", "Mở bảng phím tắt này"),
+                ],
+                Language::English => &[
+                    ("Space", "Play / Pause"),
+                    ("Ctrl + Left / Right", "Previous / Next track"),
+                    ("Left / Right  or  J / L", "Seek -5s / +5s"),
+                    ("M", "Mute / Unmute"),
+                    ("Scroll on Volume slider", "Adjust volume ±5%"),
+                    ("Ctrl + V", "Paste & open SoundCloud URL"),
+                    ("Right-click any track", "Play Next, Move Up/Down, Copy Link"),
+                    ("Ctrl + M", "Toggle Floating Miniplayer"),
+                    ("Ctrl + + / - / 0", "UI Zoom in / out / reset"),
+                    ("Esc", "Dismiss overlay / close Now Playing"),
+                    ("?  or  Ctrl + /", "Toggle this shortcuts modal"),
+                ],
+            };
+
+            for (key, desc) in rows {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(*desc)
+                            .font(regular(12.5))
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let key_box = ui.painter().layout_no_wrap(
+                            (*key).to_string(),
+                            semibold(11.0),
+                            accent,
+                        );
+                        let sz = key_box.size() + vec2(14.0, 8.0);
+                        let (kr, _) = ui.allocate_exact_size(sz, Sense::hover());
+                        ui.painter()
+                            .rect_filled(kr, CornerRadius::same(6), with_alpha(accent, 0.14));
+                        ui.painter().rect_stroke(
+                            kr,
+                            CornerRadius::same(6),
+                            Stroke::new(1.0_f32, with_alpha(accent, 0.35)),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().galley(kr.center() - key_box.size() * 0.5, key_box, accent);
+                    });
+                });
+                ui.add_space(4.0);
+            }
+        });
+
+    close
+}

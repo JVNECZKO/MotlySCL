@@ -10,7 +10,7 @@ use crate::artwork::ArtworkPalette;
 
 const TEX_W: usize = 64;
 const TEX_H: usize = 48;
-const UPLOAD_INTERVAL_SECS: f64 = 0.058; // ~17 fps smooth drift at <0.05% CPU
+const UPLOAD_INTERVAL_SECS: f64 = 0.115; // ~8.7 fps smooth drift with ~half UI/GPU draw load
 const CROSSFADE_SECS: f32 = 0.85;
 
 #[derive(Clone, Copy)]
@@ -65,7 +65,7 @@ impl DynamicBackdrop {
         ];
         Self {
             tex: None,
-            pixels: vec![Color32::BLACK; TEX_W * TEX_H],
+            pixels: Vec::new(),
             cur: f_idle,
             target: f_idle,
             last_target: idle,
@@ -92,7 +92,12 @@ impl DynamicBackdrop {
 
     pub fn release_texture(&mut self) {
         self.tex = None;
+        self.last_upload_time = -1.0;
         self.needs_upload = true;
+        if self.pixels.capacity() > 0 {
+            self.pixels.clear();
+            self.pixels.shrink_to_fit();
+        }
     }
 
     /// Updates palette crossfade & animates the `64×48` living backdrop texture when needed.
@@ -181,6 +186,9 @@ impl DynamicBackdrop {
     }
 
     fn rasterize(&mut self, t: f32, brightness: f32, boost: f32) {
+        if self.pixels.len() != TEX_W * TEX_H {
+            self.pixels.resize(TEX_W * TEX_H, Color32::BLACK);
+        }
         // Periods matching soundcloud_mod (db-drift-1: 26s, db-drift-2: 32s, db-drift-3: 29s)
         let w1 = t * (std::f32::consts::TAU / 26.0);
         let w2 = t * (std::f32::consts::TAU / 32.0);
@@ -251,9 +259,12 @@ mod tests {
     #[test]
     fn dynamic_backdrop_rasterizes_without_nan_or_panic() {
         let mut bd = DynamicBackdrop::new();
+        assert_eq!(bd.pixels.capacity(), 0);
         bd.rasterize(12.5, 1.0, 0.5);
         assert_eq!(bd.pixels.len(), TEX_W * TEX_H);
         let center = bd.pixels[(TEX_H / 2) * TEX_W + (TEX_W / 2)];
         assert!(center.r() > 0 || center.b() > 0);
+        bd.release_texture();
+        assert_eq!(bd.pixels.capacity(), 0);
     }
 }

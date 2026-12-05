@@ -11,10 +11,12 @@ use egui::{
 };
 
 use crate::audio::eq::{preset_name, response_db, BANDS, BAND_LABELS, MAX_DB, PRESETS};
-use crate::config::{AccentMode, AppConfig, BackdropStyle, CustomEqPreset, ThemePreset};
+use crate::config::{
+    AccentMode, AppConfig, BackdropStyle, CustomEqPreset, ThemePreset, TransitionMode,
+};
 use crate::i18n::{
     brightness_label, cache_folder_label, cache_used_label, eq_preset_label, playback_speed_label,
-    tr, Language,
+    tr, transition_duration_label, Language,
 };
 use crate::models::{LoginBrowserTab, SettingsTab, User};
 use crate::ui::icons::{paint_brand_mark, paint_lucide, LUCIDE_REFRESH, LUCIDE_SPEAKER};
@@ -26,6 +28,7 @@ use crate::ui::theme::{
 use crate::ui::widgets::{
     card_divider, chip_toggle, liquid_glass_card_frame, pill_button, toggle_switch,
 };
+use crate::updater::UpdateInfo;
 
 pub struct SettingsViewProps<'a> {
     pub active_tab: &'a mut SettingsTab,
@@ -46,6 +49,9 @@ pub struct SettingsViewProps<'a> {
     pub cfg_path: &'a str,
     pub cache_path: &'a str,
     pub crash_log_path: &'a str,
+    pub available_update: Option<&'a UpdateInfo>,
+    pub update_check_busy: bool,
+    pub update_status_msg: Option<&'a str>,
     pub accent: Color32,
     pub time: f64,
 }
@@ -57,6 +63,8 @@ pub struct SettingsAction {
     pub eq_changed: bool,
     pub speed_changed: Option<f32>,
     pub pitch_changed: Option<f32>,
+    pub transition_changed: bool,
+    pub normalize_changed: Option<bool>,
     pub output_device_changed: Option<Option<String>>,
     pub refresh_devices: bool,
     pub eq_preset_saved: bool,
@@ -73,6 +81,8 @@ pub struct SettingsAction {
     pub refresh_library: bool,
     pub open_external_url: Option<String>,
     pub copy_text: Option<String>,
+    pub open_shortcuts: bool,
+    pub check_for_updates: bool,
     pub view_my_profile: Option<u64>,
     pub features_changed: bool,
     pub trim_ram_now: bool,
@@ -202,10 +212,14 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
                 ),
                 SettingsTab::About => render_about_tab(
                     ui,
-                    props.config.language,
+                    &mut action,
+                    props.config,
                     props.cfg_path,
                     props.cache_path,
                     props.crash_log_path,
+                    props.available_update,
+                    props.update_check_busy,
+                    props.update_status_msg,
                     props.accent,
                 ),
             }
@@ -405,8 +419,8 @@ fn render_audio_tab(
             if slider.changed() {
                 config.playback_speed = spd;
                 action.speed_changed = Some(spd);
-                // Persist on any change (keyboard arrows, scroll wheel) not
-                // only on drag release.
+            }
+            if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                 action.config_changed = true;
             }
 
@@ -453,10 +467,96 @@ fn render_audio_tab(
             if p_slider.changed() {
                 config.playback_pitch = pitch;
                 action.pitch_changed = Some(pitch);
+            }
+            if p_slider.drag_stopped() || (p_slider.changed() && !p_slider.dragged()) {
+                action.config_changed = true;
+            }
+
+            card_divider(ui);
+            if setting_toggle_row(
+                ui,
+                "normalize_volume",
+                s.norm_title,
+                s.norm_sub,
+                &mut config.normalize_volume,
+                accent,
+            ) {
+                action.normalize_changed = Some(config.normalize_volume);
                 action.config_changed = true;
             }
         }
     });
+
+    // ── Track Transitions & AutoMix ──────────────────────────────────────────
+    if config.enable_dsp {
+        section_card(ui, s.transition_card_title, s.transition_card_sub, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for mode in TransitionMode::ALL {
+                    let lbl = match mode {
+                        TransitionMode::Off => s.transition_mode_off,
+                        TransitionMode::Crossfade => s.transition_mode_crossfade,
+                        TransitionMode::AutoMix => s.transition_mode_automix,
+                    };
+                    let active = config.transition_mode == mode;
+                    if chip_toggle(ui, lbl, active, accent).clicked() && !active {
+                        config.transition_mode = mode;
+                        action.transition_changed = true;
+                        action.config_changed = true;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            let mode_desc = match config.transition_mode {
+                TransitionMode::Off => s.transition_desc_off,
+                TransitionMode::Crossfade => s.transition_desc_crossfade,
+                TransitionMode::AutoMix => s.transition_desc_automix,
+            };
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(mode_desc)
+                        .font(regular(12.0))
+                        .color(TEXT_SECONDARY),
+                )
+                .wrap(),
+            );
+
+            if config.transition_mode != TransitionMode::Off {
+                card_divider(ui);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    ui.label(
+                        egui::RichText::new(transition_duration_label(lang, config.transition_secs))
+                            .font(semibold(13.5))
+                            .color(TEXT_PRIMARY),
+                    );
+                    for &preset in &[3.0f32, 5.0, 8.0] {
+                        let active = (config.transition_secs - preset).abs() < 0.05;
+                        if chip_toggle(ui, &format!("{preset:.0}s"), active, accent).clicked() {
+                            config.transition_secs = preset;
+                            action.transition_changed = true;
+                            action.config_changed = true;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let mut secs = config.transition_secs;
+                ui.style_mut().spacing.slider_width = (ui.available_width() - 8.0).max(160.0);
+                let t_slider = ui.add(
+                    egui::Slider::new(&mut secs, 2.0..=10.0)
+                        .step_by(0.5)
+                        .show_value(false),
+                );
+                if t_slider.changed() {
+                    config.transition_secs = secs;
+                    action.transition_changed = true;
+                }
+                if t_slider.drag_stopped() || (t_slider.changed() && !t_slider.dragged()) {
+                    action.config_changed = true;
+                }
+            }
+        });
+    }
 }
 
 fn render_equalizer_tab(
@@ -909,7 +1009,7 @@ fn render_appearance_tab(
                 .step_by(0.05)
                 .show_value(false),
         );
-        if slider.changed() {
+        if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
             action.config_changed = true;
         }
     });
@@ -1071,14 +1171,20 @@ fn render_account_tab(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_about_tab(
     ui: &mut Ui,
-    lang: Language,
+    action: &mut SettingsAction,
+    config: &mut AppConfig,
     cfg_path: &str,
     cache_path: &str,
     crash_log_path: &str,
+    available_update: Option<&UpdateInfo>,
+    update_check_busy: bool,
+    update_status_msg: Option<&str>,
     accent: Color32,
 ) {
+    let lang = config.language;
     let s = tr(lang);
     section_card(ui, "", "", |ui| {
         ui.horizontal(|ui| {
@@ -1128,5 +1234,52 @@ fn render_about_tab(
                 .font(regular(12.0))
                 .color(TEXT_MUTED),
         );
+        ui.add_space(12.0);
+        if pill_button(ui, &format!("{} (?)", s.shortcuts_title), false, accent).clicked() {
+            action.open_shortcuts = true;
+        }
+    });
+
+    section_card(ui, s.update_card_title, "", |ui| {
+        if setting_toggle_row(
+            ui,
+            "check_updates_on_startup",
+            s.update_startup_title,
+            s.update_startup_sub,
+            &mut config.check_updates_on_startup,
+            accent,
+        ) {
+            action.config_changed = true;
+        }
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            let btn_lbl = if update_check_busy {
+                s.update_checking_btn
+            } else {
+                s.update_check_btn
+            };
+            if pill_button(ui, btn_lbl, false, accent).clicked() && !update_check_busy {
+                action.check_for_updates = true;
+            }
+            if let Some(upd) = available_update {
+                if pill_button(
+                    ui,
+                    &format!("{} ({})", s.update_now_btn, upd.tag),
+                    true,
+                    accent,
+                )
+                .clicked()
+                {
+                    action.open_external_url = Some(upd.release_url.clone());
+                }
+            } else if let Some(msg) = update_status_msg {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(msg)
+                        .font(regular(12.5))
+                        .color(TEXT_SECONDARY),
+                );
+            }
+        });
     });
 }

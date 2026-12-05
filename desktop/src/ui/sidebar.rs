@@ -7,12 +7,13 @@ use egui::{
 };
 
 use crate::artwork::ArtworkCache;
-use crate::i18n::{tr, tracks_count, Language};
+use crate::i18n::{tr, tracks_count, update_available_label, Language};
 use crate::models::{NavTab, Playlist};
 use crate::ui::icons::{
     paint_brand_mark, paint_heart, paint_lucide, LUCIDE_COMPASS, LUCIDE_MENU, LUCIDE_PLAYLISTS,
-    LUCIDE_QUEUE, LUCIDE_SEARCH, LUCIDE_SETTINGS,
+    LUCIDE_QUEUE, LUCIDE_SEARCH, LUCIDE_SETTINGS, LUCIDE_X,
 };
+use crate::updater::UpdateInfo;
 use crate::ui::theme::{
     anim_bool, bold, ease_in_out, ease_out_cubic, glass, lerp_color, regular, semibold, with_alpha,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -36,6 +37,7 @@ pub struct SidebarProps<'a> {
     pub opacity_mul: f32,
     pub frameless: bool,
     pub enable_discover: bool,
+    pub available_update: Option<&'a UpdateInfo>,
     pub lang: Language,
 }
 
@@ -44,6 +46,8 @@ pub struct SidebarAction {
     pub tab_clicked: Option<NavTab>,
     pub open_playlist: Option<u64>,
     pub collapsed_changed: bool,
+    pub open_update_url: Option<String>,
+    pub dismiss_update_tag: Option<String>,
 }
 
 pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAction {
@@ -257,7 +261,16 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                 .rect_filled(div.shrink2(vec2(6.0, 0.0)), 0.0, glass(0.08 * panel_alpha));
             body.add_space(8.0);
 
-            let bottom_reserve = 56.0;
+            let bottom_reserve = 56.0
+                + if props.available_update.is_some() {
+                    if is_rail {
+                        44.0
+                    } else {
+                        58.0
+                    }
+                } else {
+                    0.0
+                };
             let list_h = (body.available_height() - bottom_reserve).max(0.0);
 
             body.allocate_ui(vec2(body.available_width(), list_h), |ui| {
@@ -364,7 +377,128 @@ pub fn render_sidebar(ctx: &egui::Context, props: SidebarProps<'_>) -> SidebarAc
                     });
             });
 
-            // ── Bottom Pinned Settings Row ───────────────────────────────────
+            // ── Optional 1-Shot Update Pill/Banner & Pinned Settings Row ────
+            if let Some(upd) = props.available_update {
+                body.add_space(4.0);
+                if is_rail {
+                    let (ur, uresp) =
+                        body.allocate_exact_size(vec2(body.available_width(), 38.0), Sense::click());
+                    let tip = update_available_label(props.lang, &upd.tag);
+                    let uresp = uresp
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(&tip);
+                    let uh =
+                        ease_out_cubic(anim_bool(ctx, uresp.id.with("h"), uresp.hovered(), 0.14));
+                    let pill = ur.shrink2(vec2(6.0, 2.0));
+                    body.painter().rect_filled(
+                        pill,
+                        CornerRadius::same(11),
+                        with_alpha(props.accent, (0.18 + 0.12 * uh) * panel_alpha),
+                    );
+                    body.painter().rect_stroke(
+                        pill,
+                        CornerRadius::same(11),
+                        Stroke::new(
+                            1.0_f32,
+                            with_alpha(props.accent, (0.38 + 0.22 * uh) * panel_alpha),
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    body.painter().text(
+                        pill.center(),
+                        Align2::CENTER_CENTER,
+                        "↑",
+                        bold(15.0),
+                        with_alpha(props.accent, panel_alpha),
+                    );
+                    if uresp.clicked() {
+                        action.open_update_url = Some(upd.release_url.clone());
+                    }
+                } else {
+                    let (ur, _) = body.allocate_exact_size(
+                        vec2(body.available_width(), 50.0),
+                        Sense::hover(),
+                    );
+                    let uresp = body
+                        .interact(ur, body.id().with("upd_open"), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    let close_rect = Rect::from_center_size(
+                        pos2(ur.right() - 15.0, ur.top() + 15.0),
+                        Vec2::splat(20.0),
+                    );
+                    let xresp = body
+                        .interact(close_rect, body.id().with("upd_dismiss"), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(s.update_dismiss_tip);
+                    let uh = ease_out_cubic(anim_bool(
+                        ctx,
+                        uresp.id.with("h"),
+                        uresp.hovered() && !xresp.hovered(),
+                        0.14,
+                    ));
+                    body.painter().rect_filled(
+                        ur,
+                        CornerRadius::same(12),
+                        with_alpha(props.accent, (0.14 + 0.10 * uh) * panel_alpha),
+                    );
+                    body.painter().rect_stroke(
+                        ur,
+                        CornerRadius::same(12),
+                        Stroke::new(
+                            1.0_f32,
+                            with_alpha(props.accent, (0.32 + 0.20 * uh) * panel_alpha),
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    if label_alpha > 0.02 {
+                        let text_a = label_alpha * panel_alpha;
+                        body.painter().circle_filled(
+                            pos2(ur.left() + 14.0, ur.top() + 15.0),
+                            3.5,
+                            with_alpha(props.accent, text_a),
+                        );
+                        let title_txt = update_available_label(props.lang, &upd.tag);
+                        text_elided(
+                            &body,
+                            pos2(ur.left() + 23.0, ur.top() + 8.0),
+                            &title_txt,
+                            semibold(11.5),
+                            with_alpha(TEXT_PRIMARY, text_a),
+                            (ur.width() - 50.0).max(20.0),
+                        );
+                        text_elided(
+                            &body,
+                            pos2(ur.left() + 12.0, ur.top() + 26.0),
+                            s.update_now_btn,
+                            bold(11.5),
+                            with_alpha(props.accent, text_a),
+                            (ur.width() - 24.0).max(20.0),
+                        );
+                        if xresp.hovered() {
+                            body.painter().circle_filled(
+                                close_rect.center(),
+                                9.5,
+                                glass(0.14 * panel_alpha),
+                            );
+                        }
+                        let xh = if xresp.hovered() { 1.0 } else { 0.65 };
+                        paint_lucide(
+                            ctx,
+                            body.painter(),
+                            LUCIDE_X,
+                            close_rect.center(),
+                            11.0,
+                            with_alpha(TEXT_SECONDARY, xh * text_a),
+                        );
+                    }
+                    if xresp.clicked() {
+                        action.dismiss_update_tag = Some(upd.tag.clone());
+                    } else if uresp.clicked() {
+                        action.open_update_url = Some(upd.release_url.clone());
+                    }
+                }
+            }
+
             body.add_space(4.0);
             let (div2, _) =
                 body.allocate_exact_size(vec2(body.available_width(), 1.0), Sense::hover());

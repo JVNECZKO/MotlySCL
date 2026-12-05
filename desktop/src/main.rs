@@ -4,10 +4,12 @@ mod api;
 mod artwork;
 mod audio;
 mod config;
+mod history;
 mod i18n;
 mod models;
 mod platform;
 mod ui;
+mod updater;
 
 use std::io::Write;
 use std::path::PathBuf;

@@ -131,7 +131,6 @@ pub struct Strings {
     pub shuffle_tip: &'static str,
     pub mute_tip: &'static str,
     pub unmute_tip: &'static str,
-    pub audio_eq_speed_tip: &'static str,
 
     // Window Controls & Tray
     pub win_minimize: &'static str,
@@ -314,6 +313,54 @@ pub struct Strings {
     pub perf_extras_sub: &'static str,
     pub toast_ultra_lite_on: &'static str,
     pub toast_features_restored: &'static str,
+
+    // Track Transitions & AutoMix
+    pub transition_card_title: &'static str,
+    pub transition_card_sub: &'static str,
+    pub transition_mode_off: &'static str,
+    pub transition_mode_crossfade: &'static str,
+    pub transition_mode_automix: &'static str,
+    pub transition_desc_off: &'static str,
+    pub transition_desc_crossfade: &'static str,
+    pub transition_desc_automix: &'static str,
+
+    // Context menu, Queue/History, Quick Audio, Sleep Timer, A-B Loop, Shortcuts, Normalization
+    pub ctx_play_now: &'static str,
+    pub ctx_play_next: &'static str,
+    pub ctx_move_up: &'static str,
+    pub ctx_move_down: &'static str,
+    pub ctx_view_artist: &'static str,
+    pub ctx_copy_link: &'static str,
+    pub queue_tab_up_next: &'static str,
+    pub queue_tab_recent: &'static str,
+    pub clear_history_btn: &'static str,
+    pub recent_empty_title: &'static str,
+    pub recent_empty_sub: &'static str,
+    pub norm_title: &'static str,
+    pub norm_sub: &'static str,
+    pub time_remaining_tip: &'static str,
+    pub quick_audio_tip: &'static str,
+    pub quick_audio_title: &'static str,
+    pub quick_open_settings: &'static str,
+    pub sleep_timer_title: &'static str,
+    pub sleep_off: &'static str,
+    pub sleep_end_track: &'static str,
+    pub sleep_triggered_toast: &'static str,
+    pub ab_loop_title: &'static str,
+    pub ab_set_a: &'static str,
+    pub ab_set_b: &'static str,
+    pub ab_clear: &'static str,
+    pub shortcuts_title: &'static str,
+    pub toast_url_resolving: &'static str,
+    pub update_card_title: &'static str,
+    pub update_startup_title: &'static str,
+    pub update_startup_sub: &'static str,
+    pub update_check_btn: &'static str,
+    pub update_checking_btn: &'static str,
+    pub update_now_btn: &'static str,
+    pub update_dismiss_tip: &'static str,
+    pub update_up_to_date: &'static str,
+    pub update_check_failed: &'static str,
 }
 
 static ENGLISH_STRINGS: Strings = Strings {
@@ -417,7 +464,6 @@ static ENGLISH_STRINGS: Strings = Strings {
     shuffle_tip: "Shuffle",
     mute_tip: "Mute",
     unmute_tip: "Unmute",
-    audio_eq_speed_tip: "Audio, Equalizer & Speed",
 
     win_minimize: "Minimize",
     win_maximize: "Maximize",
@@ -587,6 +633,52 @@ static ENGLISH_STRINGS: Strings = Strings {
     perf_extras_sub: "Hides the always-on-top Miniplayer trigger and third-party Spotify/Apple/Deezer playlist import panel.",
     toast_ultra_lite_on: "Ultra-Lite Mode enabled — unused modules hidden & RAM trimmed",
     toast_features_restored: "All visual & app features restored",
+
+    transition_card_title: "Track Transitions & AutoMix",
+    transition_card_sub: "Seamless equal-power crossfade and automatic beat-synced transitions between tracks.",
+    transition_mode_off: "Off",
+    transition_mode_crossfade: "Crossfade",
+    transition_mode_automix: "AutoMix (Beat-Sync)",
+    transition_desc_off: "Tracks play back-to-back with no overlap.",
+    transition_desc_crossfade: "Smooth equal-power volume crossfade at track endings.",
+    transition_desc_automix: "Analyzes outro/intro beats in background (~5 KB RAM), trims silence, aligns beats, and falls back to clean crossfade when tempos differ.",
+
+    ctx_play_now: "Play Now",
+    ctx_play_next: "Play Next",
+    ctx_move_up: "Move Up in Queue",
+    ctx_move_down: "Move Down in Queue",
+    ctx_view_artist: "View Artist Profile",
+    ctx_copy_link: "Copy SoundCloud Link",
+    queue_tab_up_next: "Up Next",
+    queue_tab_recent: "Recently Played",
+    clear_history_btn: "Clear History",
+    recent_empty_title: "No listening history yet",
+    recent_empty_sub: "Tracks you play appear here automatically (up to 50 recent tracks).",
+    norm_title: "Smart Volume Normalization",
+    norm_sub: "Smoothly levels quiet and loud tracks to -14 dBFS with soft peak protection.",
+    time_remaining_tip: "Click to toggle remaining / total time",
+    quick_audio_tip: "Quick Audio, EQ, Sleep Timer & A–B Loop (hover volume to scroll)",
+    quick_audio_title: "Quick Audio Controls",
+    quick_open_settings: "Open Full Audio Settings",
+    sleep_timer_title: "Sleep Timer",
+    sleep_off: "Off",
+    sleep_end_track: "End of Track",
+    sleep_triggered_toast: "Sleep Timer paused playback",
+    ab_loop_title: "A–B Section Loop",
+    ab_set_a: "Mark A",
+    ab_set_b: "Mark B",
+    ab_clear: "Clear A–B",
+    shortcuts_title: "Keyboard & Mouse Shortcuts",
+    toast_url_resolving: "Opening SoundCloud link...",
+    update_card_title: "Updates",
+    update_startup_title: "Check for updates on startup",
+    update_startup_sub: "Runs a single 0-byte HEAD request once at launch (no background polling, no auto-download).",
+    update_check_btn: "Check for updates",
+    update_checking_btn: "Checking...",
+    update_now_btn: "Update Now",
+    update_dismiss_tip: "Dismiss this version",
+    update_up_to_date: "You are on the latest version.",
+    update_check_failed: "Could not check for updates right now.",
 };
 
 static VIETNAMESE_STRINGS: Strings = Strings {
@@ -690,7 +782,6 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     shuffle_tip: "Phát ngẫu nhiên",
     mute_tip: "Tắt tiếng",
     unmute_tip: "Bật tiếng",
-    audio_eq_speed_tip: "Âm thanh, Equalizer & Tốc độ",
 
     win_minimize: "Thu nhỏ",
     win_maximize: "Phóng to",
@@ -860,6 +951,52 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     perf_extras_sub: "Ẩn nút Miniplayer luôn nổi trên cùng và khung nhập playlist từ Spotify / Apple Music / Deezer.",
     toast_ultra_lite_on: "Đã bật chế độ Siêu nhẹ — ẩn bớt tính năng và thu hồi RAM",
     toast_features_restored: "Đã bật lại toàn bộ giao diện & tính năng đầy đủ",
+
+    transition_card_title: "Chuyển bài mượt & AutoMix",
+    transition_card_sub: "Chuyển bài không ngắt quãng với đường cong âm lượng đều và tự động căn nhịp (BPM).",
+    transition_mode_off: "Tắt",
+    transition_mode_crossfade: "Chuyển mượt",
+    transition_mode_automix: "AutoMix (Căn nhịp)",
+    transition_desc_off: "Phát nối tiếp từng bài bình thường, không trộn âm.",
+    transition_desc_crossfade: "Tự động giảm dần bài cũ và nâng dần bài mới êm ái, không bị hụt âm lượng.",
+    transition_desc_automix: "Phân tích nhịp cuối/đầu bài siêu nhẹ (~5 KB RAM), cắt khoảng lặng, tự động căn nhịp và chuyển mượt nếu BPM chênh lệch lớn.",
+
+    ctx_play_now: "Phát ngay",
+    ctx_play_next: "Phát tiếp theo",
+    ctx_move_up: "Đẩy lên trong hàng đợi",
+    ctx_move_down: "Đẩy xuống trong hàng đợi",
+    ctx_view_artist: "Xem hồ sơ Nghệ sĩ",
+    ctx_copy_link: "Sao chép liên kết SoundCloud",
+    queue_tab_up_next: "Sắp phát",
+    queue_tab_recent: "Đã nghe gần đây",
+    clear_history_btn: "Xóa lịch sử",
+    recent_empty_title: "Chưa có lịch sử nghe",
+    recent_empty_sub: "Bài hát bạn phát sẽ tự động lưu tại đây (tối đa 50 bài gần nhất).",
+    norm_title: "Tự động cân bằng âm lượng",
+    norm_sub: "Giữ âm lượng đồng đều giữa các bài to/nhỏ (-14 dBFS) và bảo vệ chống vỡ tiếng.",
+    time_remaining_tip: "Bấm để chuyển Thời gian còn lại / Tổng",
+    quick_audio_tip: "Âm thanh nhanh, EQ, Hẹn giờ & Lặp A–B (lăn chuột lên thanh âm lượng)",
+    quick_audio_title: "Điều khiển Âm thanh nhanh",
+    quick_open_settings: "Mở Cài đặt Âm thanh đầy đủ",
+    sleep_timer_title: "Hẹn giờ tắt nhạc",
+    sleep_off: "Tắt",
+    sleep_end_track: "Hết bài này",
+    sleep_triggered_toast: "Hẹn giờ tắt nhạc đã tạm dừng phát",
+    ab_loop_title: "Lặp đoạn A–B",
+    ab_set_a: "Đặt mốc A",
+    ab_set_b: "Đặt mốc B",
+    ab_clear: "Xóa lặp A–B",
+    shortcuts_title: "Phím tắt & Thao tác nhanh",
+    toast_url_resolving: "Đang mở liên kết SoundCloud...",
+    update_card_title: "Cập nhật phiên bản",
+    update_startup_title: "Kiểm tra bản mới khi mở app",
+    update_startup_sub: "Chỉ gửi đúng 1 yêu cầu HEAD 0-byte lúc mở ứng dụng (không chạy ngầm, không tự tải file).",
+    update_check_btn: "Kiểm tra cập nhật",
+    update_checking_btn: "Đang kiểm tra...",
+    update_now_btn: "Cập nhật ngay",
+    update_dismiss_tip: "Bỏ qua phiên bản này",
+    update_up_to_date: "Bạn đang dùng phiên bản mới nhất.",
+    update_check_failed: "Không thể kiểm tra cập nhật lúc này.",
 };
 
 pub const fn tr(lang: Language) -> &'static Strings {
@@ -1037,6 +1174,36 @@ pub fn perf_custom_status_label(lang: Language, disabled_count: usize) -> String
     }
 }
 
+pub fn transition_duration_label(lang: Language, secs: f32) -> String {
+    match lang {
+        Language::English => format!("Transition Duration: {secs:.1}s"),
+        Language::Vietnamese => format!("Thời lượng chuyển bài: {secs:.1} giây"),
+    }
+}
+
+pub fn play_next_toast(lang: Language, title: &str) -> String {
+    match lang {
+        Language::English => format!("Playing '{title}' next"),
+        Language::Vietnamese => format!("Sẽ phát '{title}' ngay sau bài này"),
+    }
+}
+
+pub fn sleep_remaining_label(lang: Language, secs: u64) -> String {
+    let mins = secs / 60;
+    let rem = secs % 60;
+    match lang {
+        Language::English => format!("Pauses in {mins}:{rem:02}"),
+        Language::Vietnamese => format!("Tự dừng sau {mins}:{rem:02}"),
+    }
+}
+
+pub fn update_available_label(lang: Language, tag: &str) -> String {
+    match lang {
+        Language::English => format!("Update {tag} available"),
+        Language::Vietnamese => format!("Có bản mới {tag}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1050,6 +1217,7 @@ mod tests {
         assert_ne!(en.settings_title, vi.settings_title);
         assert_ne!(en.account_card_title, vi.account_card_title);
         assert_ne!(en.nav_search, vi.nav_search);
+        assert_ne!(en.transition_card_title, vi.transition_card_title);
         assert!(!en.chromium_desc.is_empty());
         assert!(!vi.chromium_desc.is_empty());
         assert!(en.gateway_hint.contains("motlysuana.org"));
@@ -1060,6 +1228,14 @@ mod tests {
     fn formatted_helpers_render_clean_english_and_vietnamese() {
         assert_eq!(tracks_count(Language::English, 5), "5 tracks");
         assert_eq!(tracks_count(Language::Vietnamese, 5), "5 bài hát");
+        assert_eq!(
+            transition_duration_label(Language::English, 5.0),
+            "Transition Duration: 5.0s"
+        );
+        assert_eq!(
+            transition_duration_label(Language::Vietnamese, 5.0),
+            "Thời lượng chuyển bài: 5.0 giây"
+        );
         assert_eq!(
             eq_preset_label(Language::Vietnamese, "Bass Boost"),
             "Tăng Bass"

@@ -3,10 +3,14 @@ pub mod decode;
 pub mod engine;
 pub mod eq;
 pub mod headless;
+pub mod loudness;
 pub mod media_keys;
 pub mod pitch;
+pub mod transition;
 
-pub use engine::{list_output_devices, AudioEngine, PlayTrackRequest, PlaybackSnapshot};
+pub use engine::{
+    list_output_devices, AudioEngine, PlayTrackRequest, PlaybackSnapshot, SleepTimerStatus,
+};
 pub use eq::EqParams;
 pub use headless::HeadlessController;
 pub use media_keys::{MediaAction, MediaController};

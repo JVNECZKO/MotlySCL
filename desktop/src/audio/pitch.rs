@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 use std::num::NonZero;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +22,8 @@ use rodio::Source;
 pub struct TimePitchParams {
     speed_bits: AtomicU32,
     pitch_semitones_bits: AtomicU32,
+    stretch_bits: AtomicU32,
+    passthrough: AtomicBool,
 }
 
 impl Default for TimePitchParams {
@@ -29,11 +31,20 @@ impl Default for TimePitchParams {
         Self {
             speed_bits: AtomicU32::new(1.0f32.to_bits()),
             pitch_semitones_bits: AtomicU32::new(0.0f32.to_bits()),
+            stretch_bits: AtomicU32::new(1.0f32.to_bits()),
+            passthrough: AtomicBool::new(true),
         }
     }
 }
 
 impl TimePitchParams {
+    fn recompute_cached(&self) {
+        let stretch = (self.speed() / self.pitch_ratio()).clamp(0.25, 4.0);
+        self.stretch_bits.store(stretch.to_bits(), Ordering::Relaxed);
+        self.passthrough
+            .store((stretch - 1.0).abs() < 0.005, Ordering::Relaxed);
+    }
+
     pub fn set_speed(&self, speed: f32) {
         let clamped = if speed.is_finite() {
             speed.clamp(0.5, 2.0)
@@ -41,6 +52,7 @@ impl TimePitchParams {
             1.0
         };
         self.speed_bits.store(clamped.to_bits(), Ordering::Relaxed);
+        self.recompute_cached();
     }
 
     pub fn set_pitch_semitones(&self, semitones: f32) {
@@ -51,6 +63,7 @@ impl TimePitchParams {
         };
         self.pitch_semitones_bits
             .store(clamped.to_bits(), Ordering::Relaxed);
+        self.recompute_cached();
     }
 
     pub fn speed(&self) -> f32 {
@@ -66,9 +79,13 @@ impl TimePitchParams {
         2.0_f32.powf(self.pitch_semitones() / 12.0)
     }
 
-    /// Time-stretch factor needed inside `TimePitchSource` so net tempo equals `speed()`.
+    /// Cached time-stretch factor needed inside `TimePitchSource` so net tempo equals `speed()`.
     pub fn stretch_ratio(&self) -> f32 {
-        (self.speed() / self.pitch_ratio()).clamp(0.25, 4.0)
+        f32::from_bits(self.stretch_bits.load(Ordering::Relaxed)).clamp(0.25, 4.0)
+    }
+
+    pub fn is_passthrough(&self) -> bool {
+        self.passthrough.load(Ordering::Relaxed)
     }
 }
 
@@ -87,19 +104,19 @@ pub struct TimePitchSource<S: Source> {
     out_buf: VecDeque<f32>,
     in_eof: bool,
     frac_accum: f32,
+    cached_passthrough: bool,
+    check_counter: u8,
 }
 
 impl<S: Source> TimePitchSource<S> {
     pub fn new(inner: S, params: Arc<TimePitchParams>) -> Self {
         let channels = inner.channels().get() as usize;
         let sample_rate = inner.sample_rate().get();
-        // ~40ms Hann window, even frame count so hop_out = win_frames / 2 sums to exact 1.0
+        // ~40ms Hann window, even frame count so hop_out = win_frames / 2 sums to exact 1.0.
+        // OLA buffers stay empty (0 bytes) while in default passthrough mode and allocate lazily.
         let win_frames = (((sample_rate as usize) * 40 / 1000).clamp(512, 4096)) & !1;
         let hop_out = win_frames / 2;
-        let window: Vec<f32> = (0..win_frames)
-            .map(|i| 0.5 * (1.0 - (TAU * i as f32 / win_frames as f32).cos()))
-            .collect();
-        let overlap = vec![0.0f32; hop_out * channels];
+        let cached_passthrough = params.is_passthrough();
 
         Self {
             inner,
@@ -108,13 +125,39 @@ impl<S: Source> TimePitchSource<S> {
             sample_rate,
             win_frames,
             hop_out,
-            window,
-            in_buf: VecDeque::with_capacity(win_frames * channels * 2),
-            overlap,
+            window: Vec::new(),
+            in_buf: VecDeque::new(),
+            overlap: Vec::new(),
             has_overlap_tail: false,
-            out_buf: VecDeque::with_capacity(hop_out * channels * 2),
+            out_buf: VecDeque::new(),
             in_eof: false,
             frac_accum: 0.0,
+            cached_passthrough,
+            check_counter: 0,
+        }
+    }
+
+    fn ensure_ola_buffers(&mut self) {
+        if self.window.is_empty() {
+            self.window = (0..self.win_frames)
+                .map(|i| 0.5 * (1.0 - (TAU * i as f32 / self.win_frames as f32).cos()))
+                .collect();
+            self.overlap.resize(self.hop_out * self.channels, 0.0);
+            self.in_buf.reserve(self.win_frames * self.channels * 2);
+            self.out_buf.reserve(self.hop_out * self.channels * 2);
+        }
+    }
+
+    fn release_ola_buffers(&mut self) {
+        if self.in_buf.is_empty() && self.out_buf.is_empty() && !self.window.is_empty() {
+            self.window.clear();
+            self.window.shrink_to_fit();
+            self.overlap.clear();
+            self.overlap.shrink_to_fit();
+            self.in_buf.shrink_to_fit();
+            self.out_buf.shrink_to_fit();
+            self.has_overlap_tail = false;
+            self.frac_accum = 0.0;
         }
     }
 
@@ -128,6 +171,7 @@ impl<S: Source> TimePitchSource<S> {
     }
 
     fn produce_grain(&mut self, stretch: f32) -> bool {
+        self.ensure_ola_buffers();
         let ch = self.channels;
         let win_samples = self.win_frames * ch;
 
@@ -217,15 +261,29 @@ impl<S: Source> Iterator for TimePitchSource<S> {
             return Some(s);
         }
 
-        let stretch = self.params.stretch_ratio();
+        // Check passthrough immediately whenever `out_buf` empties from grain processing
+        // (~every 20 ms) so returning to 1.0x/0 st takes effect at the next grain boundary.
+        if !self.cached_passthrough {
+            self.cached_passthrough = self.params.is_passthrough();
+            self.check_counter = 1;
+        } else {
+            if self.check_counter == 0 {
+                self.cached_passthrough = self.params.is_passthrough();
+            }
+            self.check_counter = self.check_counter.wrapping_add(1) & 63;
+        }
+
         // Zero-overhead passthrough when stretch is ~1.0 (e.g. default 1.0x speed, 0 st pitch)
-        if (stretch - 1.0).abs() < 0.005 {
-            self.overlap.fill(0.0);
-            self.has_overlap_tail = false;
-            self.frac_accum = 0.0;
+        if self.cached_passthrough {
+            if self.has_overlap_tail {
+                self.overlap.fill(0.0);
+                self.has_overlap_tail = false;
+                self.frac_accum = 0.0;
+            }
             if let Some(s) = self.in_buf.pop_front() {
                 return Some(s);
             }
+            self.release_ola_buffers();
             if self.in_eof {
                 return None;
             }
@@ -236,6 +294,7 @@ impl<S: Source> Iterator for TimePitchSource<S> {
             return s;
         }
 
+        let stretch = self.params.stretch_ratio();
         if self.produce_grain(stretch) {
             self.out_buf.pop_front()
         } else {
@@ -268,6 +327,8 @@ impl<S: Source> Source for TimePitchSource<S> {
         self.has_overlap_tail = false;
         self.in_eof = false;
         self.frac_accum = 0.0;
+        self.cached_passthrough = self.params.is_passthrough();
+        self.check_counter = 0;
         self.inner.try_seek(pos)
     }
 }
@@ -321,5 +382,62 @@ mod tests {
         assert!(out.len() > win_tail_expected);
         // Last emitted tail sample should decay smoothly near 0, not stay stuck at 0.4 cut off
         assert!(out.last().copied().unwrap().abs() < 0.1);
+    }
+
+    #[test]
+    fn params_cache_updates_stretch_ratio_and_passthrough() {
+        let p = TimePitchParams::default();
+        assert!(p.is_passthrough());
+        assert!((p.stretch_ratio() - 1.0).abs() < 1e-6);
+
+        p.set_speed(1.5);
+        assert!(!p.is_passthrough());
+        assert!((p.stretch_ratio() - 1.5).abs() < 1e-4);
+
+        p.set_pitch_semitones(12.0);
+        assert!(!p.is_passthrough());
+        assert!((p.stretch_ratio() - 0.75).abs() < 1e-4);
+
+        p.set_speed(1.0);
+        p.set_pitch_semitones(0.0);
+        assert!(p.is_passthrough());
+        assert!((p.stretch_ratio() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn passthrough_mode_keeps_zero_ola_buffer_allocations_and_frees_on_return() {
+        let params = Arc::new(TimePitchParams::default());
+        let sr = 48_000usize;
+        let samples = vec![0.15f32; sr * 2 * 2];
+        let mut src = TimePitchSource::new(
+            SamplesBuffer::new(nz!(2), nz!(48000), samples),
+            params.clone(),
+        );
+
+        for _ in 0..128 {
+            assert!(src.next().is_some());
+        }
+        assert_eq!(src.window.capacity(), 0);
+        assert_eq!(src.overlap.capacity(), 0);
+        assert_eq!(src.in_buf.capacity(), 0);
+        assert_eq!(src.out_buf.capacity(), 0);
+
+        params.set_speed(1.5);
+        for _ in 0..256 {
+            assert!(src.next().is_some());
+        }
+        assert!(!src.window.is_empty());
+
+        params.set_speed(1.0);
+        // Drain beyond the cached 64-sample passthrough check & buffered grain tail.
+        for _ in 0..48_000 {
+            if src.next().is_none() {
+                break;
+            }
+        }
+        assert_eq!(src.window.capacity(), 0);
+        assert_eq!(src.overlap.capacity(), 0);
+        assert_eq!(src.in_buf.capacity(), 0);
+        assert_eq!(src.out_buf.capacity(), 0);
     }
 }

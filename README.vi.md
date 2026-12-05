@@ -45,12 +45,12 @@
 
 ## Đo đạc hiệu năng & Mức chiếm tài nguyên
 
-| | **MotlySCL (`v1.7.6`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
+| | **MotlySCL (`v1.7.7`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
 | :--- | :--- | :--- | :--- |
 | **RAM (Thu nhỏ xuống Khay hệ thống)** | **2.0–8 MB** (`0%` CPU) | Tiến trình trình duyệt vẫn chạy nền | Runtime Chromium / WebView2 vẫn thường trực |
 | **RAM (Khi mở cửa sổ / Phát nhạc)** | **Dưới 90 MB** (thường `35–85 MB`) | Nguyên tab trình duyệt + JS VM + media stack | Tiến trình trình duyệt nhúng + âm thanh |
-| **Dung lượng tải xuống** | **10.58 MiB** (`.exe`) · **9.12 MiB** (AppImage) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
-| **Dung lượng trên ổ đĩa** | **~10.58 MiB** (`.exe`) / **~9.12 MiB** (AppImage) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
+| **Dung lượng tải xuống** | **~10.6 MiB** (`.exe`) · **~9.1 MiB** (AppImage) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
+| **Dung lượng trên ổ đĩa** | **~10.6 MiB** (`.exe`) / **~9.1 MiB** (AppImage) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
 | **Chạy nhân trình duyệt bên trong** | **Không** (Thuần Native Rust OpenGL) | Có | Có |
 
 | Trạng thái | Ảnh chụp thực tế Windows Task Manager |
@@ -58,7 +58,7 @@
 | **Ẩn xuống Khay hệ thống** (`2.0–8 MB` · ảnh chụp `5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="Mức RAM MotlySCL khi ẩn xuống khay hệ thống: 5.2 MB, 0% CPU" width="686" /> |
 | **Đang phát nhạc** (ảnh chụp `35.2 MB` · `< 90 MB` khi mở cửa sổ) | <img src="docs/ram-playing.png" alt="Mức RAM MotlySCL khi đang phát nhạc: 35.2 MB (dưới 90 MB khi mở cửa sổ), 0% CPU" width="685" /> |
 
-<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>); xem <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.6">Release v1.7.6</a> kèm tệp <code>SHA256SUMS.txt</code> cho cả bản Windows MSVC và Linux AppImage.</sub>
+<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>; bản <code>v1.7.6</code> đạt <code>10.58 MiB</code> <code>.exe</code> / <code>9.12 MiB</code> AppImage); xem <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.7">Release v1.7.7</a> kèm tệp <code>SHA256SUMS.txt</code> cho cả bản Windows MSVC và Linux AppImage.</sub>
 
 ---
 
@@ -70,7 +70,8 @@ MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập viết hoàn toàn
 - **Chất lượng âm thanh & Hỗ trợ một phần Go+ (Không có Widevine/PlayReady CDM):** Phát đầy đủ nhạc SoundCloud thường (MP3, Ogg Opus thuần Rust, AAC, **AES-128-CBC `encrypted-hls`**) cùng các luồng **Go+ HQ không khóa DRM (`256kbps` / `160kbps AAC`)** khi tài khoản của bạn có Go+ và SoundCloud cấp luồng không CENC. Các bài Go+ của hãng đĩa lớn bị mã hóa **Widevine / PlayReady CENC DRM** không thể giải mã bằng app Rust thuần (do không nhúng nhân Chromium/WebView2 CDM), nên MotlySCL sẽ tự phát **bản nghe thử 30s chính chủ** kèm nhãn vàng **`PREVIEW 30S`** rõ ràng thay vì báo lỗi trắng.
 - **Tua không khóa âm thanh & tự khôi phục WASAPI:** Tua trước khi nạp sink (`64 KB` cache đĩa + nhảy segment HLS `#EXTINF`, HTTP `206` Range, đồng bộ header Ogg Opus) loại bỏ triệt để tình trạng mất tiếng vĩnh viễn sau khi tua và tự động nối lại đầu ra âm thanh khi thiết bị gặp sự cố.
 - **Hồ sơ Nghệ sĩ, Tìm kiếm Người dùng & Liquid Glass UI:** Bấm vào tên nghệ sĩ ở mọi danh sách bài hát, thanh phát, Now Playing hoặc Playlist để xem trang Profile đầy đủ (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, `Follow`), chuyển chế độ tìm kiếm `Tracks | Artists & Users` cùng các khối Liquid Glass bo góc (`20px`/`22px`) trên nền động 3 sắc độ trích xuất từ ảnh bìa và chuẩn hóa Unicode NFC tiếng Việt.
-- **Zero-Spin System Tray & Thu hồi RAM khi ẩn:** Chạy thuần `ControlFlow::Wait`/`WaitUntil` với bộ điều khiển phát nhạc nền lo chuyển bài, phím Media (SMTC) và nút điều khiển System Tray; khi ẩn cửa sổ sẽ giải phóng texture GPU tạm, gỡ các bộ font CJK mở rộng khỏi RAM và gọi cắt working set Windows (`K32EmptyWorkingSet`) để CPU và RAM ở mức tối thiểu.
+- **Zero-Spin System Tray, Tự ngắt Sink rảnh & Thu hồi RAM khi ẩn:** Chạy thuần `ControlFlow::Wait`/`WaitUntil`, bộ theo dõi âm thanh dùng `Condvar` (không quay vòng), tự tạm ngưng thiết bị âm thanh khi rảnh và bộ điều khiển nền lo chuyển bài, Sleep Timer, phím Media (SMTC) và System Tray; khi ẩn cửa sổ hoặc thu nhỏ xuống thanh tác vụ sẽ giải phóng texture GPU tạm, gỡ các bộ font CJK mở rộng khỏi RAM và gọi cắt working set Windows (`K32EmptyWorkingSet`) để CPU và RAM ở mức tối thiểu.
+- **Chuyển bài AutoMix căn nhịp & Giao diện nổi không tốn VRAM:** Chuyển bài **Crossfade + AutoMix Beat-Sync**, **Tự động cân bằng âm lượng** (`-14 dBFS`), **Lặp đoạn A–B**, **Hẹn giờ tắt nhạc**, thanh sóng âm vector 72 cột, ngăn kéo **Hàng đợi & Nghe gần đây** (lưu cục bộ tối đa 50 bài), **Bảng điều khiển Âm thanh nhanh**, **Bảng phím tắt (`?`)** và animation phóng to/thu nhỏ/ẩn viền Win32 DWM mượt mà.
 - **Nạp font CJK & Emoji theo nhu cầu (On-Demand):** Các gói font chữ tượng hình nặng trên Windows (~50 MB) chỉ được nạp khi danh sách phát, hồ sơ nghệ sĩ, bài hát hoặc lời nhạc có chứa ký tự tương ứng và tự giải phóng khi ẩn xuống khay hệ thống, giữ vững mức RAM phát nhạc siêu nhẹ của MotlySCL.
 - **Công tắc Tối ưu Hiệu năng & Chế độ Siêu nhẹ (`Cài đặt -> Hiệu năng & Tính năng`):** Mọi tính năng và hiệu ứng mặc định đều **BẬT sẵn**, đồng thời người dùng máy yếu / cần RAM thấp có thể bấm **Bật Chế độ Siêu nhẹ** hoặc bật/tắt từng module độc lập (Hiệu ứng nền & Liquid Glass, Ảnh bìa: Toàn bộ / Chỉ bài đang phát / Tắt hết, Nạp font CJK, Trang Khám phá & Radio, Lời bài hát đồng bộ, DSP EQ/Tốc độ/Cao độ, Miniplayer nổi & Nhập Playlist). Cấu hình tắt được lưu vĩnh viễn vào `config.json` qua các lần khởi động lại, ẩn giao diện ngay lập tức và giải phóng texture GPU, font và bộ nhớ đệm (kèm Win32 `K32EmptyWorkingSet`).
 
@@ -100,12 +101,12 @@ Tổng hợp 4 khu vực chính trong cùng không gian **Liquid Glass** — **T
 
 | Nhóm tính năng | Chi tiết |
 | :--- | :--- |
-| **Bộ phát âm thanh** | Streaming qua bộ đệm đĩa (`64 KB`), AAC 256kbps/160kbps (luồng không DRM; **hỗ trợ một phần Go+**: bài khóa Widevine/PlayReady CENC phát thử 30s kèm nhãn `PREVIEW 30S`), MP3, Ogg Opus thuần Rust, giải mã AES-128-CBC `encrypted-hls` & MPEG-TS PES, tua bất đồng bộ chống mất tiếng hoàn toàn, LRU cache ảnh bìa 28 mục, tự khôi phục thiết bị WASAPI |
-| **DSP & Điều khiển** | Equalizer 10 dải (`31 Hz`–`16 kHz`) kèm Auto-Headroom, 8 preset mặc định + **preset tự tạo của người dùng** (lưu/đổi tên/xóa), chọn thiết bị đầu ra `cpal` kèm tự nối lại khi đổi thiết bị mặc định, chỉnh độc lập **Tốc độ (`0.50x`–`2.00x`) & Cao độ (`-12` đến `+12 bán cung`)** bằng OLA Hann-window, Shuffle, Lặp lại (Off / All / One) |
-| **Khám phá, Thư viện & Lyrics** | Tab **Khám phá** (`Thịnh hành` / `Top 50` 11 thể loại, tải lười khi mở tab) & Playlist gợi ý, **Radio bài tương tự** (nối tiếp cuối hàng đợi, không xóa bài người dùng đã thêm), **Lời bài hát đồng bộ (`LRCLib`)** bấm để tua, **Nhập Playlist nền tảng khác** (Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso, CSV/text, hỗ trợ xóa playlist đã nhập), tìm kiếm Bài hát & Nghệ sĩ, **Hồ sơ Nghệ sĩ**, Likes & Queue |
-| **Giao diện & Miniplayer** | Song ngữ (**English** / **Tiếng Việt**), 6 chủ đề (**Liquid Glass**, **OLED Đen sâu**, Midnight Navy, Nord Arctic, Rosé Pine, Flat Minimal), 10 màu nhấn, **Miniplayer nổi (`Ctrl+M`)**, tương thích cửa sổ hẹp `620×400` cho Player & Lyrics, phóng to/thu nhỏ UI (`Ctrl +/-/0`), nạp font CJK/Emoji theo nhu cầu, mật độ Compact/Cozy, kéo viền 8 hướng Win32 |
-| **Hiệu năng & Chế độ Siêu nhẹ** | Toàn bộ tính năng mặc định **BẬT sẵn**; bộ công tắc lưu vĩnh viễn vào `config.json` (không tự bật lại khi mở app) + **Chế độ Siêu nhẹ 1-click**: tắt độc lập Hiệu ứng nền & Liquid Glass, Ảnh bìa (`Toàn bộ` / `Chỉ bài đang phát` / `Tắt hết`), font CJK, Khám phá/Radio, Lyrics, DSP EQ/Tốc độ/Cao độ và Miniplayer/Nhập Playlist, ẩn UI và thu hồi GPU/RAM ngay tức thì |
-| **Tích hợp Windows & Linux** | System Tray không quay vòng (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet` + Linux `StatusNotifierItem`/`ksni`), ẩn khi bấm đóng, phím Media phần cứng (`SMTC` trên Windows / `MPRIS D-Bus` trên Linux), nhúng `Noto Sans` tiếng Việt cho Linux, mã hóa `Windows DPAPI` & Linux `Secret Service`, tự sao lưu `.json.bak` cho cấu hình |
+| **Bộ phát âm thanh** | Streaming qua bộ đệm đĩa (xả theo lô `64 KB`), **Chuyển bài Crossfade & AutoMix căn nhịp BPM** (`Tắt` / `Crossfade` / `AutoMix`), tự tạm ngưng sink khi rảnh, watcher `Condvar` 0% busy-wait, AAC 256kbps/160kbps (luồng không DRM; **hỗ trợ một phần Go+**: bài khóa Widevine/PlayReady CENC phát thử 30s kèm nhãn `PREVIEW 30S`), MP3, Ogg Opus thuần Rust, giải mã AES-128-CBC HLS & MPEG-TS PES, tua bất đồng bộ chống mất tiếng, LRU cache ảnh bìa 28 mục, tự khôi phục WASAPI |
+| **DSP & Điều khiển** | **Tự động cân bằng âm lượng** (`-14 dBFS` RMS AGC + chống vỡ tiếng), Equalizer 10 dải (`31 Hz`–`16 kHz`) + Auto-Headroom, 8 preset mặc định + **preset tự tạo**, chọn thiết bị đầu ra `cpal`, **Tốc độ (`0.50x`–`2.00x`) & Cao độ (`-12` đến `+12 st`)** cấp phát bộ đệm lười (`0` cấp phát ở chế độ chuẩn), **Hẹn giờ tắt nhạc** (`Hết bài này` / `15–60p` kèm fade-out 2.4s & đồng bộ SMTC khi ẩn), **Lặp đoạn A–B**, lăn chuột chỉnh âm lượng (`±5%`), bấm đổi Thời gian còn lại (`-1:42`), Shuffle & Repeat |
+| **Khám phá, Thư viện & Lyrics** | **Mở thẳng liên kết SoundCloud** (từ ô Tìm kiếm hoặc `Ctrl+V`, allowlist HTTPS chống SSRF), **Menu chuột phải trên bài hát** (`Phát ngay`, `Phát tiếp theo`, `Đẩy lên/xuống`, `Sao chép liên kết`, `Xem nghệ sĩ`, `Thích`), **Lịch sử Đã nghe gần đây** (`recent_history.json` tối đa 50 bài, tab `Sắp phát \| Đã nghe gần đây`), tab **Khám phá** & **Radio bài tương tự**, **Lời bài hát đồng bộ (`LRCLib`)**, **Nhập Playlist**, tìm kiếm Bài hát & Nghệ sĩ, **Hồ sơ Nghệ sĩ** |
+| **Giao diện & Miniplayer** | Animation thu phóng/ẩn cửa sổ Win32 DWM không viền mượt mà, seekbar dạng sóng 72 cột + nhãn `AUTOMIX · BPM`, **Bảng Âm thanh nhanh**, **Ngăn kéo Hàng đợi trượt**, **Bảng phím tắt (`?` / `Ctrl+/`)**, song ngữ (**English** / **Tiếng Việt**), 6 chủ đề (**Liquid Glass**, **OLED Đen sâu**, Midnight Navy, Nord Arctic, Rosé Pine, Flat Minimal), **Miniplayer nổi (`Ctrl+M`)**, phóng to/thu nhỏ UI (`Ctrl +/-/0`), nạp font CJK/Emoji theo nhu cầu |
+| **Hiệu năng & Chế độ Siêu nhẹ** | Toàn bộ tính năng mặc định **BẬT sẵn**; bộ công tắc lưu vĩnh viễn vào `config.json` + **Chế độ Siêu nhẹ 1-click** (Hiệu ứng nền/Liquid Glass, Ảnh bìa, font CJK, Khám phá/Radio, Lyrics, DSP EQ/Tốc độ/Cao độ/Cân bằng âm lượng, Miniplayer/Nhập Playlist), giảm FPS khi mất focus, ngủ sâu thu hồi GPU/RAM khi thu nhỏ xuống thanh tác vụ |
+| **Tích hợp Windows & Linux** | System Tray không quay vòng (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet` + Linux `ksni`), **Kiểm tra cập nhật 1 lần** (`HEAD` 0-byte lúc mở app hoặc bấm tay, không chạy ngầm, không tự tải binary, bật/tắt trong **Cài đặt → Giới thiệu**), phím Media (`SMTC` / `MPRIS D-Bus`), nhúng `Noto Sans` tiếng Việt cho Linux, mã hóa `Windows DPAPI` & Linux `Secret Service`, sao lưu `.json.bak` |
 
 ---
 
@@ -138,7 +139,7 @@ MotlySCL được thiết kế để cộng đồng có thể kiểm chứng ho�
   - **Không ghi log token/query & chính sách header chặt:** Gateway không ghi access token, refresh token hay query string (chứa `code`/`state` OAuth) vào log; trả header `Cache-Control: no-store` và `Referrer-Policy: no-referrer`; chặn SSRF bằng allowlist tên miền SoundCloud; và `GET /tracks/{urn}/stream` trả HTTP `302` chuyển hướng thẳng về CDN của SoundCloud nên luồng âm thanh không đi qua `motlysuana.org`.
   - **Mã hóa phiên & thu hồi tức thì:** Token phục vụ làm mới phiên được mã hóa lưu trữ bằng **AES-256-GCM**, gắn với `session_id` ngẫu nhiên (khóa cứng theo host `motlysuana.org`, không gửi nhầm sang máy chủ dự phòng) và bị xóa ngay phía server qua `POST /auth/logout` khi bạn đăng xuất. Bạn cũng có thể tự host `motly-auth-api` bằng Docker hoặc Fly.io.
 - **Chế độ không qua máy chủ trung gian (Kết nối thẳng SoundCloud):** Nếu bạn muốn hoàn toàn không đi qua Auth API, hãy dùng **Auto-Import Firefox / Zen** hoặc dán thẳng `oauth_token` (`F12` / Smart Paste). Lúc này MotlySCL chỉ giao tiếp trực tiếp với `soundcloud.com`, `api-v2.soundcloud.com` và CDN của SoundCloud qua TLS (`rustls`).
-- **Minh bạch kết nối mạng:** MotlySCL **không chứa telemetry, không gửi báo cáo lỗi ngầm, không tự động cập nhật nền và không tải công cụ media bên ngoài**. Luồng âm thanh chỉ kết nối tới hệ thống chính thức của SoundCloud (cùng cổng OAuth bạn chọn nếu dùng đăng nhập 1-click Browser Allow); tính năng **Lời bài hát (`https://lrclib.net`)** và **Nhập Playlist** (chỉ gọi HTTPS tới danh sách host Spotify/Apple/Deezer/Tidal/Amazon/Resso cho phép, kiểm tra redirect từng chặng, timeout 15s, giới hạn 2 MiB) chạy qua HTTP client tách biệt hoàn toàn không gửi kèm `Origin`/`Referer`/token SoundCloud và chỉ kích hoạt khi người dùng sử dụng. Xem chi tiết tại [`SECURITY.md`](SECURITY.md#3-complete-outbound-network-inventory).
+- **Minh bạch kết nối mạng:** MotlySCL **không chứa telemetry, không gửi báo cáo lỗi ngầm, không tự động cập nhật nền hay tự tải file thực thi ngầm, và không tải công cụ media bên ngoài**. Luồng âm thanh và `/resolve` (đã khóa allowlist HTTPS) chỉ kết nối tới hệ thống chính thức của SoundCloud (cùng cổng OAuth bạn chọn nếu dùng đăng nhập 1-click Browser Allow). Tính năng **Lời bài hát (`https://lrclib.net`)** và **Nhập Playlist** (chỉ gọi HTTPS tới danh sách host Spotify/Apple/Deezer/Tidal/Amazon/Resso cho phép, kiểm tra redirect từng chặng, timeout 15s, giới hạn 2 MiB) chỉ kích hoạt khi người dùng thao tác và không gửi token SoundCloud. Tính năng **Kiểm tra cập nhật 1 lần** gửi tối đa 1 request `HEAD` 0-byte tới `https://github.com/motly-suana/MotlySCL/releases/latest` lúc mở app (có thể tắt trong **Cài đặt → Giới thiệu**) hoặc khi bấm tay, giải phóng client ngay lập tức và mở trang GitHub Release trên trình duyệt. Lịch sử nghe (`recent_history.json`, tối đa 50 bài) chỉ lưu cục bộ trên máy. Xem chi tiết tại [`SECURITY.md`](SECURITY.md#3-complete-outbound-network-inventory).
 - **Mã hóa token cục bộ (`Windows DPAPI`):** Trên Windows, `oauth_token` và `oauth_session_id` trong `config.json` được tự động mã hóa khi lưu trữ bằng **Windows DPAPI** (`CryptProtectData` với cờ `CRYPTPROTECT_UI_FORBIDDEN`, định dạng `dpapi:v1:`) gắn chặt với tài khoản người dùng Windows hiện tại.
 
 ---
@@ -153,14 +154,14 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Hiển thị bài đang nghe, ảnh bìa và thời gian thực lên Discord cùng hỗ trợ scrobble tùy chọn.
 - [ ] **Chế độ Mini Player & Tùy biến phím tắt toàn cục:** [x] Đã có Miniplayer thu gọn nổi trên màn hình (`Ctrl+M`); [ ] phần gán lại phím tắt toàn cục trong Settings đang phát triển tiếp.
 
-### `v1.8` — Mở rộng gói cài đặt, macOS & Opt-in Updater
+### `v1.8` — Mở rộng gói cài đặt, macOS & Trải nghiệm cập nhật
 - [ ] **Gói `.deb` / `.rpm` cho Linux:** Đóng gói cài đặt distro song song với bản `x86_64.AppImage` hiện có.
 - [ ] **Bản macOS (`.app` Universal):** Hỗ trợ thanh menu, macOS Keychain và phím media chuẩn `MPNowPlayingInfoCenter`.
-- [ ] **Thông báo cập nhật tùy chọn (Opt-in):** Kiểm tra phiên bản mới từ GitHub Releases ngay trong mục About khi người dùng bật.
+- [x] **Thông báo cập nhật 1 lần (`v1.7.7`):** Hiện thẻ báo bản mới ở thanh bên & mục **Giới thiệu** bằng đúng 1 yêu cầu `HEAD` 0-byte khi mở app (tùy chọn bật/tắt) hoặc bấm kiểm tra thủ công (không chạy ngầm, không tự tải `.exe`).
 
 ### `v1.9` — Trình phát nâng cao, Lưu Offline & Lời bài hát
-- [ ] **Gapless Playback, Crossfade & Chuẩn hóa âm lượng:** Nạp trước bài kế tiếp phát liền mạch không ngắt quãng, chuyển bài mượt crossfade, cân bằng âm lượng ReplayGain / EBU R128, lặp đoạn A-B và hẹn giờ tắt (Sleep Timer).
-- [ ] **Chỉnh sửa Playlist, Kéo thả Queue & Nghe Offline:** Kéo thả sắp xếp hàng đợi/playlist, ghim playlist ra sidebar, đổi ảnh bìa playlist và tải/đồng bộ Likes & Playlists nghe ngoại tuyến.
+- [x] **Crossfade, AutoMix căn nhịp, Chuẩn hóa âm lượng, Lặp A–B & Sleep Timer (`v1.7.7`):** Chuyển bài mượt đều năng lượng + căn nhịp BPM (`AutoMix`), cân bằng âm lượng `-14 dBFS` chống vỡ tiếng, lặp đoạn A–B trên thanh tua và hẹn giờ tắt nhạc giảm âm êm ái.
+- [ ] **Quản lý Hàng đợi & Nghe Offline:** [x] Đã có Lịch sử nghe gần đây (`recent_history.json`), *Phát tiếp theo* và đẩy lên/xuống hàng đợi ở `v1.7.7`; [ ] kéo thả sắp xếp playlist, ghim playlist ra sidebar và tải lưu nghe ngoại tuyến đang phát triển tiếp.
 - [ ] **Lời bài hát đồng bộ (`LRCLib`) & Visualizer âm thanh:** [x] Đã có lyric đồng bộ thời gian thực `LRCLib` ở Now Playing; [ ] thanh phổ tần số GPU nhẹ đang phát triển tiếp.
 
 ### `v2.0` — Khám phá âm nhạc, Theme Engine & Hệ sinh thái mở
@@ -175,12 +176,17 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 | Phím tắt | Chức năng |
 | :--- | :--- |
 | `Space` | Phát / Tạm dừng |
+| `Mũi tên trái / phải` hoặc `J` / `L` | Tua lùi / tiến 5 giây |
+| `Ctrl + Mũi tên phải / trái` | Bài tiếp theo / Bài trước (hoặc phát lại từ đầu nếu quá 3 giây) |
+| `M` | Tắt / Bật tiếng |
+| `Lăn chuột lên thanh âm lượng` | Tăng / Giảm âm lượng `±5%` |
+| `Ctrl + V` | Dán & mở thẳng liên kết SoundCloud |
+| `Chuột phải vào bài hát` | Phát tiếp theo, Đẩy lên/xuống, Sao chép link, Xem nghệ sĩ, Thích |
 | `Ctrl + M` | Bật / tắt Miniplayer nổi |
-| `Ctrl + Mũi tên phải` | Bài tiếp theo |
-| `Ctrl + Mũi tên trái` | Bài trước (hoặc phát lại từ đầu nếu quá 3 giây) |
 | `Ctrl + F` | Trỏ nhanh vào thanh tìm kiếm |
 | `Ctrl + +` / `-` / `0` | Phóng to / Thu nhỏ / Đặt lại tỷ lệ giao diện |
-| `Esc` | Đóng màn hình Now Playing / Thoát Miniplayer |
+| `?` hoặc `Ctrl + /` | Bật / tắt bảng phím tắt |
+| `Esc` | Đóng cửa sổ nổi / Đóng Now Playing / Thoát Miniplayer |
 | Phím Media phần cứng | Phát, Tạm dừng, Bài sau, Bài trước, Tua (hoạt động cả khi ẩn xuống khay hệ thống) |
 
 ---

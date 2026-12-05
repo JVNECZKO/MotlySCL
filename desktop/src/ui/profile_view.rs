@@ -61,11 +61,13 @@ pub struct ProfileViewAction {
     pub play_shuffled_list: Option<Vec<Track>>,
     pub toggle_like: Option<(u64, bool)>,
     pub enqueue_track: Option<Track>,
+    pub play_next_track: Option<Track>,
     pub open_artist: Option<u64>,
     pub open_playlist: Option<Playlist>,
     pub play_playlist: Option<Playlist>,
     pub close_playlist: bool,
     pub open_external: Option<String>,
+    pub copy_track_link: Option<String>,
 }
 
 pub fn format_compact_count(n: u64) -> String {
@@ -231,6 +233,8 @@ pub fn render_profile_view(ui: &mut Ui, props: ProfileViewProps<'_>) -> ProfileV
         }
         action.toggle_like = d.toggle_like;
         action.enqueue_track = d.enqueue_track;
+        action.play_next_track = d.play_next_track;
+        action.copy_track_link = d.copy_track_link;
         if let Some(aid) = d.open_artist {
             if props.profile.is_some_and(|p| p.id == aid) {
                 action.close_playlist = true;
@@ -749,6 +753,12 @@ fn render_profile_track_list(
                 }
                 if r.enqueue {
                     action.enqueue_track = Some(t.clone());
+                }
+                if r.play_next {
+                    action.play_next_track = Some(t.clone());
+                }
+                if r.copy_link {
+                    action.copy_track_link = t.permalink_url.clone();
                 }
                 if let Some(aid) = r.open_artist {
                     action.open_artist = Some(aid);

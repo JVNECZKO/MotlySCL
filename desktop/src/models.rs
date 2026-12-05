@@ -352,5 +352,18 @@ pub enum AppEvent {
         auth_gen: u64,
         error: String,
     },
+    TrackCrossfaded {
+        queue_index: usize,
+        track_id: u64,
+        generation: u64,
+        quality: StreamQuality,
+    },
+    UrlResolved(crate::api::catalog::ResolvedSoundCloudUrl),
+    UrlResolveFailed(String),
+    SleepTimerTriggered,
+    UpdateCheckFinished {
+        manual: bool,
+        result: Result<Option<crate::updater::UpdateInfo>, String>,
+    },
     AudioEnded,
 }

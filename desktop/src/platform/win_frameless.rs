@@ -1,0 +1,240 @@
+//! Native Windows borderless DWM animation & aero-snap window framing.
+//!
+//! Preserves standard overlapped window styles (`WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX |
+//! WS_MAXIMIZEBOX | WS_SYSMENU`) while stripping the non-client chrome via `WM_NCCALCSIZE` and a
+//! 1px `DwmExtendFrameIntoClientArea` top margin so Maximize / Restore / Minimize play native
+//! smooth DWM transitions, Windows 11 rounded corners work, and `WM_NCHITTEST` provides
+//! hardware-smooth 8-way edge resizing without manual `SetWindowPos` polling.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::{Mutex, OnceLock};
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows_sys::Win32::UI::Controls::MARGINS;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallWindowProcW, DefWindowProcW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    IsZoomed, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_WNDPROC, GWL_STYLE, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_ERASEBKGND,
+    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WNDPROC, WS_CAPTION, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+};
+
+fn orig_procs() -> &'static Mutex<HashMap<isize, isize>> {
+    static MAP: OnceLock<Mutex<HashMap<isize, isize>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn install_frameless_window(hwnd: *mut c_void) {
+    if hwnd.is_null() {
+        return;
+    }
+    let hw = hwnd as HWND;
+    unsafe {
+        let style = GetWindowLongPtrW(hw, GWL_STYLE);
+        let new_style = (style & !(WS_POPUP as isize))
+            | ((WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)
+                as isize);
+        if new_style != style {
+            SetWindowLongPtrW(hw, GWL_STYLE, new_style);
+        }
+
+        let margins = MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 1,
+            cyBottomHeight: 0,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hw, &margins);
+
+        let corner_pref = DWMWCP_ROUND as u32;
+        let _ = DwmSetWindowAttribute(
+            hw,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner_pref as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+
+        let key = hwnd as isize;
+        let should_subclass = {
+            let guard = orig_procs().lock().unwrap_or_else(|e| e.into_inner());
+            !guard.contains_key(&key)
+        };
+        if should_subclass {
+            let proc_addr = frameless_wndproc as *const () as usize as isize;
+            let prev = SetWindowLongPtrW(hw, GWLP_WNDPROC, proc_addr);
+            if prev != 0 && prev != proc_addr {
+                let mut guard = orig_procs().lock().unwrap_or_else(|e| e.into_inner());
+                guard.insert(key, prev);
+            }
+        }
+
+        SetWindowPos(
+            hw,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+pub fn set_maximized(hwnd: *mut c_void, want_max: bool) {
+    if hwnd.is_null() {
+        return;
+    }
+    let hw = hwnd as HWND;
+    unsafe {
+        let currently_max = IsZoomed(hw) != 0;
+        if currently_max == want_max {
+            return;
+        }
+        ShowWindow(hw, if want_max { SW_MAXIMIZE } else { SW_RESTORE });
+    }
+}
+
+pub fn minimize(hwnd: *mut c_void) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        ShowWindow(hwnd as HWND, SW_MINIMIZE);
+    }
+}
+
+pub fn is_maximized(hwnd: *mut c_void) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe { IsZoomed(hwnd as HWND) != 0 }
+}
+
+unsafe fn call_orig(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let prev = orig_procs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(hwnd as isize))
+        .copied()
+        .unwrap_or(0);
+    if prev != 0 {
+        let proc_fn: WNDPROC = std::mem::transmute::<isize, WNDPROC>(prev);
+        CallWindowProcW(proc_fn, hwnd, msg, wparam, lparam)
+    } else {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+unsafe extern "system" fn frameless_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_NCCALCSIZE => {
+            if wparam != 0 && lparam != 0 {
+                let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
+                if IsZoomed(hwnd) != 0 {
+                    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut mi = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        rcMonitor: RECT {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        },
+                        rcWork: RECT {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        },
+                        dwFlags: 0,
+                    };
+                    if GetMonitorInfoW(monitor, &mut mi) != 0 {
+                        params.rgrc[0] = mi.rcWork;
+                        if mi.rcWork.left == mi.rcMonitor.left
+                            && mi.rcWork.top == mi.rcMonitor.top
+                            && mi.rcWork.right == mi.rcMonitor.right
+                            && mi.rcWork.bottom == mi.rcMonitor.bottom
+                        {
+                            params.rgrc[0].bottom -= 1;
+                        }
+                    }
+                }
+                return 0;
+            }
+            call_orig(hwnd, msg, wparam, lparam)
+        }
+        WM_NCHITTEST => {
+            let hit = call_orig(hwnd, msg, wparam, lparam);
+            if hit == HTCLIENT as isize && IsZoomed(hwnd) == 0 {
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if GetWindowRect(hwnd, &mut rc) != 0 {
+                    let x = (lparam & 0xFFFF) as i16 as i32;
+                    let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                    let border = (GetSystemMetrics(SM_CXSIZEFRAME)
+                        + GetSystemMetrics(SM_CXPADDEDBORDER))
+                    .clamp(6, 10);
+                    let corner = border * 2;
+                    let left = x >= rc.left && x < rc.left + border;
+                    let right = x <= rc.right && x >= rc.right - border;
+                    let top = y >= rc.top && y < rc.top + border;
+                    let bottom = y <= rc.bottom && y >= rc.bottom - border;
+                    let near_left = x < rc.left + corner;
+                    let near_right = x >= rc.right - corner;
+                    let near_top = y < rc.top + corner;
+                    let near_bottom = y >= rc.bottom - corner;
+
+                    return match (left, right, top, bottom) {
+                        (true, _, true, _) => HTTOPLEFT as isize,
+                        (_, true, true, _) => HTTOPRIGHT as isize,
+                        (true, _, _, true) => HTBOTTOMLEFT as isize,
+                        (_, true, _, true) => HTBOTTOMRIGHT as isize,
+                        (true, _, _, _) if near_top => HTTOPLEFT as isize,
+                        (true, _, _, _) if near_bottom => HTBOTTOMLEFT as isize,
+                        (_, true, _, _) if near_top => HTTOPRIGHT as isize,
+                        (_, true, _, _) if near_bottom => HTBOTTOMRIGHT as isize,
+                        (_, _, true, _) if near_left => HTTOPLEFT as isize,
+                        (_, _, true, _) if near_right => HTTOPRIGHT as isize,
+                        (_, _, _, true) if near_left => HTBOTTOMLEFT as isize,
+                        (_, _, _, true) if near_right => HTBOTTOMRIGHT as isize,
+                        (true, _, _, _) => HTLEFT as isize,
+                        (_, true, _, _) => HTRIGHT as isize,
+                        (_, _, true, _) => HTTOP as isize,
+                        (_, _, _, true) => HTBOTTOM as isize,
+                        _ => hit,
+                    };
+                }
+            }
+            hit
+        }
+        WM_ERASEBKGND => 1,
+        WM_NCDESTROY => {
+            let res = call_orig(hwnd, msg, wparam, lparam);
+            orig_procs()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&(hwnd as isize));
+            res
+        }
+        _ => call_orig(hwnd, msg, wparam, lparam),
+    }
+}

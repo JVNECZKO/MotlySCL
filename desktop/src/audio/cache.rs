@@ -11,7 +11,8 @@ use crate::models::StreamQuality;
 
 const MIN_AUDIO_SIZE: u64 = 8192;
 const AUDIO_SNIFF_LEN: usize = 16;
-const WRITE_BUF_CAPACITY: usize = 64 * 1024;
+const WRITE_BUF_CAPACITY: usize = 256 * 1024;
+const STARTUP_FLUSH_BYTES: u64 = 192 * 1024;
 const READ_STALL_LIMIT: Duration = Duration::from_secs(25);
 
 const STATE_RUNNING: u8 = 0;
@@ -276,13 +277,19 @@ pub fn register_live(track_id: u64, part_path: PathBuf) -> LiveGuard {
 pub struct GrowingReader {
     file: File,
     pos: u64,
+    file_pos: u64,
     live: Arc<LiveDownload>,
 }
 
 impl GrowingReader {
     pub fn open(live: Arc<LiveDownload>) -> io::Result<Self> {
         let file = File::open(&live.part_path)?;
-        Ok(Self { file, pos: 0, live })
+        Ok(Self {
+            file,
+            pos: 0,
+            file_pos: 0,
+            live,
+        })
     }
 
     fn wait_for(&self, want: u64) -> io::Result<u64> {
@@ -327,9 +334,13 @@ impl Read for GrowingReader {
             return Ok(0);
         }
         let max_read = buf.len().min((have - self.pos) as usize);
-        self.file.seek(SeekFrom::Start(self.pos))?;
+        if self.file_pos != self.pos {
+            self.file.seek(SeekFrom::Start(self.pos))?;
+            self.file_pos = self.pos;
+        }
         let n = self.file.read(&mut buf[..max_read])?;
         self.pos += n as u64;
+        self.file_pos = self.pos;
         Ok(n)
     }
 }
@@ -376,11 +387,11 @@ impl Seek for GrowingReader {
     }
 }
 
-/// Streams HTTP audio chunks straight into a 64 KB `BufWriter` on disk and notifies
-/// `LiveDownload`, avoiding whole-file RAM buffers.
+/// Streams HTTP audio chunks through a 256 KB `BufWriter` on disk and notifies
+/// `LiveDownload`, avoiding whole-file RAM buffers and per-chunk flush storms.
 pub struct DiskStreamSink {
     part_path: PathBuf,
-    writer: Mutex<Option<BufWriter<File>>>,
+    writer: Mutex<Option<(BufWriter<File>, usize)>>,
     live: Arc<LiveDownload>,
     written_bytes: AtomicU64,
     sniff: Mutex<Vec<u8>>,
@@ -395,20 +406,52 @@ impl DiskStreamSink {
             File::create(&part_path).map_err(|e| format!("Failed to create part file: {e}"))?;
         Ok(Self {
             part_path,
-            writer: Mutex::new(Some(BufWriter::with_capacity(WRITE_BUF_CAPACITY, file))),
+            writer: Mutex::new(Some((BufWriter::with_capacity(WRITE_BUF_CAPACITY, file), 0))),
             live,
             written_bytes: AtomicU64::new(0),
             sniff: Mutex::new(Vec::with_capacity(AUDIO_SNIFF_LEN)),
         })
     }
 
-    pub fn finalize_to(&self, final_path: &Path) -> Result<(), String> {
-        {
+    /// Flushes any remaining buffered bytes in `BufWriter` and notifies waiting readers.
+    pub fn flush_remaining(&self) -> Result<(), String> {
+        let flushed = {
             let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(mut w) = guard.take() {
+            let Some((ref mut writer, ref mut pending)) = *guard else {
+                return Ok(());
+            };
+            if *pending == 0 {
+                return Ok(());
+            }
+            writer
+                .flush()
+                .map_err(|e| format!("Disk cache flush failed: {e}"))?;
+            let n = *pending as u64;
+            *pending = 0;
+            n
+        };
+        if flushed > 0 {
+            self.written_bytes.fetch_add(flushed, Ordering::AcqRel);
+            self.live.add_written(flushed);
+        }
+        Ok(())
+    }
+
+    pub fn finalize_to(&self, final_path: &Path) -> Result<(), String> {
+        let tail_flushed = {
+            let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((mut w, pending)) = guard.take() {
                 w.flush()
                     .map_err(|e| format!("Flush before finalize failed: {e}"))?;
+                pending as u64
+            } else {
+                0
             }
+        };
+        if tail_flushed > 0 {
+            self.written_bytes
+                .fetch_add(tail_flushed, Ordering::AcqRel);
+            self.live.add_written(tail_flushed);
         }
         if self.live.is_aborted() {
             let _ = fs::remove_file(&self.part_path);
@@ -427,9 +470,12 @@ impl DiskStreamSink {
             return Ok(());
         }
         if fs::rename(&self.part_path, final_path).is_err() {
-            // If an active GrowingReader on Windows still holds part_path open, copy instead.
-            fs::copy(&self.part_path, final_path)
-                .map_err(|e| format!("Failed to commit cached track: {e}"))?;
+            // If an active GrowingReader on Windows still holds `part_path` open, create a
+            // zero-copy NTFS hard link first instead of duplicating the entire 5–20 MB file.
+            if fs::hard_link(&self.part_path, final_path).is_err() {
+                fs::copy(&self.part_path, final_path)
+                    .map_err(|e| format!("Failed to commit cached track: {e}"))?;
+            }
             let _ = fs::remove_file(&self.part_path);
         }
         mark_used(final_path);
@@ -457,7 +503,7 @@ impl StreamSink for DiskStreamSink {
     fn on_reset(&self) {
         let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(file) = File::create(&self.part_path) {
-            *guard = Some(BufWriter::with_capacity(WRITE_BUF_CAPACITY, file));
+            *guard = Some((BufWriter::with_capacity(WRITE_BUF_CAPACITY, file), 0));
         }
         self.written_bytes.store(0, Ordering::Release);
         self.sniff.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -478,21 +524,35 @@ impl StreamSink for DiskStreamSink {
                 sniff.extend_from_slice(&bytes[..take]);
             }
         }
-        {
+        let flushed = {
             let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-            let writer = guard
+            let (writer, pending) = guard
                 .as_mut()
                 .ok_or_else(|| "Stream writer already closed".to_string())?;
             writer
                 .write_all(bytes)
                 .map_err(|e| format!("Disk cache write failed: {e}"))?;
-            writer
-                .flush()
-                .map_err(|e| format!("Disk cache flush failed: {e}"))?;
+            *pending += bytes.len();
+
+            let already_flushed = self.written_bytes.load(Ordering::Acquire);
+            let need_flush = already_flushed < STARTUP_FLUSH_BYTES
+                || *pending >= WRITE_BUF_CAPACITY
+                || is_stream_waiting();
+            if need_flush {
+                writer
+                    .flush()
+                    .map_err(|e| format!("Disk cache flush failed: {e}"))?;
+                let n = *pending as u64;
+                *pending = 0;
+                n
+            } else {
+                0
+            }
+        };
+        if flushed > 0 {
+            self.written_bytes.fetch_add(flushed, Ordering::AcqRel);
+            self.live.add_written(flushed);
         }
-        self.written_bytes
-            .fetch_add(bytes.len() as u64, Ordering::AcqRel);
-        self.live.add_written(bytes.len() as u64);
         Ok(())
     }
 }
@@ -824,6 +884,41 @@ mod tests {
             !is_stream_waiting(),
             "RAII waiting guard must clear on exit"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batched_sink_flushes_after_startup_threshold_and_commits_cleanly() {
+        let _guard = WAITING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("batched");
+        let part = dir.join("batched.part");
+        let final_path = dir.join("track_777.audio");
+        let guard = register_live(777, part.clone());
+        let sink = DiskStreamSink::create(part, guard.live.clone()).unwrap();
+
+        // Feed 220 KB in startup (flushed immediately) + 280 KB beyond threshold in 8 KB chunks.
+        let total = 500 * 1024;
+        let mut blob = vec![0u8; total];
+        blob[..4].copy_from_slice(b"OggS");
+        for (i, b) in blob[4..].iter_mut().enumerate() {
+            *b = ((i * 13) % 251) as u8;
+        }
+        sink.on_start(total as u64);
+        for chunk in blob.chunks(8192) {
+            sink.on_chunk(chunk).unwrap();
+        }
+        sink.flush_remaining().unwrap();
+        assert_eq!(guard.live.written(), total as u64);
+
+        let mut reader = GrowingReader::open(guard.live.clone()).unwrap();
+        guard.complete();
+        sink.finalize_to(&final_path).unwrap();
+
+        let mut read_back = Vec::new();
+        reader.read_to_end(&mut read_back).unwrap();
+        assert_eq!(read_back, blob);
+        assert_eq!(fs::read(&final_path).unwrap(), blob);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

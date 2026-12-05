@@ -686,10 +686,14 @@ pub fn quality_pill(
 #[derive(Default)]
 pub struct TrackRowAction {
     pub play: bool,
+    pub play_next: bool,
     pub toggle_like: bool,
     pub enqueue: bool,
     pub remove: bool,
+    pub move_up: bool,
+    pub move_down: bool,
     pub open_artist: Option<u64>,
+    pub copy_link: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -948,6 +952,56 @@ pub fn track_row(
     if row_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    row_resp.context_menu(|ui| {
+        ui.set_min_width(188.0);
+        if ui.button(s.ctx_play_now).clicked() {
+            act.play = true;
+            ui.close();
+        }
+        if ui.button(s.ctx_play_next).clicked() {
+            act.play_next = true;
+            ui.close();
+        }
+        if show_remove {
+            if ui.button(s.ctx_move_up).clicked() {
+                act.move_up = true;
+                ui.close();
+            }
+            if ui.button(s.ctx_move_down).clicked() {
+                act.move_down = true;
+                ui.close();
+            }
+            if ui.button(s.remove_from_queue_tip).clicked() {
+                act.remove = true;
+                ui.close();
+            }
+        } else if ui.button(s.add_to_queue_tip).clicked() {
+            act.enqueue = true;
+            ui.close();
+        }
+        ui.separator();
+        let like_lbl = if track.liked {
+            s.unlike_track_tip
+        } else {
+            s.like_track_tip
+        };
+        if ui.button(like_lbl).clicked() {
+            act.toggle_like = true;
+            ui.close();
+        }
+        if let Some(aid) = track.artist_id.filter(|&id| id > 0) {
+            if ui.button(s.ctx_view_artist).clicked() {
+                act.open_artist = Some(aid);
+                ui.close();
+            }
+        }
+        if track.permalink_url.as_deref().is_some_and(|u| !u.is_empty())
+            && ui.button(s.ctx_copy_link).clicked()
+        {
+            act.copy_link = true;
+            ui.close();
+        }
+    });
 
     act
 }
@@ -1056,7 +1110,9 @@ pub struct PlaylistDetailAction {
     pub play_track_at: Option<(usize, Vec<Track>)>,
     pub toggle_like: Option<(u64, bool)>,
     pub enqueue_track: Option<Track>,
+    pub play_next_track: Option<Track>,
     pub open_artist: Option<u64>,
+    pub copy_track_link: Option<String>,
 }
 
 /// Shared Playlist / Album detail hero and scrollable tracklist view.
@@ -1223,6 +1279,12 @@ pub fn render_playlist_detail(
                 }
                 if r.enqueue {
                     act.enqueue_track = Some(t.clone());
+                }
+                if r.play_next {
+                    act.play_next_track = Some(t.clone());
+                }
+                if r.copy_link {
+                    act.copy_track_link = t.permalink_url.clone();
                 }
                 if let Some(aid) = r.open_artist {
                     act.open_artist = Some(aid);

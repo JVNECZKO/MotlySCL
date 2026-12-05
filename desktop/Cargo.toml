@@ -1,6 +1,6 @@
 [package]
 name = "motly-scl"
-version = "1.7.6"
+version = "1.7.7"
 edition = "2021"
 license = "GPL-3.0"
 repository = "https://github.com/motly-suana/MotlySCL"
@@ -54,10 +54,13 @@ souvlaki = "0.8"
 tray-icon = { version = "0.21", default-features = false }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
   "Win32_Security_Cryptography",
   "Win32_System_Com",
   "Win32_System_ProcessStatus",
   "Win32_System_Threading",
+  "Win32_UI_Controls",
   "Win32_UI_WindowsAndMessaging",
 ] }
 

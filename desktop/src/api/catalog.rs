@@ -4,8 +4,40 @@ use reqwest::Method;
 use serde::Deserialize;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::api::users::{map_user_profile, FullUserDto};
 use crate::api::{SoundCloudClient, SC_API_V2};
-use crate::models::{Playlist, Track};
+use crate::models::{Playlist, Track, UserProfile};
+
+/// Validated result returned when resolving a pasted SoundCloud URL.
+#[derive(Debug, Clone)]
+pub enum ResolvedSoundCloudUrl {
+    Track(Track),
+    Playlist(Playlist),
+    User(UserProfile),
+}
+
+/// Strictly validates that `raw` is an HTTPS SoundCloud URL safe to pass to `/resolve`.
+pub fn is_soundcloud_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    matches!(
+        parsed.host_str(),
+        Some(
+            "soundcloud.com"
+                | "www.soundcloud.com"
+                | "m.soundcloud.com"
+                | "on.soundcloud.com"
+        )
+    )
+}
 
 /// Normalizes text to Unicode NFC so Vietnamese combining diacritics render
 /// cleanly on precomposed glyphs in `egui` without drifting off base letters.
@@ -661,6 +693,55 @@ impl SoundCloudClient {
             .collect();
         Ok(tracks)
     }
+
+    /// Resolves any validated HTTPS SoundCloud link (track, playlist/album, or artist profile)
+    /// into native domain structs via `api-v2/resolve`.
+    pub async fn resolve_soundcloud_url(
+        &self,
+        raw_url: &str,
+    ) -> Result<ResolvedSoundCloudUrl, String> {
+        let trimmed = raw_url.trim();
+        if !is_soundcloud_url(trimmed) {
+            return Err("Not a supported https://soundcloud.com URL".to_string());
+        }
+        let endpoint = format!(
+            "{SC_API_V2}/resolve?url={}",
+            urlencoding::encode(trimmed)
+        );
+        let val: serde_json::Value = self.api_request_json(Method::GET, &endpoint).await?;
+        let kind = val.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+        match kind {
+            "track" => {
+                let dto: RawTrackDto = serde_json::from_value(val)
+                    .map_err(|e| format!("Failed to parse resolved track: {e}"))?;
+                map_raw_track(dto, false)
+                    .map(ResolvedSoundCloudUrl::Track)
+                    .ok_or_else(|| "Resolved track is unavailable".to_string())
+            }
+            "playlist" => {
+                let dto: RawPlaylistDto = serde_json::from_value(val)
+                    .map_err(|e| format!("Failed to parse resolved playlist: {e}"))?;
+                let mut pls = map_playlists_from_dtos(vec![(dto, false)]);
+                let Some(mut pl) = pls.pop() else {
+                    return Err("Resolved playlist is empty".to_string());
+                };
+                if pl.tracks.len() < pl.track_count {
+                    if let Ok(full_tracks) = self.fetch_playlist_tracks(pl.id).await {
+                        if !full_tracks.is_empty() {
+                            pl.tracks = full_tracks;
+                        }
+                    }
+                }
+                Ok(ResolvedSoundCloudUrl::Playlist(pl))
+            }
+            "user" => {
+                let dto: FullUserDto = serde_json::from_value(val)
+                    .map_err(|e| format!("Failed to parse resolved artist profile: {e}"))?;
+                Ok(ResolvedSoundCloudUrl::User(map_user_profile(dto, false)))
+            }
+            other => Err(format!("Unsupported SoundCloud link type: {other}")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -728,5 +809,16 @@ mod tests {
 
         assert!(map_raw_track(preview_dto, false).unwrap().is_go_plus);
         assert!(map_raw_track(blocked_dto, false).unwrap().is_go_plus);
+    }
+
+    #[test]
+    fn soundcloud_url_validator_allows_https_sc_and_blocks_ssrf_targets() {
+        assert!(is_soundcloud_url("https://soundcloud.com/artist/track-name"));
+        assert!(is_soundcloud_url("https://www.soundcloud.com/artist/sets/mix"));
+        assert!(is_soundcloud_url("https://on.soundcloud.com/abc123"));
+        assert!(!is_soundcloud_url("http://soundcloud.com/artist/track"));
+        assert!(!is_soundcloud_url("https://evil.com/soundcloud.com/a"));
+        assert!(!is_soundcloud_url("https://127.0.0.1/tracks/1"));
+        assert!(!is_soundcloud_url("not a url"));
     }
 }

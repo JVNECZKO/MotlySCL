@@ -165,7 +165,7 @@ pub(crate) async fn try_stream_oauth_endpoint(
         for (q_str, default_quality) in tiers {
             let url = format!("{host}/tracks/{urn_encoded}/stream?{q_str}");
             let Ok(resp) = sc
-                .no_redirect_http
+                .no_redirect_http_client()
                 .get(&url)
                 .header("x-session-id", &sid)
                 .timeout(Duration::from_secs(8))

@@ -3,9 +3,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(target_os = "windows"))]
+use egui::{CursorIcon, ResizeDirection};
 use egui::{
-    pos2, vec2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, ResizeDirection, Sense, Stroke,
-    StrokeKind, Ui, ViewportCommand,
+    pos2, vec2, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    ViewportCommand,
 };
 
 use crate::i18n::{tr, Language};
@@ -25,7 +27,9 @@ pub const TITLEBAR_HEIGHT: f32 = 54.0;
 const BTN_W: f32 = 36.0;
 const BTN_H: f32 = 28.0;
 const BTN_GAP: f32 = 3.0;
+#[cfg(not(target_os = "windows"))]
 const EDGE: f32 = 8.0;
+#[cfg(not(target_os = "windows"))]
 const CORNER: f32 = 20.0;
 
 /// Width reserved at the top-right corner for the 3 custom window control buttons.
@@ -215,10 +219,15 @@ pub fn render_window_controls(ctx: &egui::Context, frameless: bool, lang: Langua
 }
 
 /// Invisible 8-way resize hit borders around a frameless window (disabled when maximized).
+/// On Windows, `win_frameless::frameless_wndproc` handles native `WM_NCHITTEST` border resizing
+/// and Aero Snap directly so cursor icons never flicker or fight.
+#[cfg_attr(target_os = "windows", allow(unused_variables))]
 pub fn handle_resize_edges(ctx: &egui::Context, frameless: bool) {
-    if !frameless {
-        return;
-    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if !frameless {
+            return;
+        }
     if is_window_maximized() {
         return;
     }
@@ -267,8 +276,9 @@ pub fn handle_resize_edges(ctx: &egui::Context, frameless: bool) {
             ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::ResizeNeSw,
         };
         ctx.set_cursor_icon(cursor);
-        if ctx.input(|i| i.pointer.primary_pressed()) {
-            ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+            }
         }
     }
 }

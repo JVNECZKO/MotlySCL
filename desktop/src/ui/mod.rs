@@ -6,6 +6,7 @@ pub mod login_view;
 pub mod main_view;
 pub mod miniplayer;
 pub mod now_playing;
+pub mod overlays;
 pub mod performance_view;
 pub mod player_bar;
 pub mod profile_view;
@@ -24,6 +25,7 @@ use crossbeam_channel::{Receiver, Sender};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
+use crate::api::catalog::{is_soundcloud_url, ResolvedSoundCloudUrl};
 use crate::api::importer::{
     extract_playlist_seeds, load_imported_playlists, match_seeds_on_soundcloud,
     save_imported_playlists,
@@ -34,16 +36,20 @@ use crate::api::oauth_login::{
 };
 use crate::api::{SoundCloudClient, MOTLY_AUTH_API_HOST};
 use crate::artwork::{ArtworkCache, ArtworkPalette};
+use crate::audio::headless::compute_next_track_hint;
 use crate::audio::{
     list_output_devices, AudioEngine, EqParams, HeadlessController, MediaAction, MediaController,
     PlayTrackRequest,
 };
 use crate::config::{
     extract_smart_token, normalize_oauth_token, AppConfig, ArtworkMode, BackdropStyle,
+    TransitionMode,
 };
+use crate::history::{load_recent_history, record_recent_track, save_recent_history};
 use crate::i18n::{
     added_to_queue_toast, audio_output_toast, cleared_cache_toast, imported_playlist_toast,
-    playback_failed_toast, signed_in_oauth_toast, signed_in_toast, tr,
+    play_next_toast, playback_failed_toast, signed_in_oauth_toast, signed_in_toast, tr,
+    update_available_label,
 };
 use crate::models::{
     AppEvent, LoginBrowserTab, NavTab, Playlist, ProfileTab, RepeatMode, SearchMode, SettingsTab,
@@ -53,6 +59,10 @@ use crate::platform::{NativeApp, TrayAction, TrayController};
 use crate::ui::backdrop::DynamicBackdrop;
 use crate::ui::main_view::{render_main_view, LikesFilterCache, MainViewProps};
 use crate::ui::miniplayer::{render_miniplayer, MiniplayerProps};
+use crate::ui::overlays::{
+    render_queue_drawer, render_quick_audio_popover, render_shortcuts_modal, QueueDrawerProps,
+    QuickAudioProps,
+};
 use crate::ui::player_bar::{render_player_bar, PlayerBarProps};
 use crate::ui::sidebar::{render_sidebar, SidebarProps};
 use crate::ui::theme::{
@@ -63,6 +73,7 @@ use crate::ui::theme::{
 };
 use crate::ui::titlebar::{handle_resize_edges, render_window_controls};
 use crate::ui::widgets::{ambient_backdrop, soft_shadow};
+use crate::updater::{check_latest_release_once, UpdateInfo};
 
 const SEARCH_PAGE_SIZE: usize = 25;
 const TOAST_LIFETIME_SECS: f64 = 4.0;
@@ -193,6 +204,16 @@ pub struct MotlyApp {
 
     queue: Vec<Track>,
     queue_index: Option<usize>,
+    recent_history: Vec<Track>,
+    queue_drawer_open: bool,
+    queue_drawer_recent_tab: bool,
+    queue_page_recent_tab: bool,
+    quick_audio_open: bool,
+    shortcuts_open: bool,
+    url_resolve_busy: bool,
+    available_update: Option<UpdateInfo>,
+    update_check_busy: bool,
+    update_status_msg: Option<String>,
     shuffle: bool,
     repeat: RepeatMode,
     current_quality: Option<StreamQuality>,
@@ -201,6 +222,7 @@ pub struct MotlyApp {
     drag_seek_secs: Option<f64>,
     muted_restore: Option<f32>,
     last_media_playing: Option<bool>,
+    last_tray_state: Option<(Option<u64>, bool)>,
 
     // Backdrop & accent animation state
     accent_color: egui::Color32,
@@ -294,6 +316,13 @@ impl MotlyApp {
             window_hidden.clone(),
             wake_ui.clone(),
         );
+        if config.enable_dsp {
+            audio.set_transition_config(config.transition_mode, config.transition_secs);
+            audio.set_normalize_volume(config.normalize_volume);
+        } else {
+            audio.set_transition_config(TransitionMode::Off, config.transition_secs);
+            audio.set_normalize_volume(false);
+        }
         // Share SoundCloudClient's standalone media client (avoids duplicate TLS cert stores
         // and keeps SoundCloud Origin/Referer headers off third-party hosts).
         let mut artwork = ArtworkCache::new(rt.clone(), client.media_http_client(), window_hidden.clone());
@@ -333,6 +362,7 @@ impl MotlyApp {
         set_backdrop_effects_enabled(config.enable_backdrop_effects);
         let imported_playlists = load_imported_playlists(&cfg_path);
         let initial_playlists = imported_playlists.clone();
+        let recent_history = load_recent_history(&cfg_path);
         let cfg_path_str = cfg_path.display().to_string();
         let cache_dir_str = cache_dir.display().to_string();
         let crash_log_path_str = crash_log_path.display().to_string();
@@ -447,6 +477,16 @@ impl MotlyApp {
             import_error: None,
             queue: Vec::new(),
             queue_index: None,
+            recent_history,
+            queue_drawer_open: false,
+            queue_drawer_recent_tab: false,
+            queue_page_recent_tab: false,
+            quick_audio_open: false,
+            shortcuts_open: false,
+            url_resolve_busy: false,
+            available_update: None,
+            update_check_busy: false,
+            update_status_msg: None,
             shuffle: false,
             repeat: RepeatMode::Off,
             current_quality: None,
@@ -455,6 +495,7 @@ impl MotlyApp {
             drag_seek_secs: None,
             muted_restore: None,
             last_media_playing: None,
+            last_tray_state: None,
             accent_color: initial_accent,
             dominant_tint: initial_accent,
             bg_time: 0.0,
@@ -473,8 +514,11 @@ impl MotlyApp {
             app.trigger_discover();
         }
 
+        #[allow(unused_mut)]
+        let mut is_demo = false;
         #[cfg(feature = "demo-capture")]
         if let Some(d) = demo::build_demo(egui_ctx, &mut app.artwork) {
+            is_demo = true;
             app.frameless = true;
             app.user = Some(d.user);
             app.likes_tracks = d.tracks.clone();
@@ -505,6 +549,10 @@ impl MotlyApp {
             }
         }
 
+        if app.config.check_updates_on_startup && !is_demo {
+            app.trigger_update_check(false);
+        }
+
         app
     }
 
@@ -528,6 +576,55 @@ impl MotlyApp {
             self.active_load_gen,
             self.is_buffering,
         );
+        let hint = compute_next_track_hint(
+            &self.queue,
+            self.queue_index,
+            self.repeat,
+            self.config.prefer_hq,
+            self.config.audio_cache_limit_mb,
+            &self.client,
+        );
+        self.audio.set_next_track_hint(hint);
+    }
+
+    fn clear_profile_state(&mut self) {
+        self.profile_load_gen = self.profile_load_gen.wrapping_add(1);
+        self.profile_busy = false;
+        self.profile_tracks_busy = false;
+        self.profile_likes_busy = false;
+        self.profile_follow_busy = false;
+        self.profile_error = None;
+        self.active_profile = None;
+        self.profile_selected_playlist = None;
+        self.profile_tracks_next = None;
+        self.profile_likes_next = None;
+        self.profile_popular.clear();
+        self.profile_popular.shrink_to_fit();
+        self.profile_tracks.clear();
+        self.profile_tracks.shrink_to_fit();
+        self.profile_playlists.clear();
+        self.profile_playlists.shrink_to_fit();
+        self.profile_likes.clear();
+        self.profile_likes.shrink_to_fit();
+    }
+
+    fn release_idle_ui_resources(&mut self, ctx: &egui::Context) {
+        self.sync_headless();
+        self.quick_audio_open = false;
+        self.queue_drawer_open = false;
+        self.shortcuts_open = false;
+        self.update_status_msg = None;
+        self.artwork.release_gpu_textures();
+        self.backdrop.release_texture();
+        icons::clear_icon_cache(ctx);
+        reset_heavy_script_fonts(ctx, &mut self.loaded_script_fonts);
+        if !self.profile_view_open {
+            self.clear_profile_state();
+        }
+        if !self.show_lyrics {
+            self.lyrics = None;
+            self.lyrics_error = None;
+        }
     }
 
     fn show_toast(&mut self, ctx: &egui::Context, kind: ToastKind, msg: impl Into<String>) {
@@ -631,11 +728,18 @@ impl MotlyApp {
             );
             self.audio.set_speed(self.config.playback_speed);
             self.audio.set_pitch_semitones(self.config.playback_pitch);
+            self.audio
+                .set_transition_config(self.config.transition_mode, self.config.transition_secs);
+            self.audio
+                .set_normalize_volume(self.config.normalize_volume);
         } else {
             let flat = [0.0f32; 10];
             self.audio.set_eq(false, &flat, false);
             self.audio.set_speed(1.0);
             self.audio.set_pitch_semitones(0.0);
+            self.audio
+                .set_transition_config(TransitionMode::Off, self.config.transition_secs);
+            self.audio.set_normalize_volume(false);
             if self.active_tab == NavTab::Settings && self.settings_tab == SettingsTab::Equalizer {
                 self.settings_tab = SettingsTab::Audio;
             }
@@ -888,6 +992,11 @@ impl MotlyApp {
     fn trigger_search(&mut self, query: String, append: bool) {
         let trimmed = query.trim().to_string();
         if trimmed.is_empty() || self.search_busy {
+            return;
+        }
+        if !append && is_soundcloud_url(&trimmed) {
+            let ctx = self.egui_ctx.clone();
+            self.resolve_and_open_url(&ctx, trimmed);
             return;
         }
         self.active_tab = NavTab::Search;
@@ -1307,6 +1416,7 @@ impl MotlyApp {
         let Some(track) = self.queue.get(index).cloned() else {
             return;
         };
+        let track_for_history = track.clone();
         self.queue_index = Some(index);
         self.is_buffering = true;
         self.current_quality = None;
@@ -1341,7 +1451,138 @@ impl MotlyApp {
         if self.config.enable_lyrics && self.show_lyrics {
             self.trigger_lyrics();
         }
+        self.record_history(track_for_history);
         self.sync_headless();
+    }
+
+    fn record_history(&mut self, track: Track) {
+        record_recent_track(&mut self.recent_history, track);
+        let _ = save_recent_history(&self.cfg_path, &self.recent_history);
+    }
+
+    fn play_next_in_queue(&mut self, ctx: &egui::Context, track: Track) {
+        let title = track.title.clone();
+        if let Some(cur) = self.queue_index {
+            let insert_at = (cur + 1).min(self.queue.len());
+            self.queue.insert(insert_at, track);
+        } else {
+            self.queue.push(track);
+        }
+        self.sync_headless();
+        let msg = play_next_toast(self.config.language, &title);
+        self.show_toast(ctx, ToastKind::Info, msg);
+    }
+
+    fn enqueue_track_with_toast(&mut self, ctx: &egui::Context, track: Track) {
+        let title = track.title.clone();
+        self.queue.push(track);
+        self.sync_headless();
+        let msg = added_to_queue_toast(self.config.language, &title);
+        self.show_toast(ctx, ToastKind::Info, msg);
+    }
+
+    fn copy_track_url(&mut self, ctx: &egui::Context, url: String) {
+        ctx.copy_text(url);
+        let msg = tr(self.config.language).toast_track_link_copied;
+        self.show_toast(ctx, ToastKind::Success, msg);
+    }
+
+    fn remove_queue_at(&mut self, idx: usize) {
+        if idx >= self.queue.len() {
+            return;
+        }
+        self.queue.remove(idx);
+        if let Some(cur) = self.queue_index {
+            if idx == cur {
+                if self.queue.is_empty() {
+                    self.audio.stop();
+                    self.queue_index = None;
+                } else {
+                    let next = cur.min(self.queue.len() - 1);
+                    self.play_queue_at(next);
+                }
+            } else if idx < cur {
+                self.queue_index = Some(cur - 1);
+            }
+        }
+        self.sync_headless();
+    }
+
+    fn clear_queue_and_stop(&mut self) {
+        self.audio.stop();
+        self.queue.clear();
+        self.queue_index = None;
+        self.current_quality = None;
+        self.now_playing_open = false;
+        self.sync_headless();
+    }
+
+    fn move_queue_item(&mut self, idx: usize, delta: isize) {
+        if self.queue.len() < 2 || idx >= self.queue.len() {
+            return;
+        }
+        let target = if delta < 0 {
+            idx.checked_sub(delta.unsigned_abs())
+        } else {
+            idx.checked_add(delta as usize)
+        };
+        let Some(new_idx) = target.filter(|&j| j < self.queue.len()) else {
+            return;
+        };
+        if new_idx == idx {
+            return;
+        }
+        self.queue.swap(idx, new_idx);
+        if let Some(cur) = self.queue_index {
+            if cur == idx {
+                self.queue_index = Some(new_idx);
+            } else if cur == new_idx {
+                self.queue_index = Some(idx);
+            }
+        }
+        self.sync_headless();
+    }
+
+    fn resolve_and_open_url(&mut self, ctx: &egui::Context, url: String) {
+        if self.url_resolve_busy {
+            return;
+        }
+        self.url_resolve_busy = true;
+        let msg = tr(self.config.language).toast_url_resolving;
+        self.show_toast(ctx, ToastKind::Info, msg);
+        let client = self.client.clone();
+        let tx = self.event_tx.clone();
+        let wake = self.wake_ui_closure();
+        self.rt.spawn(async move {
+            match client.resolve_soundcloud_url(&url).await {
+                Ok(res) => {
+                    let _ = tx.send(AppEvent::UrlResolved(res));
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::UrlResolveFailed(e));
+                }
+            }
+            wake();
+        });
+    }
+
+    /// Runs a single isolated 0-byte `HEAD` request against GitHub Releases and exits
+    /// immediately (zero background threads, zero polling timers, zero retained sockets).
+    fn trigger_update_check(&mut self, manual: bool) {
+        if self.update_check_busy {
+            return;
+        }
+        self.update_check_busy = true;
+        if manual {
+            self.update_status_msg = None;
+        }
+        let tx = self.event_tx.clone();
+        let wake = self.wake_ui_closure();
+        self.rt.spawn(async move {
+            let result = check_latest_release_once().await;
+            let _ = tx.send(AppEvent::UpdateCheckFinished { manual, result });
+            wake();
+        });
     }
 
     fn trigger_related_radio(&mut self, seed_track_id: u64) {
@@ -1636,6 +1877,10 @@ impl MotlyApp {
             self.queue_index = synced.queue_index;
             self.active_load_gen = synced.active_load_gen;
             self.is_buffering = synced.is_buffering;
+            if let Some(q) = synced.quality {
+                self.current_quality = Some(q);
+            }
+            self.sync_headless();
         }
 
         while let Ok(ev) = self.event_rx.try_recv() {
@@ -2144,6 +2389,129 @@ impl MotlyApp {
                     self.import_error = Some(error.clone());
                     self.show_toast(ctx, ToastKind::Error, error);
                 }
+                AppEvent::TrackCrossfaded {
+                    queue_index,
+                    track_id,
+                    generation,
+                    quality,
+                } => {
+                    let resolved_idx = if self
+                        .queue
+                        .get(queue_index)
+                        .is_some_and(|t| t.id == track_id)
+                    {
+                        Some(queue_index)
+                    } else {
+                        self.queue.iter().position(|t| t.id == track_id)
+                    };
+                    if let Some(idx) = resolved_idx {
+                        let track = self.queue[idx].clone();
+                        self.queue_index = Some(idx);
+                        self.active_load_gen = generation;
+                        self.is_buffering = false;
+                        self.current_quality = Some(quality);
+                        self.drag_seek_secs = None;
+                        self.last_media_playing = Some(true);
+
+                        self.media.set_metadata(
+                            &track.title,
+                            &track.artist,
+                            track.duration_ms as f64 / 1000.0,
+                        );
+                        self.media.set_playback(true, 0.0);
+
+                        if self.config.enable_cjk_fonts {
+                            let mask = detect_script_mask(&track.title)
+                                | detect_script_mask(&track.artist);
+                            ensure_script_fonts(&self.egui_ctx, &mut self.loaded_script_fonts, mask);
+                        }
+
+                        self.lyrics = None;
+                        self.lyrics_error = None;
+                        self.lyrics_busy = false;
+                        self.lyrics_gen = self.lyrics_gen.wrapping_add(1);
+                        if self.config.enable_lyrics && self.show_lyrics {
+                            self.trigger_lyrics();
+                        }
+                        self.record_history(track);
+                        self.sync_headless();
+                    }
+                }
+                AppEvent::UrlResolved(res) => {
+                    self.url_resolve_busy = false;
+                    match res {
+                        ResolvedSoundCloudUrl::Track(t) => {
+                            let seed_id = t.id;
+                            self.queue = vec![t];
+                            self.play_queue_at(0);
+                            self.trigger_related_radio(seed_id);
+                        }
+                        ResolvedSoundCloudUrl::Playlist(pl) => {
+                            if self.config.enable_discover {
+                                let pid = pl.id;
+                                let need_fetch = pl.tracks.is_empty();
+                                self.active_tab = NavTab::Discover;
+                                self.profile_view_open = false;
+                                self.now_playing_open = false;
+                                self.selected_discover_playlist = Some(pl);
+                                if need_fetch {
+                                    self.playlists_busy = true;
+                                    self.trigger_playlist_tracks(pid, false);
+                                }
+                            } else if !pl.tracks.is_empty() {
+                                self.queue = pl.tracks;
+                                self.play_queue_at(0);
+                            }
+                        }
+                        ResolvedSoundCloudUrl::User(u) => {
+                            self.open_profile(u.id, false);
+                        }
+                    }
+                }
+                AppEvent::UrlResolveFailed(error) => {
+                    self.url_resolve_busy = false;
+                    self.show_toast(ctx, ToastKind::Error, error);
+                }
+                AppEvent::SleepTimerTriggered => {
+                    self.last_media_playing = Some(false);
+                    let pos = self.audio.snapshot().position_secs;
+                    self.media.set_playback(false, pos);
+                    self.sync_headless();
+                    let msg = tr(self.config.language).sleep_triggered_toast;
+                    self.show_toast(ctx, ToastKind::Info, msg);
+                }
+                AppEvent::UpdateCheckFinished { manual, result } => {
+                    self.update_check_busy = false;
+                    match result {
+                        Ok(Some(info)) => {
+                            let tag = info.tag.clone();
+                            self.available_update = Some(info);
+                            self.update_status_msg = None;
+                            if manual {
+                                if self.config.dismissed_update_tag.as_deref() == Some(tag.as_str()) {
+                                    self.config.dismissed_update_tag = None;
+                                    self.save_config();
+                                }
+                                let msg = update_available_label(self.config.language, &tag);
+                                self.show_toast(ctx, ToastKind::Info, msg);
+                            }
+                        }
+                        Ok(None) => {
+                            self.available_update = None;
+                            if manual {
+                                self.update_status_msg =
+                                    Some(tr(self.config.language).update_up_to_date.to_string());
+                            }
+                        }
+                        Err(_) => {
+                            if manual {
+                                self.update_status_msg = Some(
+                                    tr(self.config.language).update_check_failed.to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
                 AppEvent::AudioEnded => {
                     self.play_next(true);
                 }
@@ -2196,10 +2564,12 @@ impl MotlyApp {
         ctx: &egui::Context,
         now: f64,
         is_playing: bool,
+        window_focused: bool,
         current_art_url: Option<&str>,
         now_playing_t: f32,
     ) -> bool {
         if !self.config.enable_backdrop_effects {
+            self.backdrop.release_texture();
             self.last_frame_time = now;
             let screen = ctx.content_rect();
             let bg_painter = ctx.layer_painter(egui::LayerId::background());
@@ -2214,7 +2584,9 @@ impl MotlyApp {
         let dt = (now - self.last_frame_time).clamp(0.0, 0.1);
         self.last_frame_time = now;
 
-        let animated = self.config.backdrop_style == BackdropStyle::Kawarp && is_playing;
+        let animated = self.config.backdrop_style == BackdropStyle::Kawarp
+            && is_playing
+            && window_focused;
         if animated {
             self.bg_time += dt;
         }
@@ -2230,7 +2602,7 @@ impl MotlyApp {
 
         match self.config.backdrop_style {
             BackdropStyle::Kawarp | BackdropStyle::StaticCover => {
-                let is_anim = self.config.backdrop_style == BackdropStyle::Kawarp && is_playing;
+                let is_anim = animated;
                 self.backdrop.paint(
                     ctx,
                     &bg_painter,
@@ -2245,14 +2617,17 @@ impl MotlyApp {
                 )
             }
             BackdropStyle::AmbientGlow => {
+                self.backdrop.release_texture();
                 ambient_backdrop(&bg_painter, screen, self.accent_color, brightness);
                 false
             }
             BackdropStyle::SolidDark => {
+                self.backdrop.release_texture();
                 bg_painter.rect_filled(screen, 0.0, BG_BASE);
                 false
             }
             BackdropStyle::Oled => {
+                self.backdrop.release_texture();
                 bg_painter.rect_filled(screen, 0.0, egui::Color32::BLACK);
                 false
             }
@@ -2340,11 +2715,7 @@ impl NativeApp for MotlyApp {
     }
 
     fn on_hide_to_tray(&mut self, ctx: &egui::Context, _window: &Window) {
-        self.sync_headless();
-        self.artwork.release_gpu_textures();
-        self.backdrop.release_texture();
-        icons::clear_icon_cache(ctx);
-        reset_heavy_script_fonts(ctx, &mut self.loaded_script_fonts);
+        self.release_idle_ui_resources(ctx);
         if let Some(ref tray) = self.tray {
             tray.hide_now();
         }
@@ -2354,6 +2725,14 @@ impl NativeApp for MotlyApp {
         if let Some(ref tray) = self.tray {
             tray.mark_shown();
         }
+        self.scan_loaded_scripts();
+    }
+
+    fn on_minimize_to_taskbar(&mut self, ctx: &egui::Context) {
+        self.release_idle_ui_resources(ctx);
+    }
+
+    fn on_restore_from_minimize(&mut self) {
         self.scan_loaded_scripts();
     }
 
@@ -2367,6 +2746,7 @@ impl NativeApp for MotlyApp {
         }
 
         let now = ctx.input(|i| i.time);
+        let window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         self.drain_events(ctx);
         if self.hide_requested || self.explicit_quit_requested() {
             return;
@@ -2389,10 +2769,14 @@ impl NativeApp for MotlyApp {
             self.media.set_playback(snap.is_playing, snap.position_secs);
         }
         if let Some(ref tray) = self.tray {
-            let meta = current_track_cloned
-                .as_ref()
-                .map(|t| (t.title.as_str(), t.artist.as_str()));
-            tray.update_now_playing(meta, snap.is_playing);
+            let cur_id = current_track_cloned.as_ref().map(|t| t.id);
+            if self.last_tray_state != Some((cur_id, snap.is_playing)) {
+                self.last_tray_state = Some((cur_id, snap.is_playing));
+                let meta = current_track_cloned
+                    .as_ref()
+                    .map(|t| (t.title.as_str(), t.artist.as_str()));
+                tray.update_now_playing(meta, snap.is_playing);
+            }
         }
 
         // Smooth converging cover-art accent & glass tint
@@ -2423,14 +2807,57 @@ impl NativeApp for MotlyApp {
                 || (self.miniplayer_mode && ctx.input(|i| i.key_pressed(egui::Key::Escape)))
             {
                 self.toggle_miniplayer(ctx);
-            } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.now_playing_open {
-                self.now_playing_open = false;
+            } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if self.shortcuts_open {
+                    self.shortcuts_open = false;
+                } else if self.quick_audio_open {
+                    self.quick_audio_open = false;
+                } else if self.queue_drawer_open {
+                    self.queue_drawer_open = false;
+                } else if self.now_playing_open {
+                    self.now_playing_open = false;
+                }
+            } else if ctx.input(|i| {
+                i.key_pressed(egui::Key::Questionmark)
+                    || (i.modifiers.ctrl && i.key_pressed(egui::Key::Slash))
+            }) {
+                self.shortcuts_open = !self.shortcuts_open;
             } else if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
                 self.toggle_play_or_start();
             } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowRight)) {
                 self.play_next(false);
             } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowLeft)) {
                 self.play_prev();
+            } else if ctx.input(|i| {
+                (!i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight))
+                    || (!i.modifiers.any() && i.key_pressed(egui::Key::L))
+            }) {
+                let dur = current_track_cloned
+                    .as_ref()
+                    .map(|t| t.duration_ms as f64 / 1000.0)
+                    .unwrap_or(snap.duration_secs)
+                    .max(snap.duration_secs);
+                if snap.has_track && dur > 0.0 {
+                    let target = (snap.position_secs + 5.0).clamp(0.0, dur);
+                    self.seek_to(target, snap.is_playing);
+                }
+            } else if ctx.input(|i| {
+                (!i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
+                    || (!i.modifiers.any() && i.key_pressed(egui::Key::J))
+            }) {
+                if snap.has_track {
+                    let target = (snap.position_secs - 5.0).max(0.0);
+                    self.seek_to(target, snap.is_playing);
+                }
+            } else if ctx.input(|i| !i.modifiers.any() && i.key_pressed(egui::Key::M)) {
+                if self.config.volume > 0.001 {
+                    self.muted_restore = Some(self.config.volume);
+                    self.config.volume = 0.0;
+                } else {
+                    self.config.volume = self.muted_restore.take().unwrap_or(0.8);
+                }
+                self.audio.set_volume(self.config.volume);
+                self.save_config();
             } else if ctx.input(|i| i.modifiers.ctrl && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals))) {
                 self.ui_zoom = (self.ui_zoom + 0.1).clamp(0.75, 1.5);
                 ctx.set_zoom_factor(self.ui_zoom);
@@ -2441,11 +2868,20 @@ impl NativeApp for MotlyApp {
                 self.ui_zoom = 1.0;
                 ctx.set_zoom_factor(1.0);
             }
+
+            if let Some(pasted_url) = ctx.input(|i| {
+                i.events.iter().find_map(|ev| match ev {
+                    egui::Event::Paste(s) if is_soundcloud_url(s) => Some(s.trim().to_string()),
+                    _ => None,
+                })
+            }) {
+                self.resolve_and_open_url(ctx, pasted_url);
+            }
         }
 
         // Compact Floating Miniplayer Mode
         if self.miniplayer_mode {
-            let _ = self.paint_backdrop(ctx, now, snap.is_playing, art_url, 0.0);
+            let _ = self.paint_backdrop(ctx, now, snap.is_playing, window_focused, art_url, 0.0);
             let mini_action = render_miniplayer(
                 ctx,
                 MiniplayerProps {
@@ -2476,7 +2912,11 @@ impl NativeApp for MotlyApp {
                 self.toggle_miniplayer(ctx);
             }
             if snap.is_playing {
-                ctx.request_repaint_after(Duration::from_millis(250));
+                ctx.request_repaint_after(Duration::from_millis(if window_focused {
+                    250
+                } else {
+                    1000
+                }));
             }
             return;
         }
@@ -2494,11 +2934,19 @@ impl NativeApp for MotlyApp {
         let sheet_animating = now_playing_t > 0.01 && now_playing_t < 0.99;
 
         // ── 1. Moving Cover-Color Backdrop (64×48 CPU plasma, zero GLSL bloat) ─
-        let crossfading = self.paint_backdrop(ctx, now, snap.is_playing, art_url, now_playing_t);
+        let crossfading = self.paint_backdrop(
+            ctx,
+            now,
+            snap.is_playing,
+            window_focused,
+            art_url,
+            now_playing_t,
+        );
 
         // ── 2. Floating Pill Liquid Glass Player Dock (Bottom) ───────────────
         let eq_or_speed = self.config.enable_dsp
             && (self.audio.eq_active()
+                || self.config.normalize_volume
                 || (self.config.playback_speed - 1.0).abs() > 0.01
                 || self.config.playback_pitch.abs() > 0.05);
         let bar_action = render_player_bar(
@@ -2515,8 +2963,11 @@ impl NativeApp for MotlyApp {
                 now_playing_open: self.now_playing_open,
                 lyrics_open: self.now_playing_open && self.show_lyrics,
                 queue_open: !self.now_playing_open && self.active_tab == NavTab::Queue,
+                quick_audio_open: self.quick_audio_open,
+                queue_drawer_open: self.queue_drawer_open,
+                sleep_timer_active: snap.sleep_timer.is_some(),
+                show_remaining_time: &mut self.config.show_remaining_time,
                 enable_lyrics: self.config.enable_lyrics,
-                enable_dsp: self.config.enable_dsp,
                 enable_miniplayer: self.config.enable_miniplayer_and_import,
                 drag_seek: &mut self.drag_seek_secs,
                 volume: &mut self.config.volume,
@@ -2578,34 +3029,20 @@ impl NativeApp for MotlyApp {
         if bar_action.toggle_miniplayer {
             self.toggle_miniplayer(ctx);
         }
-        if bar_action.open_queue {
-            if !self.now_playing_open && !self.profile_view_open && self.active_tab == NavTab::Queue {
-                if let Some(page) = self.return_page.take() {
-                    self.active_tab = page.tab;
-                    self.now_playing_open = page.now_playing_open;
-                    self.profile_view_open = page.profile_view_open;
-                }
-            } else {
-                self.return_page = Some(ReturnPage {
-                    tab: self.active_tab,
-                    now_playing_open: self.now_playing_open,
-                    profile_view_open: self.profile_view_open,
-                });
-                self.now_playing_open = false;
-                self.profile_view_open = false;
-                self.active_tab = NavTab::Queue;
+        if bar_action.toggle_queue_drawer {
+            self.queue_drawer_open = !self.queue_drawer_open;
+            if self.queue_drawer_open {
+                self.quick_audio_open = false;
             }
         }
-        if bar_action.open_audio_settings {
-            let target_tab = if self.config.enable_dsp {
-                SettingsTab::Equalizer
-            } else {
-                SettingsTab::Audio
-            };
-            self.toggle_settings(target_tab);
-            if self.active_tab == NavTab::Settings {
-                self.output_devices = list_output_devices();
+        if bar_action.toggle_quick_audio {
+            self.quick_audio_open = !self.quick_audio_open;
+            if self.quick_audio_open {
+                self.queue_drawer_open = false;
             }
+        }
+        if bar_action.time_mode_toggled {
+            self.save_config();
         }
         if let Some(aid) = bar_action.open_artist {
             self.open_profile(aid, false);
@@ -2619,6 +3056,9 @@ impl NativeApp for MotlyApp {
                 now_playing_open: self.now_playing_open,
                 profile_view_open: self.profile_view_open,
             };
+            let sidebar_update = self.available_update.as_ref().filter(|u| {
+                self.config.dismissed_update_tag.as_deref() != Some(u.tag.as_str())
+            });
             let side_action = render_sidebar(
                 ctx,
                 SidebarProps {
@@ -2635,6 +3075,7 @@ impl NativeApp for MotlyApp {
                     opacity_mul: 1.0 - now_playing_t,
                     frameless: self.frameless,
                     enable_discover: self.config.enable_discover,
+                    available_update: sidebar_update,
                     lang: self.config.language,
                 },
             );
@@ -2646,6 +3087,9 @@ impl NativeApp for MotlyApp {
                 }
                 self.now_playing_open = false;
                 self.profile_view_open = false;
+                if tab != NavTab::Settings {
+                    self.clear_profile_state();
+                }
                 if tab == NavTab::Discover
                     && self.discover_tracks.is_empty()
                     && !self.discover_busy
@@ -2662,9 +3106,17 @@ impl NativeApp for MotlyApp {
             }
             if let Some(pid) = side_action.open_playlist {
                 self.profile_view_open = false;
+                self.clear_profile_state();
                 self.trigger_playlist_tracks(pid, true);
             }
             if side_action.collapsed_changed {
+                self.save_config();
+            }
+            if let Some(url) = side_action.open_update_url {
+                let _ = webbrowser::open(&url);
+            }
+            if let Some(tag) = side_action.dismiss_update_tag {
+                self.config.dismissed_update_tag = Some(tag);
                 self.save_config();
             }
         }
@@ -2759,6 +3211,11 @@ impl NativeApp for MotlyApp {
                 playlists_error: self.playlists_error.as_deref(),
                 queue: &self.queue,
                 queue_index: self.queue_index,
+                recent_history: &self.recent_history,
+                queue_page_recent: &mut self.queue_page_recent_tab,
+                available_update: self.available_update.as_ref(),
+                update_check_busy: self.update_check_busy,
+                update_status_msg: self.update_status_msg.as_deref(),
                 accent: self.accent_color,
                 dominant_tint: self.dominant_tint,
                 now_playing_t,
@@ -2854,26 +3311,13 @@ impl NativeApp for MotlyApp {
             .remove_queue_index
             .or(main_action.now_playing.remove_queue_index)
         {
-            if idx < self.queue.len() {
-                self.queue.remove(idx);
-                if let Some(cur) = self.queue_index {
-                    if idx == cur {
-                        // Removing the playing track: advance to the next
-                        // track (or the last one if we removed the tail)
-                        // instead of killing playback entirely.
-                        if self.queue.is_empty() {
-                            self.audio.stop();
-                            self.queue_index = None;
-                        } else {
-                            let next = cur.min(self.queue.len() - 1);
-                            self.play_queue_at(next);
-                        }
-                    } else if idx < cur {
-                        self.queue_index = Some(cur - 1);
-                    }
-                }
-                self.sync_headless();
-            }
+            self.remove_queue_at(idx);
+        }
+        if let Some((idx, delta)) = main_action
+            .move_queue_item
+            .or(main_action.now_playing.move_queue_item)
+        {
+            self.move_queue_item(idx, delta);
         }
         if main_action.shuffle_queue || main_action.now_playing.shuffle_queue {
             self.shuffle = true;
@@ -2882,22 +3326,24 @@ impl NativeApp for MotlyApp {
             self.show_toast(ctx, ToastKind::Info, msg);
         }
         if main_action.clear_queue || main_action.now_playing.clear_queue {
-            self.audio.stop();
-            self.queue.clear();
-            self.queue_index = None;
-            self.current_quality = None;
-            self.now_playing_open = false;
-            self.sync_headless();
+            self.clear_queue_and_stop();
+        }
+        if main_action.clear_recent_history {
+            self.recent_history.clear();
+            let _ = save_recent_history(&self.cfg_path, &self.recent_history);
+        }
+        if let Some(track) = main_action
+            .play_next_track
+            .or(main_action.now_playing.play_next_track)
+            .or(main_action.profile.play_next_track)
+        {
+            self.play_next_in_queue(ctx, track);
         }
         if let Some(track) = main_action
             .enqueue_track
             .or(main_action.profile.enqueue_track)
         {
-            let title = track.title.clone();
-            self.queue.push(track);
-            self.sync_headless();
-            let msg = added_to_queue_toast(self.config.language, &title);
-            self.show_toast(ctx, ToastKind::Info, msg);
+            self.enqueue_track_with_toast(ctx, track);
         }
         if let Some((tid, liked)) = main_action
             .toggle_like
@@ -2970,7 +3416,7 @@ impl NativeApp for MotlyApp {
         }
         if main_action.profile.back {
             self.profile_view_open = false;
-            self.profile_selected_playlist = None;
+            self.clear_profile_state();
         }
         if main_action.profile.refresh {
             if let Some(uid) = self.active_profile.as_ref().map(|p| p.id) {
@@ -3031,10 +3477,12 @@ impl NativeApp for MotlyApp {
                 }
             }
         }
-        if let Some(url) = main_action.now_playing.copy_link {
-            ctx.copy_text(url);
-            let msg = tr(self.config.language).toast_track_link_copied;
-            self.show_toast(ctx, ToastKind::Success, msg);
+        if let Some(url) = main_action
+            .copy_track_link
+            .or(main_action.now_playing.copy_link)
+            .or(main_action.profile.copy_track_link)
+        {
+            self.copy_track_url(ctx, url);
         }
 
         // Handle Settings actions
@@ -3051,6 +3499,14 @@ impl NativeApp for MotlyApp {
         }
         if let Some(pitch) = st.pitch_changed {
             self.audio.set_pitch_semitones(pitch);
+        }
+        if st.transition_changed && self.config.enable_dsp {
+            self.audio
+                .set_transition_config(self.config.transition_mode, self.config.transition_secs);
+        }
+        if let Some(norm) = st.normalize_changed {
+            self.audio
+                .set_normalize_volume(self.config.enable_dsp && norm);
         }
         if let Some(dev) = st.output_device_changed {
             let label = dev
@@ -3144,9 +3600,174 @@ impl NativeApp for MotlyApp {
             let msg = tr(self.config.language).toast_features_restored;
             self.show_toast(ctx, ToastKind::Success, msg);
         }
+        if st.open_shortcuts {
+            self.shortcuts_open = true;
+        }
+        if st.check_for_updates {
+            self.trigger_update_check(true);
+        }
         if st.config_changed {
             self.save_config();
             self.sync_headless();
+        }
+
+        if !self.now_playing_open && now_playing_t <= 0.01 {
+            self.artwork.release_hero();
+        }
+        if !self.show_lyrics && self.lyrics.is_some() {
+            self.lyrics = None;
+            self.lyrics_error = None;
+        }
+
+        // ── 4.5 Floating Zero-Texture Liquid Glass Overlays ──────────────────
+        if self.quick_audio_open {
+            let qa = render_quick_audio_popover(
+                ctx,
+                QuickAudioProps {
+                    config: &mut self.config,
+                    sleep_timer: snap.sleep_timer,
+                    ab_loop: snap.ab_loop,
+                    has_track: snap.has_track,
+                    accent: self.accent_color,
+                    dominant_tint: self.dominant_tint,
+                },
+            );
+            if qa.eq_changed {
+                self.audio.set_eq(
+                    self.config.eq_enabled,
+                    &self.config.eq_gains,
+                    self.config.eq_no_clip,
+                );
+            }
+            if let Some(spd) = qa.speed_changed {
+                self.audio.set_speed(spd);
+            }
+            if qa.transition_changed && self.config.enable_dsp {
+                self.audio
+                    .set_transition_config(self.config.transition_mode, self.config.transition_secs);
+            }
+            if let Some(norm) = qa.normalize_changed {
+                self.audio
+                    .set_normalize_volume(self.config.enable_dsp && norm);
+            }
+            if let Some(mins) = qa.set_sleep_mins {
+                if mins == 0 {
+                    self.audio.clear_sleep_timer();
+                } else {
+                    self.audio.set_sleep_timer_mins(mins);
+                }
+            }
+            if qa.set_sleep_end_of_track {
+                self.audio.set_sleep_timer_end_of_track();
+            }
+            if qa.cycle_ab_loop {
+                self.audio.cycle_ab_loop(snap.position_secs);
+            }
+            if qa.clear_ab_loop {
+                self.audio.clear_ab_loop();
+            }
+            if qa.open_full_settings {
+                self.quick_audio_open = false;
+                let target_tab = if self.config.enable_dsp {
+                    SettingsTab::Equalizer
+                } else {
+                    SettingsTab::Audio
+                };
+                if self.active_tab != NavTab::Settings
+                    || self.now_playing_open
+                    || self.profile_view_open
+                {
+                    self.enter_settings(target_tab);
+                } else {
+                    self.settings_tab = target_tab;
+                }
+                self.output_devices = list_output_devices();
+            }
+            if qa.open_shortcuts {
+                self.quick_audio_open = false;
+                self.shortcuts_open = true;
+            }
+            if qa.close {
+                self.quick_audio_open = false;
+            }
+            if qa.config_changed {
+                self.save_config();
+                self.sync_headless();
+            }
+        }
+
+        if self.queue_drawer_open {
+            let qd = render_queue_drawer(
+                ctx,
+                QueueDrawerProps {
+                    queue: &self.queue,
+                    queue_index: self.queue_index,
+                    recent_history: &self.recent_history,
+                    recent_tab: &mut self.queue_drawer_recent_tab,
+                    is_playing: snap.is_playing,
+                    artwork: &mut self.artwork,
+                    accent: self.accent_color,
+                    dominant_tint: self.dominant_tint,
+                    time: now,
+                    lang: self.config.language,
+                },
+            );
+            if let Some(idx) = qd.play_queue_index {
+                self.play_queue_at(idx);
+            }
+            if let Some(idx) = qd.remove_queue_index {
+                self.remove_queue_at(idx);
+            }
+            if let Some((idx, list)) = qd.play_track_in_list {
+                self.queue = list;
+                self.play_queue_at(idx);
+            }
+            if let Some(track) = qd.play_next_track {
+                self.play_next_in_queue(ctx, track);
+            }
+            if let Some(track) = qd.enqueue_track {
+                self.enqueue_track_with_toast(ctx, track);
+            }
+            if let Some((idx, delta)) = qd.move_queue_item {
+                self.move_queue_item(idx, delta);
+            }
+            if let Some((tid, liked)) = qd.toggle_like {
+                self.toggle_like(ctx, tid, liked);
+            }
+            if let Some(aid) = qd.open_artist {
+                self.queue_drawer_open = false;
+                self.open_profile(aid, false);
+            }
+            if let Some(url) = qd.copy_link {
+                self.copy_track_url(ctx, url);
+            }
+            if qd.shuffle_queue {
+                self.shuffle = true;
+                self.shuffle_upcoming_queue();
+                let msg = tr(self.config.language).toast_queue_shuffled;
+                self.show_toast(ctx, ToastKind::Info, msg);
+            }
+            if qd.clear_queue {
+                self.clear_queue_and_stop();
+            }
+            if qd.clear_recent_history {
+                self.recent_history.clear();
+                let _ = save_recent_history(&self.cfg_path, &self.recent_history);
+            }
+            if qd.close {
+                self.queue_drawer_open = false;
+            }
+        }
+
+        if self.shortcuts_open
+            && render_shortcuts_modal(
+                ctx,
+                self.accent_color,
+                self.dominant_tint,
+                self.config.language,
+            )
+        {
+            self.shortcuts_open = false;
         }
 
         // ── 5. Frameless Window Controls + Toast Overlay ─────────────────────
@@ -3155,15 +3776,23 @@ impl NativeApp for MotlyApp {
 
         // ── 6. Ultra-Low-CPU Frame Pacing ────────────────────────────────────
         // Never uses ControlFlow::Poll; idles at 0.0% CPU when paused or in System Tray.
-        if self.is_buffering || crossfading || accent_shifting || sheet_animating {
+        if !window_focused {
+            if snap.is_playing {
+                ctx.request_repaint_after(Duration::from_millis(1000));
+            } else if toast_active {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        } else if self.is_buffering || crossfading || accent_shifting || sheet_animating {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if snap.is_playing {
             if self.config.enable_backdrop_effects
                 && self.config.backdrop_style == BackdropStyle::Kawarp
             {
-                ctx.request_repaint_after(Duration::from_millis(66));
-            } else {
+                ctx.request_repaint_after(Duration::from_millis(120));
+            } else if self.now_playing_open && self.show_lyrics && self.config.enable_lyrics {
                 ctx.request_repaint_after(Duration::from_millis(250));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(500));
             }
         } else if toast_active {
             ctx.request_repaint_after(Duration::from_millis(66));

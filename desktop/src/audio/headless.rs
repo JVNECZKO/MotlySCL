@@ -15,13 +15,19 @@ use std::sync::{Arc, Mutex};
 use crossbeam_channel::{Receiver, Sender};
 
 use crate::api::SoundCloudClient;
-use crate::audio::engine::{AudioEngine, PlayTrackRequest};
+use crate::audio::engine::{AudioEngine, PlayTrackRequest, PrefetchTrackHint};
 use crate::audio::media_keys::{MediaAction, MediaController};
-use crate::models::{AppEvent, RepeatMode, Track};
+use crate::models::{AppEvent, RepeatMode, StreamQuality, Track};
 
 #[derive(Debug, Clone)]
 pub enum BgAction {
     AudioEnded,
+    TrackCrossfaded {
+        queue_index: usize,
+        track_id: u64,
+        generation: u64,
+        quality: StreamQuality,
+    },
     Play,
     Pause,
     Toggle,
@@ -50,6 +56,7 @@ pub struct HeadlessSnapshot {
     pub queue_index: Option<usize>,
     pub active_load_gen: u64,
     pub is_buffering: bool,
+    pub quality: Option<StreamQuality>,
 }
 
 #[derive(Default)]
@@ -61,7 +68,42 @@ struct SharedInner {
     cache_limit_mb: u64,
     active_load_gen: u64,
     is_buffering: bool,
+    quality: Option<StreamQuality>,
     dirty: bool,
+}
+
+/// Computes the next track hint for AudioEngine prefetch/crossfade without colliding on identical track IDs.
+pub fn compute_next_track_hint(
+    queue: &[Track],
+    queue_index: Option<usize>,
+    repeat: RepeatMode,
+    prefer_hq: bool,
+    cache_limit_mb: u64,
+    client: &SoundCloudClient,
+) -> Option<PrefetchTrackHint> {
+    if queue.is_empty() || repeat == RepeatMode::One {
+        return None;
+    }
+    let next_idx = match queue_index {
+        Some(i) if i + 1 < queue.len() => Some(i + 1),
+        Some(_) if repeat == RepeatMode::All => Some(0),
+        _ => None,
+    }?;
+    let next_track = queue.get(next_idx)?;
+    if queue_index
+        .and_then(|cur| queue.get(cur))
+        .is_some_and(|cur_track| cur_track.id == next_track.id)
+    {
+        return None;
+    }
+    Some(PrefetchTrackHint {
+        queue_index: next_idx,
+        track_id: next_track.id,
+        duration_hint_ms: next_track.duration_ms,
+        prefer_hq,
+        cache_limit_mb,
+        client: client.clone(),
+    })
 }
 
 #[derive(Clone)]
@@ -140,6 +182,7 @@ impl HeadlessController {
             queue_index: g.queue_index,
             active_load_gen: g.active_load_gen,
             is_buffering: g.is_buffering,
+            quality: g.quality.take(),
         })
     }
 }
@@ -222,6 +265,51 @@ fn handle_bg_action(
                 play_index_locked(state, idx, client, audio, media);
             }
         }
+        BgAction::TrackCrossfaded {
+            queue_index,
+            track_id,
+            generation,
+            quality,
+        } => {
+            let (meta_opt, next_hint) = {
+                let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+                let resolved_idx = if g.queue.get(queue_index).is_some_and(|t| t.id == track_id) {
+                    Some(queue_index)
+                } else {
+                    g.queue.iter().position(|t| t.id == track_id)
+                };
+                if let Some(idx) = resolved_idx {
+                    g.queue_index = Some(idx);
+                    g.active_load_gen = generation;
+                    g.is_buffering = false;
+                    g.quality = Some(quality);
+                    g.dirty = true;
+                    let meta = g.queue.get(idx).map(|t| {
+                        (
+                            t.title.clone(),
+                            t.artist.clone(),
+                            t.duration_ms as f64 / 1000.0,
+                        )
+                    });
+                    let hint = compute_next_track_hint(
+                        &g.queue,
+                        g.queue_index,
+                        g.repeat,
+                        g.prefer_hq,
+                        g.cache_limit_mb,
+                        client,
+                    );
+                    (meta, hint)
+                } else {
+                    (None, None)
+                }
+            };
+            if let Some((title, artist, dur_secs)) = meta_opt {
+                media.set_metadata(&title, &artist, dur_secs);
+                media.set_playback(true, 0.0);
+            }
+            audio.set_next_track_hint(next_hint);
+        }
         BgAction::Previous => {
             let snap = audio.snapshot();
             if snap.position_secs > 3.0 {
@@ -254,15 +342,24 @@ fn play_index_locked(
     audio: &AudioEngine,
     media: &MediaController,
 ) {
-    let (track, prefer_hq, cache_limit_mb) = {
+    let (track, prefer_hq, cache_limit_mb, next_hint) = {
         let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(track) = g.queue.get(idx).cloned() else {
             return;
         };
         g.queue_index = Some(idx);
         g.is_buffering = true;
+        g.quality = None;
         g.dirty = true;
-        (track, g.prefer_hq, g.cache_limit_mb)
+        let hint = compute_next_track_hint(
+            &g.queue,
+            Some(idx),
+            g.repeat,
+            g.prefer_hq,
+            g.cache_limit_mb,
+            client,
+        );
+        (track, g.prefer_hq, g.cache_limit_mb, hint)
     };
 
     media.set_metadata(
@@ -281,6 +378,7 @@ fn play_index_locked(
             cache_limit_mb,
         },
     );
+    audio.set_next_track_hint(next_hint);
 
     let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
     g.active_load_gen = gen;

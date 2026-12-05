@@ -53,6 +53,8 @@ pub struct NowPlayingAction {
     pub copy_link: Option<String>,
     pub play_queue_index: Option<usize>,
     pub remove_queue_index: Option<usize>,
+    pub play_next_track: Option<Track>,
+    pub move_queue_item: Option<(usize, isize)>,
     pub shuffle_queue: bool,
     pub clear_queue: bool,
     pub open_artist: Option<u64>,
@@ -580,11 +582,23 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                         if r.play {
                             action.play_queue_index = Some(i);
                         }
+                        if r.play_next {
+                            action.play_next_track = Some(item.clone());
+                        }
                         if r.toggle_like {
                             action.toggle_like = Some((item.id, !item.liked));
                         }
+                        if r.move_up {
+                            action.move_queue_item = Some((i, -1));
+                        }
+                        if r.move_down {
+                            action.move_queue_item = Some((i, 1));
+                        }
                         if r.remove {
                             action.remove_queue_index = Some(i);
+                        }
+                        if r.copy_link {
+                            action.copy_link = item.permalink_url.clone();
                         }
                         if let Some(aid) = r.open_artist {
                             action.open_artist = Some(aid);

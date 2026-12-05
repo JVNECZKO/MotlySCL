@@ -45,12 +45,12 @@
 
 ## Benchmarks & Footprint
 
-| | **MotlySCL (`v1.7.6`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
+| | **MotlySCL (`v1.7.7`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **2.0–8 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Open Window / Playback)** | **< 90 MB** (typically `35–85 MB`) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
-| **Download Size** | **10.58 MiB** (`.exe`) · **9.12 MiB** (AppImage) | Browser required | Full runtime installer |
-| **Installed Disk Size** | **~10.58 MiB** (`.exe`) / **~9.12 MiB** (AppImage) | Browser installation + cache | Runtime + bundled web assets |
+| **Download Size** | **~10.6 MiB** (`.exe`) · **~9.1 MiB** (AppImage) | Browser required | Full runtime installer |
+| **Installed Disk Size** | **~10.6 MiB** (`.exe`) / **~9.1 MiB** (AppImage) | Browser installation + cache | Runtime + bundled web assets |
 | **Runs a Web Browser Inside** | **No** (Native Rust OpenGL) | Yes | Yes |
 
 | State | Windows Task Manager Capture |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`2.0–8 MB` · `5.2 MB` capture · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` snapshot · `< 90 MB` open window) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB (under 90 MB open window), 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (captured on <code>v1.6.0</code>); see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.6">v1.7.6 Release</a> for verified <code>SHA256SUMS.txt</code> artifacts for both Windows MSVC and Linux AppImage.</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures; <code>10.58 MiB</code> <code>.exe</code> / <code>9.12 MiB</code> AppImage measured on <code>v1.7.6</code>); see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.7">v1.7.7 Release</a> for verified <code>SHA256SUMS.txt</code> artifacts for both Windows MSVC and Linux AppImage.</sub>
 
 ---
 
@@ -70,7 +70,8 @@ MotlySCL is a standalone desktop SoundCloud player written entirely in native Ru
 - **Audio Quality & Partial Go+ Support (No Widevine/PlayReady CDM):** Plays all standard SoundCloud streams (MP3, pure-Rust Ogg Opus, AAC, **AES-128-CBC `encrypted-hls`**) plus **non-DRM Go+ HQ (`256kbps` / `160kbps AAC`)** streams when your signed-in account has Go+ and SoundCloud provides non-CENC transcodings. Major-label Go+ tracks encrypted with **Widevine / PlayReady CENC DRM** cannot be decrypted by a pure native Rust client (no Chromium/WebView2 CDM), so MotlySCL cleanly plays SoundCloud's **official 30-second preview** with a clear amber **`PREVIEW 30S`** badge instead of failing.
 - **Zero-Deadlock Instant Seek & Resilient Audio Recovery:** Pre-append decoder seeking (`64 KB` disk cache buffers + non-blocking `#EXTINF` HLS segment jumps, HTTP `206` Range offsets, and Ogg page re-sync) completely eliminates audio deadlocks and permanent mute states across seeks and device switches.
 - **Artist Profiles, User Search & Liquid Glass UI:** Click any artist name across track rows, bottom player bar, Now Playing, or playlists to inspect their full Creator Profile (`Popular`, `Tracks`, `Playlists & Albums`, `Likes`, `Follow`), toggle `Tracks | Artists & Users` search, and enjoy frameless floating glass islands (`20px`/`22px` radii) over an animated 3-color cover-extracted backdrop with Unicode NFC support.
-- **Zero-Spin System Tray & Working-Set Trim:** Driven strictly by `ControlFlow::Wait`/`WaitUntil` with a dedicated headless background playback controller for auto-advance, global Windows Media Keys (SMTC), and tray controls. Minimizing to the tray parks the UI event loop completely, releases transient GPU artwork/backdrop/icon textures and heavy optional CJK font fallbacks, and trims the Windows working set (`K32EmptyWorkingSet`).
+- **Zero-Spin System Tray, Auto-Suspend & Working-Set Trim:** Driven strictly by `ControlFlow::Wait`/`WaitUntil`, a `Condvar`-driven audio watcher (zero busy-wait polling), and automatic idle audio-sink suspension, paired with a dedicated headless background playback controller for auto-advance, Sleep Timer, global Windows Media Keys (SMTC), and tray controls. Minimizing to taskbar or tray pauses GPU updates immediately, evicts transient artwork/backdrop/icon textures and heavy optional CJK font fallbacks, and trims the Windows working set (`K32EmptyWorkingSet`).
+- **Smooth Beat-Synced AutoMix & Zero-Texture Vector Overlays:** Equal-power Crossfade + lightweight **AutoMix Beat-Sync**, `-14 dBFS` **Smart Volume Normalization**, interactive **A–B Section Loop**, fade-out **Sleep Timer**, 72-bar vector waveform seekbar, slide-out **Queue & Recently Played Drawer** (last 50 tracks saved locally), **Quick Audio Popover**, **Shortcuts Modal (`?`)**, and native Win32 DWM frameless maximize/restore/minimize animations.
 - **On-Demand CJK & Symbol Font Loading:** Heavy East Asian / Emoji system font packs (~50 MB on Windows) load lazily only when tracks, playlists, profiles, or lyrics contain those scripts, and unload on tray minimize — preserving MotlySCL's ultra-low active playback memory footprint.
 - **Modular Performance Toggles & Ultra-Lite Mode (`Settings -> Performance & Features`):** Every visual effect and feature ships **enabled by default**, while low-RAM users can click **Enable Ultra-Lite Mode** or toggle any module individually (Dynamic Backdrop & Liquid Glass, Artwork Mode: All Covers / Now Playing Only / Off, On-Demand CJK Fonts, Discover & Radio, Synced Lyrics, EQ/Speed/Pitch DSP, Floating Miniplayer & Importer). Disabled settings persist in `config.json`, remain permanently off across restarts until re-enabled, hide disabled controls immediately, and free GPU textures, fonts, and memory buffers cleanly (including Win32 `K32EmptyWorkingSet`).
 
@@ -100,12 +101,12 @@ One unified view of MotlySCL's Liquid Glass workspace — **Liked Tracks & Playl
 
 | Category | Capabilities |
 | :--- | :--- |
-| **Audio Engine** | Streaming disk cache (`64 KB` I/O buffers), AAC 256kbps/160kbps (non-DRM tier streams; **partial Go+**: Widevine/PlayReady CENC tracks play 30s official preview with `PREVIEW 30S` badge), MP3, pure-Rust Ogg Opus, AES-128-CBC HLS & MPEG-TS PES audio extraction, lock-free pre-append async seek, bounded 28-entry LRU artwork cache, resilient WASAPI recovery |
-| **DSP & Controls** | 10-band graphic equalizer (`31 Hz`–`16 kHz`) with Auto-Headroom anti-clip, 8 built-in presets + **user custom presets** (save/rename/delete), live `cpal` output device switcher with system default hot-plug detection, independent **Speed (`0.50x`–`2.00x`) & Pitch (`-12` to `+12 st`)** Hann-windowed OLA DSP, Shuffle, Repeat Off/All/One |
-| **Discovery, Library & Lyrics** | **Discover** charts (`Trending` / `Top 50` across 11 genres, loaded lazily on first visit) & recommended playlists, **Related Tracks Radio** (appending without wiping manually queued tracks), clickable time-synced **Lyrics (`LRCLib`)**, **3rd-Party Playlist Importer** (Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso, CSV/text, with local Delete management), Track & Artists search, full **Artist Profiles**, Liked Tracks & Queue |
-| **Appearance & Miniplayer** | Bilingual interface (**English** / **Tiếng Việt**), 6 themes (**Liquid Glass**, **OLED Pitch Black**, Midnight Navy, Nord Arctic, Rosé Pine, Flat Minimal), 10 accent modes, **Floating Miniplayer (`Ctrl+M`)**, adaptive narrow-window (`620×400`) player & lyrics layout, UI zoom (`Ctrl +/-/0`), lazy on-demand CJK/Emoji font loading, Compact/Cozy rows, frameless 8-way Win32 resize |
-| **Performance & Ultra-Lite Mode** | All features **ON by default**; persistent per-module toggles saved in `config.json` (never auto-re-enabled on restart) + **1-click Ultra-Lite Mode**: toggle Dynamic Backdrop & Liquid Glass, Artwork caching (`Full` / `Now Playing Only` / `Off`), CJK fonts, Discover/Radio, Lyrics, EQ/Speed/Pitch DSP, and Miniplayer/Importer with immediate UI hiding and GPU/RAM eviction |
-| **Windows & Linux Integration** | Zero-spin System Tray (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet` trim + Linux `StatusNotifierItem`/`ksni`), minimize-on-close, global hardware Media Keys (`SMTC` on Windows / `MPRIS D-Bus` on Linux), bundled `Noto Sans` for Linux Vietnamese rendering, `Windows DPAPI` & Linux `Secret Service` encryption, resilient `.json.bak` config recovery |
+| **Audio Engine** | Streaming disk cache (batched `64 KB` I/O flushes), **Equal-Power Crossfade & AutoMix Beat-Sync** (`Off` / `Crossfade` / `AutoMix`), idle audio-sink auto-suspend, `Condvar`-driven playback watcher, AAC 256kbps/160kbps (non-DRM tier streams; **partial Go+**: Widevine/PlayReady CENC tracks play 30s official preview with `PREVIEW 30S` badge), MP3, pure-Rust Ogg Opus, AES-128-CBC HLS & MPEG-TS PES audio extraction, lock-free pre-append async seek, bounded 28-entry LRU artwork cache, resilient WASAPI recovery |
+| **DSP & Controls** | **Smart Volume Normalization** (`-14 dBFS` RMS AGC + soft peak limiter), 10-band graphic equalizer (`31 Hz`–`16 kHz`) with Auto-Headroom anti-clip, 8 built-in presets + **user custom presets**, live `cpal` output device switcher, lazy-allocated **Speed (`0.50x`–`2.00x`) & Pitch (`-12` to `+12 st`)** OLA DSP (`0` buffer overhead in passthrough), **Sleep Timer** (`End of Track`, `15–60m` with 2.4s fade-out + tray SMTC sync), **A–B Section Loop** (seekbar band + pins), scroll-wheel volume (`±5%`), clickable remaining time (`-1:42`), Shuffle & Repeat |
+| **Discovery, Library & Lyrics** | **Direct SoundCloud URL Resolver** (paste/submit SoundCloud track, playlist, or artist URLs from Search or `Ctrl+V` with strict HTTPS allowlist), right-click **Track Context Menu** (`Play Now`, `Play Next`, `Move Up/Down`, `Copy Link`, `View Artist`, `Like`), **Recently Played History** (`recent_history.json`, max 50 tracks, `Up Next \| Recently Played` tabs), **Discover** charts & **Related Tracks Radio**, clickable synced **Lyrics (`LRCLib`)**, **3rd-Party Playlist Importer**, Track & Artists search, full **Artist Profiles** |
+| **Appearance & Miniplayer** | Native Win32 DWM frameless maximize/restore/minimize animations, 72-bar minimal vector waveform seekbar + `AUTOMIX · BPM` pill badge, **Quick Audio Popover**, **Slide-Out Queue Drawer**, **Shortcuts Modal (`?` / `Ctrl+/`)**, bilingual UI (**English** / **Tiếng Việt**), 6 themes (**Liquid Glass**, **OLED Pitch Black**, Midnight Navy, Nord Arctic, Rosé Pine, Flat Minimal), 10 accent modes, **Floating Miniplayer (`Ctrl+M`)**, adaptive `620×400` layout, UI zoom (`Ctrl +/-/0`), lazy CJK/Emoji fonts, frameless 8-way resize |
+| **Performance & Ultra-Lite Mode** | All features **ON by default**; persistent toggles in `config.json` + **1-click Ultra-Lite Mode** (Backdrop/Liquid Glass, Artwork caching `Full` / `Now Playing Only` / `Off`, CJK fonts, Discover/Radio, Lyrics, EQ/Speed/Pitch/Normalization DSP, Miniplayer/Importer), unfocused window frame throttling, minimize-to-taskbar deep sleep & GPU/RAM eviction |
+| **Windows & Linux Integration** | Zero-spin System Tray (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet` + Linux `ksni`), **One-Shot Startup/Manual Update Checker** (single 0-byte `HEAD` request, zero background polling, zero auto-download, toggleable in **About**), global media keys (`SMTC` / `MPRIS D-Bus`), bundled `Noto Sans` for Linux Vietnamese rendering, `Windows DPAPI` & Linux `Secret Service` encryption, `.json.bak` recovery |
 
 ---
 
@@ -138,7 +139,7 @@ MotlySCL is built to be auditable end-to-end across both the desktop client and 
   - **No token/query logging & strict headers:** Access/refresh tokens and URL query strings (OAuth `code`/`state`) are never written to access logs, responses enforce `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, outbound requests enforce strict SoundCloud host allowlists (SSRF protection), and `GET /tracks/{urn}/stream` returns an HTTP `302` directly to SoundCloud's CDN so audio bytes never transit `motlysuana.org`.
   - **Encrypted sessions & instant revocation:** OAuth tokens needed for session refresh are sealed at rest with **AES-256-GCM**, bound to an opaque random `session_id` (and strictly host-pinned so `motlysuana.org` sessions are never sent to backup hosts), and deleted server-side immediately via `POST /auth/logout` when you sign out. You can also self-host `motly-auth-api` with Docker or Fly.io.
 - **Zero-Intermediary Mode (Direct SoundCloud Only):** If you prefer not to touch any OAuth gateway at all, use **Firefox / Zen Auto-Import** or paste your `oauth_token` directly (`F12` / Smart Paste). In direct-token mode, MotlySCL connects directly to SoundCloud (`soundcloud.com`, `api-v2.soundcloud.com`, and SoundCloud CDN hosts) over `rustls` TLS and never calls `motlysuana.org`.
-- **Outbound Network Transparency:** MotlySCL includes **zero telemetry, zero crash-reporting uploaders, zero background auto-updaters, and zero external audio downloaders**. Audio streaming connects strictly to official SoundCloud endpoints (plus your selected OAuth gateway when signed in via 1-click Browser Allow); **Synced Lyrics** (`https://lrclib.net`) and the **Playlist Importer** (HTTPS metadata lookups on allowlisted Spotify/Apple/Deezer/Tidal/Amazon/Resso hosts with hop-by-hop redirect validation, 15s timeout, and 2 MiB size cap) use an isolated HTTP client with zero SoundCloud auth/origin headers and run strictly on user interaction. See [`SECURITY.md`](SECURITY.md#3-complete-outbound-network-inventory) for the full inventory.
+- **Outbound Network Transparency:** MotlySCL includes **zero telemetry, zero crash-reporting uploaders, zero background polling / silent binary auto-updaters, and zero external audio downloaders**. Audio streaming and HTTPS-allowlisted `/resolve` links connect strictly to official SoundCloud endpoints (plus your selected OAuth gateway when signed in via 1-click Browser Allow). **Synced Lyrics** (`https://lrclib.net`) and the **Playlist Importer** (allowlisted Spotify/Apple/Deezer/Tidal/Amazon/Resso hosts with hop-by-hop redirect validation, 15s timeout, and 2 MiB size cap) run strictly on user interaction with zero SoundCloud auth/origin headers. The **One-Shot Update Checker** sends at most a single 0-byte `HEAD` request to `https://github.com/motly-suana/MotlySCL/releases/latest` at startup (toggleable in **Settings → About**) or on manual button click using an isolated transient client dropped immediately, opening the GitHub Release page in your browser instead of downloading binaries. Listening history (`recent_history.json`, capped at 50 tracks) stays strictly local. See [`SECURITY.md`](SECURITY.md#3-complete-outbound-network-inventory) for the full inventory.
 - **Local Token Encryption (`Windows DPAPI`):** On Windows, `oauth_token` and `oauth_session_id` persisted in `config.json` are automatically sealed at rest via **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`, `dpapi:v1:` format) bound to your current Windows user account, with transparent DPAPI sealing for any plaintext config fields.
 
 ---
@@ -153,14 +154,14 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 - [ ] **Discord Rich Presence & Last.fm / ListenBrainz Scrobbling:** Live Discord track status (cover art, artist, elapsed/remaining timestamps) and opt-in playback scrobbling.
 - [ ] **Compact Mini Player & Remappable Hotkeys:** [x] Always-on-top Floating Miniplayer (`Ctrl+M`) shipped; [ ] customizable global shortcuts in Settings remains planned.
 
-### `v1.8` — Packaging Expansion, macOS & Opt-In Updater
+### `v1.8` — Packaging Expansion, macOS & Update Experience
 - [ ] **Linux `.deb` / `.rpm` Packages:** Native distro packages alongside the existing `x86_64.AppImage` artifact.
 - [ ] **Native macOS Builds (`.app` Universal):** Menu bar tray controls, macOS Keychain storage, and native `MPNowPlayingInfoCenter` hardware media key support.
-- [ ] **Opt-In Update Checker:** Non-intrusive release badge inside **About** checking GitHub Releases only when enabled.
+- [x] **One-Shot Update Checker (`v1.7.7`):** Non-intrusive release badge in Sidebar & Settings → **About** checking GitHub Releases once at launch (toggleable) or manually via a single 0-byte `HEAD` request (zero background polling, zero auto-download).
 
 ### `v1.9` — Playback Depth, Offline Library & Lyrics
-- [ ] **Gapless Playback, Crossfade & Loudness Normalization:** Next-track prefetch for zero-gap transitions, smooth track-end crossfade, ReplayGain / EBU R128 normalization, A-B loop repeat, and Sleep Timer.
-- [ ] **Queue & Playlist Management + Offline Cache:** Drag-and-drop queue/playlist reordering, pinned sidebar playlists, custom playlist covers, and one-click offline caching for Liked Tracks & Playlists.
+- [x] **Crossfade, AutoMix Beat-Sync, Loudness Normalization, A–B Loop & Sleep Timer (`v1.7.7`):** Equal-power crossfade + lightweight BPM beat-matching (`AutoMix`), `-14 dBFS` RMS volume normalization with soft peak limiter, interactive seekbar A–B section loop, and fade-out Sleep Timer.
+- [ ] **Queue Controls & Offline Library:** [x] Recently Played history (`recent_history.json`), `Play Next`, and queue Move Up/Down reordering shipped in `v1.7.7`; [ ] drag-and-drop playlist ordering, pinned sidebar playlists, and offline caching remain planned.
 - [ ] **Synced Lyrics (`LRCLib`) & Audio Visualizer:** [x] Clickable time-synced `LRCLib` lyrics shipped in Now Playing; [ ] optional low-CPU GPU spectrum/waveform visualizer remains planned.
 
 ### `v2.0` — Discovery, Theme Engine & Ecosystem
@@ -175,12 +176,17 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 | Shortcut | Action |
 | :--- | :--- |
 | `Space` | Play / Pause |
+| `Left` / `Right` or `J` / `L` | Seek `-5s` / `+5s` |
+| `Ctrl + Right` / `Ctrl + Left` | Next / Previous track (or restart if past 3s) |
+| `M` | Mute / Unmute |
+| `Scroll on Volume` | Adjust volume `±5%` |
+| `Ctrl + V` | Paste & open SoundCloud URL directly |
+| `Right-click track` | Context menu (`Play Now`, `Play Next`, `Move Up/Down`, `Copy Link`, `View Artist`, `Like`) |
 | `Ctrl + M` | Toggle Floating Miniplayer |
-| `Ctrl + Right` | Next track |
-| `Ctrl + Left` | Previous track (or restart if past 3s) |
 | `Ctrl + F` | Focus search bar |
 | `Ctrl + +` / `-` / `0` | Zoom UI in / out / reset |
-| `Esc` | Close Now Playing overlay / Exit Miniplayer |
+| `?` or `Ctrl + /` | Toggle Keyboard & Mouse Shortcuts modal |
+| `Esc` | Dismiss active overlay / Close Now Playing / Exit Miniplayer |
 | Hardware Media Keys | Play, Pause, Next, Previous, Seek (works while minimized to tray) |
 
 ---

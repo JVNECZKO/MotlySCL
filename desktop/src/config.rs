@@ -215,8 +215,42 @@ impl AccentMode {
     }
 }
 
+/// How playback transitions from one track to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionMode {
+    Off,
+    Crossfade,
+    #[default]
+    AutoMix,
+}
+
+impl TransitionMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Crossfade, Self::AutoMix];
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Crossfade => 1,
+            Self::AutoMix => 2,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Off,
+            1 => Self::Crossfade,
+            _ => Self::AutoMix,
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
+}
+
+fn default_transition_secs() -> f32 {
+    5.0
 }
 
 fn default_one() -> f32 {
@@ -266,6 +300,14 @@ pub struct AppConfig {
     /// User-saved named EQ presets (in addition to the built-in ones).
     #[serde(default)]
     pub custom_eq_presets: Vec<CustomEqPreset>,
+    #[serde(default)]
+    pub transition_mode: TransitionMode,
+    #[serde(default = "default_transition_secs")]
+    pub transition_secs: f32,
+    #[serde(default)]
+    pub normalize_volume: bool,
+    #[serde(default)]
+    pub show_remaining_time: bool,
 
     // Appearance & Language
     #[serde(default)]
@@ -284,6 +326,10 @@ pub struct AppConfig {
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
     pub sidebar_collapsed: bool,
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
+    #[serde(default)]
+    pub dismissed_update_tag: Option<String>,
 
     // Modular Performance & Feature Toggles (all default ON; disabled features stay OFF across restarts)
     #[serde(default = "default_true")]
@@ -360,6 +406,10 @@ impl Default for AppConfig {
             eq_gains: [0.0; 10],
             eq_no_clip: true,
             custom_eq_presets: Vec::new(),
+            transition_mode: TransitionMode::AutoMix,
+            transition_secs: 5.0,
+            normalize_volume: false,
+            show_remaining_time: false,
             language: Language::default(),
             theme_preset: ThemePreset::LiquidGlass,
             backdrop_style: BackdropStyle::Kawarp,
@@ -369,6 +419,8 @@ impl Default for AppConfig {
             frameless_titlebar: default_frameless(),
             close_to_tray: default_close_to_tray(),
             sidebar_collapsed: false,
+            check_updates_on_startup: true,
+            dismissed_update_tag: None,
             enable_backdrop_effects: true,
             artwork_mode: ArtworkMode::Full,
             enable_cjk_fonts: true,
@@ -599,6 +651,11 @@ impl AppConfig {
             cfg.bg_brightness.clamp(0.4, 1.6)
         } else {
             1.0
+        };
+        cfg.transition_secs = if cfg.transition_secs.is_finite() {
+            cfg.transition_secs.clamp(1.5, 12.0)
+        } else {
+            5.0
         };
         for g in &mut cfg.eq_gains {
             *g = if g.is_finite() {
@@ -1055,6 +1112,37 @@ mod tests {
         assert!(!reloaded.enable_dsp);
         assert!(!reloaded.enable_miniplayer_and_import);
         assert!(reloaded.is_ultra_lite());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transition_settings_default_to_automix_and_clamp_on_load() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "motly_cfg_transition_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        fs::write(&path, r#"{"prefer_hq":true}"#).unwrap();
+        let defaults = AppConfig::load_from(&path);
+        assert_eq!(defaults.transition_mode, TransitionMode::AutoMix);
+        assert!((defaults.transition_secs - 5.0).abs() < 1e-4);
+
+        fs::write(
+            &path,
+            r#"{"transition_mode":"crossfade","transition_secs":99.0}"#,
+        )
+        .unwrap();
+        let clamped = AppConfig::load_from(&path);
+        assert_eq!(clamped.transition_mode, TransitionMode::Crossfade);
+        assert!((clamped.transition_secs - 12.0).abs() < 1e-4);
 
         let _ = fs::remove_dir_all(&dir);
     }

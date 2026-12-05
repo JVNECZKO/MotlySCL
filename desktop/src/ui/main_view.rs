@@ -37,6 +37,7 @@ use crate::ui::widgets::{
     chip_toggle, empty_state, paint_liquid_glass_panel, paint_spinner, pill_button, playlist_card,
     render_playlist_detail, track_row,
 };
+use crate::updater::UpdateInfo;
 
 pub struct MainViewProps<'a> {
     pub active_tab: NavTab,
@@ -118,6 +119,11 @@ pub struct MainViewProps<'a> {
     pub playlists_error: Option<&'a str>,
     pub queue: &'a [Track],
     pub queue_index: Option<usize>,
+    pub recent_history: &'a [Track],
+    pub queue_page_recent: &'a mut bool,
+    pub available_update: Option<&'a UpdateInfo>,
+    pub update_check_busy: bool,
+    pub update_status_msg: Option<&'a str>,
     pub accent: Color32,
     pub dominant_tint: Color32,
     pub now_playing_t: f32,
@@ -142,7 +148,10 @@ pub struct MainViewAction {
     pub remove_queue_index: Option<usize>,
     pub shuffle_queue: bool,
     pub clear_queue: bool,
+    pub clear_recent_history: bool,
     pub enqueue_track: Option<Track>,
+    pub play_next_track: Option<Track>,
+    pub move_queue_item: Option<(usize, isize)>,
     pub toggle_like: Option<(u64, bool)>,
     pub load_more_likes: bool,
     pub refresh_likes: bool,
@@ -154,6 +163,7 @@ pub struct MainViewAction {
     pub open_account_settings: bool,
     pub start_browser_oauth: bool,
     pub open_artist: Option<u64>,
+    pub copy_track_link: Option<String>,
     pub profile: ProfileViewAction,
     pub now_playing: NowPlayingAction,
     pub settings: SettingsAction,
@@ -414,6 +424,8 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                     &mut body,
                     props.queue,
                     props.queue_index,
+                    props.recent_history,
+                    props.queue_page_recent,
                     props.is_playing,
                     compact,
                     props.artwork,
@@ -444,6 +456,9 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                             cfg_path: props.cfg_path,
                             cache_path: props.cache_path,
                             crash_log_path: props.crash_log_path,
+                            available_update: props.available_update,
+                            update_check_busy: props.update_check_busy,
+                            update_status_msg: props.update_status_msg,
                             accent: props.accent,
                             time: props.time,
                         },
@@ -792,6 +807,12 @@ fn render_search_tab(
                 if r.enqueue {
                     action.enqueue_track = Some(t.clone());
                 }
+                if r.play_next {
+                    action.play_next_track = Some(t.clone());
+                }
+                if r.copy_link {
+                    action.copy_track_link = t.permalink_url.clone();
+                }
                 if let Some(aid) = r.open_artist {
                     action.open_artist = Some(aid);
                 }
@@ -1028,6 +1049,12 @@ fn render_likes_tab(
                 if r.enqueue {
                     action.enqueue_track = Some(track.clone());
                 }
+                if r.play_next {
+                    action.play_next_track = Some(track.clone());
+                }
+                if r.copy_link {
+                    action.copy_track_link = track.permalink_url.clone();
+                }
                 if let Some(aid) = r.open_artist {
                     action.open_artist = Some(aid);
                 }
@@ -1110,6 +1137,8 @@ fn render_discover_tab(
         }
         action.toggle_like = d.toggle_like;
         action.enqueue_track = d.enqueue_track;
+        action.play_next_track = d.play_next_track;
+        action.copy_track_link = d.copy_track_link;
         if let Some(aid) = d.open_artist {
             action.open_artist = Some(aid);
         }
@@ -1274,6 +1303,12 @@ fn render_discover_tab(
                 if r.enqueue {
                     action.enqueue_track = Some(track.clone());
                 }
+                if r.play_next {
+                    action.play_next_track = Some(track.clone());
+                }
+                if r.copy_link {
+                    action.copy_track_link = track.permalink_url.clone();
+                }
                 if let Some(aid) = r.open_artist {
                     action.open_artist = Some(aid);
                 }
@@ -1344,6 +1379,8 @@ fn render_playlists_tab(
         }
         action.toggle_like = d.toggle_like;
         action.enqueue_track = d.enqueue_track;
+        action.play_next_track = d.play_next_track;
+        action.copy_track_link = d.copy_track_link;
         if let Some(aid) = d.open_artist {
             action.open_artist = Some(aid);
         }
@@ -1550,6 +1587,8 @@ fn render_queue_tab(
     ui: &mut Ui,
     queue: &[Track],
     queue_index: Option<usize>,
+    recent_history: &[Track],
+    queue_page_recent: &mut bool,
     is_playing: bool,
     compact: bool,
     artwork: &mut ArtworkCache,
@@ -1559,20 +1598,41 @@ fn render_queue_tab(
     action: &mut MainViewAction,
 ) {
     let s = tr(lang);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
         ui.label(
             egui::RichText::new(s.queue_title)
                 .font(bold(22.0))
                 .color(TEXT_PRIMARY),
         );
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(tracks_count(lang, queue.len()))
-                .font(regular(13.0))
-                .color(TEXT_MUTED),
-        );
+        if chip_toggle(
+            ui,
+            &format!("{} ({})", s.queue_tab_up_next, queue.len()),
+            !*queue_page_recent,
+            accent,
+        )
+        .clicked()
+        {
+            *queue_page_recent = false;
+        }
+        if chip_toggle(
+            ui,
+            &format!("{} ({})", s.queue_tab_recent, recent_history.len()),
+            *queue_page_recent,
+            accent,
+        )
+        .clicked()
+        {
+            *queue_page_recent = true;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if !queue.is_empty() {
+            if *queue_page_recent {
+                if !recent_history.is_empty()
+                    && pill_button(ui, s.clear_history_btn, false, accent).clicked()
+                {
+                    action.clear_recent_history = true;
+                }
+            } else if !queue.is_empty() {
                 if pill_button(ui, s.clear_btn, false, accent).clicked() {
                     action.clear_queue = true;
                 }
@@ -1583,6 +1643,55 @@ fn render_queue_tab(
         });
     });
     ui.add_space(12.0);
+
+    if *queue_page_recent {
+        if recent_history.is_empty() {
+            empty_state(ui, s.recent_empty_title, s.recent_empty_sub);
+            return;
+        }
+        let cur_id = queue_index.and_then(|idx| queue.get(idx)).map(|t| t.id);
+        ScrollArea::vertical()
+            .id_salt("motly_recent_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (i, t) in recent_history.iter().enumerate() {
+                    let r = track_row(
+                        ui,
+                        ("rec_row", i, t.id),
+                        i,
+                        t,
+                        cur_id == Some(t.id),
+                        is_playing,
+                        false,
+                        compact,
+                        artwork,
+                        accent,
+                        time,
+                        lang,
+                    );
+                    if r.play {
+                        action.play_track_in_list = Some((i, recent_history.to_vec()));
+                    }
+                    if r.play_next {
+                        action.play_next_track = Some(t.clone());
+                    }
+                    if r.enqueue {
+                        action.enqueue_track = Some(t.clone());
+                    }
+                    if r.toggle_like {
+                        action.toggle_like = Some((t.id, !t.liked));
+                    }
+                    if r.copy_link {
+                        action.copy_track_link = t.permalink_url.clone();
+                    }
+                    if let Some(aid) = r.open_artist {
+                        action.open_artist = Some(aid);
+                    }
+                }
+                ui.add_space(20.0);
+            });
+        return;
+    }
 
     if queue.is_empty() {
         empty_state(ui, s.queue_empty_title, s.queue_empty_sub);
@@ -1611,11 +1720,23 @@ fn render_queue_tab(
                 if r.play {
                     action.play_queue_index = Some(i);
                 }
+                if r.play_next {
+                    action.play_next_track = Some(t.clone());
+                }
                 if r.toggle_like {
                     action.toggle_like = Some((t.id, !t.liked));
                 }
+                if r.move_up {
+                    action.move_queue_item = Some((i, -1));
+                }
+                if r.move_down {
+                    action.move_queue_item = Some((i, 1));
+                }
                 if r.remove {
                     action.remove_queue_index = Some(i);
+                }
+                if r.copy_link {
+                    action.copy_track_link = t.permalink_url.clone();
                 }
                 if let Some(aid) = r.open_artist {
                     action.open_artist = Some(aid);

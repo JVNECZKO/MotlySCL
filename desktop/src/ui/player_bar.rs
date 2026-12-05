@@ -21,8 +21,8 @@ use crate::ui::icons::{
     LUCIDE_VOLUME_MUTE,
 };
 use crate::ui::theme::{
-    anim_bool, ease_out_cubic, format_duration_secs, glass, lerp_color, regular, semibold, shade,
-    spring_scale, with_alpha, GLASS_MODAL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    anim_bool, bold, ease_out_cubic, format_duration_secs, glass, lerp_color, regular, semibold,
+    shade, spring_scale, with_alpha, GLASS_MODAL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::widgets::{
     paint_artwork_active, paint_liquid_glass_panel, paint_spinner, quality_pill, soft_shadow,
@@ -43,8 +43,11 @@ pub struct PlayerBarProps<'a> {
     pub now_playing_open: bool,
     pub lyrics_open: bool,
     pub queue_open: bool,
+    pub quick_audio_open: bool,
+    pub queue_drawer_open: bool,
+    pub sleep_timer_active: bool,
+    pub show_remaining_time: &'a mut bool,
     pub enable_lyrics: bool,
-    pub enable_dsp: bool,
     pub enable_miniplayer: bool,
     pub drag_seek: &'a mut Option<f64>,
     pub volume: &'a mut f32,
@@ -69,9 +72,38 @@ pub struct PlayerBarAction {
     pub toggle_now_playing: bool,
     pub toggle_lyrics: bool,
     pub toggle_miniplayer: bool,
-    pub open_queue: bool,
-    pub open_audio_settings: bool,
+    pub toggle_queue_drawer: bool,
+    pub toggle_quick_audio: bool,
+    pub time_mode_toggled: bool,
     pub open_artist: Option<u64>,
+}
+
+const WAVEFORM_BARS: usize = 72;
+
+fn track_waveform_bars(track_id: u64) -> [f32; WAVEFORM_BARS] {
+    let mut raw = [0.0f32; WAVEFORM_BARS];
+    let mut state = track_id ^ 0x9E37_79B9_7F4A_7C15;
+    for slot in &mut raw {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        *slot = ((z & 0xFFFF) as f32) / 65535.0;
+    }
+    let mut smoothed = [0.0f32; WAVEFORM_BARS];
+    for i in 0..WAVEFORM_BARS {
+        let prev = raw[i.saturating_sub(1)];
+        let cur = raw[i];
+        let next = raw[(i + 1).min(WAVEFORM_BARS - 1)];
+        let avg = 0.25 * prev + 0.50 * cur + 0.25 * next;
+        let t = i as f32 / (WAVEFORM_BARS - 1) as f32;
+        // Intro/outro musical contour + punchy mid dynamics
+        let env = (0.55 + 0.45 * (t * std::f32::consts::PI).sin())
+            * (0.85 + 0.15 * (t * 14.0).sin().abs());
+        smoothed[i] = (avg * env).clamp(0.18, 1.0);
+    }
+    smoothed
 }
 
 pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> PlayerBarAction {
@@ -136,7 +168,74 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 vec2(seek_w, line_h),
             );
             let pill_cr = CornerRadius::same(3);
-            ui.painter().rect_filled(track_line, pill_cr, glass(0.11));
+
+            // Minimal SoundCloud-style vector waveform seekbar (0 textures, 0 heap alloc)
+            if duration > 0.0 {
+                if let Some(track) = props.current_track {
+                    let bars = track_waveform_bars(track.id);
+                    let step = seek_w / WAVEFORM_BARS as f32;
+                    let bar_w = (step * 0.56).clamp(1.6, 3.2);
+                    let max_bar_h = 9.0 + 4.5 * sh;
+                    let min_bar_h = 2.2;
+                    let hover_frac = seek_resp
+                        .hover_pos()
+                        .map(|hp| ((hp.x - seek_left) / seek_w).clamp(0.0, 1.0));
+                    for (idx, amp) in bars.iter().enumerate() {
+                        let bar_t = (idx as f32 + 0.5) / WAVEFORM_BARS as f32;
+                        let bh = min_bar_h + (max_bar_h - min_bar_h) * (*amp);
+                        let bx = seek_left + idx as f32 * step + (step - bar_w) * 0.5;
+                        let br = Rect::from_center_size(
+                            pos2(bx + bar_w * 0.5, dock.top() + 10.5),
+                            vec2(bar_w, bh),
+                        );
+                        let col = if bar_t <= frac {
+                            props.accent
+                        } else if hover_frac.is_some_and(|hf| bar_t <= hf) {
+                            with_alpha(props.accent, 0.36)
+                        } else {
+                            glass(0.16)
+                        };
+                        ui.painter().rect_filled(br, CornerRadius::same(1), col);
+                    }
+                } else {
+                    ui.painter().rect_filled(track_line, pill_cr, glass(0.11));
+                    let filled_w = seek_w * frac;
+                    if filled_w > 1.0 {
+                        let filled_rect =
+                            Rect::from_min_size(track_line.min, vec2(filled_w, track_line.height()));
+                        ui.painter().rect_filled(filled_rect, pill_cr, props.accent);
+                    }
+                }
+            } else {
+                ui.painter().rect_filled(track_line, pill_cr, glass(0.11));
+            }
+
+            // Highlight active A-B loop span & markers directly on the seekbar
+            if duration > 0.0 {
+                if let Some((a_secs, b_opt)) = props.snap.ab_loop {
+                    let ax = seek_left + ((a_secs / duration).clamp(0.0, 1.0) as f32) * seek_w;
+                    if let Some(b_secs) = b_opt {
+                        let bx = seek_left + ((b_secs / duration).clamp(0.0, 1.0) as f32) * seek_w;
+                        let band = Rect::from_min_max(
+                            pos2(ax.min(bx), dock.top() + 3.0),
+                            pos2(ax.max(bx), dock.top() + 18.0),
+                        );
+                        ui.painter().rect_filled(
+                            band,
+                            CornerRadius::same(3),
+                            with_alpha(props.accent, 0.20),
+                        );
+                        ui.painter().line_segment(
+                            [pos2(bx, dock.top() + 3.0), pos2(bx, dock.top() + 18.0)],
+                            Stroke::new(1.5_f32, props.accent),
+                        );
+                    }
+                    ui.painter().line_segment(
+                        [pos2(ax, dock.top() + 3.0), pos2(ax, dock.top() + 18.0)],
+                        Stroke::new(1.5_f32, props.accent),
+                    );
+                }
+            }
 
             // Animated shimmer wave while buffering uncached/HLS seek segments
             if props.buffering {
@@ -156,11 +255,6 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             }
 
             let filled_w = seek_w * frac;
-            if filled_w > 1.0 {
-                let filled_rect =
-                    Rect::from_min_size(track_line.min, vec2(filled_w, track_line.height()));
-                ui.painter().rect_filled(filled_rect, pill_cr, props.accent);
-            }
 
             if duration > 0.0 {
                 if let Some(p) = seek_resp.interact_pointer_pos() {
@@ -476,6 +570,41 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                                 text_right = text_right.max(q_x + w);
                             }
                         }
+                        if let Some((bpm, beat_matched)) = props.snap.automix_badge {
+                            let badge = match (beat_matched, bpm) {
+                                (true, Some(b)) => format!("AUTOMIX · {b} BPM"),
+                                (true, None) => "AUTOMIX".to_string(),
+                                (false, _) => "CROSSFADE".to_string(),
+                            };
+                            let ax = text_right.max(artist_rect.right()) + 6.0;
+                            let g = ui
+                                .painter()
+                                .layout_no_wrap(badge, bold(8.0), props.accent);
+                            let bw = g.size().x + 12.0;
+                            if ax + bw <= text_right_bound {
+                                let rect = Rect::from_min_size(
+                                    pos2(ax, artist_rect.center().y - 8.5),
+                                    vec2(bw, 17.0),
+                                );
+                                ui.painter().rect_filled(
+                                    rect,
+                                    CornerRadius::same(5),
+                                    with_alpha(props.accent, 0.20),
+                                );
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    CornerRadius::same(5),
+                                    Stroke::new(1.0_f32, with_alpha(props.accent, 0.45)),
+                                    StrokeKind::Inside,
+                                );
+                                ui.painter().galley(
+                                    rect.center() - g.size() * 0.5,
+                                    g,
+                                    props.accent,
+                                );
+                                text_right = text_right.max(rect.right());
+                            }
+                        }
                     }
 
                     if show_heart {
@@ -617,6 +746,18 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 if vol_resp.drag_stopped() || vol_resp.clicked() {
                     action.volume_committed = Some(*props.volume);
                 }
+                if vol_resp.hovered() {
+                    let dy = ctx.input(|i| i.raw_scroll_delta.y);
+                    if dy.abs() > 0.1 {
+                        let nv = (*props.volume + dy.signum() * 0.05).clamp(0.0, 1.0);
+                        *props.volume = nv;
+                        if nv > 0.0 {
+                            *props.muted_restore = None;
+                        }
+                        action.volume_changed = Some(nv);
+                        action.volume_committed = Some(nv);
+                    }
+                }
                 cursor_x = vol_rect.left() - 18.0;
             }
 
@@ -628,6 +769,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 } else {
                     LUCIDE_VOLUME_HIGH
                 };
+                let mute_rect = Rect::from_center_size(pos2(cursor_x, cy), Vec2::splat(28.0));
                 if transport_icon(
                     ui,
                     pos2(cursor_x, cy),
@@ -652,6 +794,18 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     action.volume_changed = Some(*props.volume);
                     action.volume_committed = Some(*props.volume);
                 }
+                if ui.rect_contains_pointer(mute_rect) {
+                    let dy = ctx.input(|i| i.raw_scroll_delta.y);
+                    if dy.abs() > 0.1 {
+                        let nv = (*props.volume + dy.signum() * 0.05).clamp(0.0, 1.0);
+                        *props.volume = nv;
+                        if nv > 0.0 {
+                            *props.muted_restore = None;
+                        }
+                        action.volume_changed = Some(nv);
+                        action.volume_committed = Some(nv);
+                    }
+                }
                 cursor_x -= 30.0;
             }
 
@@ -663,28 +817,32 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     16.5,
                     "motly_bar_queue",
                     s.nav_queue,
-                    props.queue_open,
+                    props.queue_drawer_open || props.queue_open,
                     props.accent,
                     |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_QUEUE, pt, sz, col),
                 ) {
-                    action.open_queue = true;
+                    action.toggle_queue_drawer = true;
                 }
                 cursor_x -= 30.0;
             }
 
-            if props.enable_dsp && cursor_x - 15.0 >= right_min {
+            if cursor_x - 15.0 >= right_min {
+                let quick_active = props.quick_audio_open
+                    || props.eq_or_speed_active
+                    || props.sleep_timer_active
+                    || props.snap.ab_loop.is_some();
                 if transport_icon(
                     ui,
                     pos2(cursor_x, cy),
                     28.0,
                     16.0,
                     "motly_bar_eq",
-                    s.audio_eq_speed_tip,
-                    props.eq_or_speed_active,
+                    s.quick_audio_tip,
+                    quick_active,
                     props.accent,
                     |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_SLIDERS, pt, sz, col),
                 ) {
-                    action.open_audio_settings = true;
+                    action.toggle_quick_audio = true;
                 }
                 cursor_x -= 30.0;
             }
@@ -731,18 +889,36 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
 
             let time_right = cursor_x;
             if duration > 0.0 && time_right - right_min > 86.0 {
-                let time_str = format!(
-                    "{} / {}",
-                    format_duration_secs(display_pos),
+                let right_str = if *props.show_remaining_time {
+                    format!("-{}", format_duration_secs((duration - display_pos).max(0.0)))
+                } else {
                     format_duration_secs(duration)
+                };
+                let time_str = format!("{} / {}", format_duration_secs(display_pos), right_str);
+                let tg = ui
+                    .painter()
+                    .layout_no_wrap(time_str, regular(12.0), TEXT_SECONDARY);
+                let trect = Rect::from_min_size(
+                    pos2(time_right - tg.size().x - 4.0, cy - 11.0),
+                    vec2(tg.size().x + 8.0, 22.0),
                 );
-                ui.painter().text(
-                    pos2(time_right, cy),
-                    Align2::RIGHT_CENTER,
-                    time_str,
-                    regular(12.0),
-                    TEXT_SECONDARY,
+                let tresp = ui
+                    .interact(trect, Id::new("motly_time_toggle"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(s.time_remaining_tip);
+                ui.painter().galley(
+                    pos2(time_right - tg.size().x, cy - tg.size().y * 0.5),
+                    tg,
+                    if tresp.hovered() {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_SECONDARY
+                    },
                 );
+                if tresp.clicked() {
+                    *props.show_remaining_time = !*props.show_remaining_time;
+                    action.time_mode_toggled = true;
+                }
             }
         });
 

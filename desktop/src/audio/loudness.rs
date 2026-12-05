@@ -1,0 +1,206 @@
+//! Zero-allocation real-time Smart Volume Normalization (gentle AGC + soft limiter).
+//!
+//! Keeps tracks on SoundCloud at consistent perceived loudness (-14 dBFS RMS target)
+//! without modifying samples when disabled (`enabled == false` = bit-exact passthrough, 0% overhead).
+
+use std::num::NonZero;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use rodio::source::SeekError;
+use rodio::Source;
+
+const TARGET_RMS: f32 = 0.20;
+const MIN_SIGNAL_RMS: f32 = 0.008;
+const MIN_GAIN: f32 = 0.45;
+const MAX_GAIN: f32 = 1.85;
+const CEILING: f32 = 0.98;
+
+#[derive(Default)]
+pub struct LoudnessParams {
+    enabled: AtomicBool,
+}
+
+impl LoudnessParams {
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+}
+
+/// Real-time RMS automatic gain control + soft peak ceiling wrapping any `rodio::Source`.
+pub struct LoudnessSource<S: Source> {
+    inner: S,
+    params: Arc<LoudnessParams>,
+    channels: usize,
+    sample_rate: u32,
+    rms_sq: f32,
+    gain: f32,
+    env_alpha: f32,
+    attack_alpha: f32,
+    release_alpha: f32,
+    cached_enabled: bool,
+    check_counter: u8,
+}
+
+impl<S: Source> LoudnessSource<S> {
+    pub fn new(inner: S, params: Arc<LoudnessParams>) -> Self {
+        let channels = inner.channels().get().max(1) as usize;
+        let sample_rate = inner.sample_rate().get().max(8_000);
+        let rate_samples = (sample_rate as usize * channels) as f32;
+        // ~300 ms RMS integration window, ~40 ms attack (duck fast), ~1200 ms release (gentle boost)
+        let env_alpha = (1.0 / (0.30 * rate_samples)).clamp(1e-5, 0.01);
+        let attack_alpha = (1.0 / (0.04 * rate_samples)).clamp(1e-5, 0.02);
+        let release_alpha = (1.0 / (1.20 * rate_samples)).clamp(1e-6, 0.005);
+        let cached_enabled = params.is_enabled();
+
+        Self {
+            inner,
+            params,
+            channels,
+            sample_rate,
+            rms_sq: TARGET_RMS * TARGET_RMS,
+            gain: 1.0,
+            env_alpha,
+            attack_alpha,
+            release_alpha,
+            cached_enabled,
+            check_counter: 0,
+        }
+    }
+
+    #[inline]
+    fn soft_limit(x: f32) -> f32 {
+        let ax = x.abs();
+        if ax <= CEILING {
+            x
+        } else {
+            // Asymptotic knee between CEILING (0.98) and 1.0 — avoids harsh digital clip.
+            let over = ax - CEILING;
+            let compressed = CEILING + (1.0 - CEILING) * (over / (over + (1.0 - CEILING)));
+            compressed.copysign(x)
+        }
+    }
+}
+
+impl<S: Source> Iterator for LoudnessSource<S> {
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        let s = self.inner.next()?;
+
+        if self.check_counter == 0 {
+            self.cached_enabled = self.params.is_enabled();
+        }
+        self.check_counter = self.check_counter.wrapping_add(1) & 63;
+
+        if !self.cached_enabled {
+            return Some(s);
+        }
+
+        if !s.is_finite() {
+            return Some(0.0);
+        }
+
+        self.rms_sq += self.env_alpha * (s * s - self.rms_sq);
+        let rms = self.rms_sq.max(0.0).sqrt();
+
+        let target_gain = if rms > MIN_SIGNAL_RMS {
+            (TARGET_RMS / rms).clamp(MIN_GAIN, MAX_GAIN)
+        } else {
+            1.0
+        };
+
+        let alpha = if target_gain < self.gain {
+            self.attack_alpha
+        } else {
+            self.release_alpha
+        };
+        self.gain += alpha * (target_gain - self.gain);
+
+        Some(Self::soft_limit(s * self.gain))
+    }
+}
+
+impl<S: Source> Source for LoudnessSource<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+
+    fn channels(&self) -> NonZero<u16> {
+        NonZero::new(self.channels as u16).unwrap_or_else(|| self.inner.channels())
+    }
+
+    fn sample_rate(&self) -> NonZero<u32> {
+        NonZero::new(self.sample_rate).unwrap_or_else(|| self.inner.sample_rate())
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.rms_sq = TARGET_RMS * TARGET_RMS;
+        self.gain = 1.0;
+        self.check_counter = 0;
+        self.inner.try_seek(pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rodio::buffer::SamplesBuffer;
+    use rodio::math::nz;
+
+    #[test]
+    fn disabled_bypasses_bit_exact() {
+        let params = Arc::new(LoudnessParams::default());
+        let data = vec![0.02f32, -0.75, 0.33, 0.99];
+        let out: Vec<f32> = LoudnessSource::new(
+            SamplesBuffer::new(nz!(2), nz!(48000), data.clone()),
+            params,
+        )
+        .collect();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn normalizer_boosts_quiet_track_and_attenuates_loud_track_without_clipping() {
+        let params = Arc::new(LoudnessParams::default());
+        params.set_enabled(true);
+
+        // Quiet 0.05 amplitude signal (~1.5s @ 48 kHz stereo) -> should rise meaningfully
+        let quiet = vec![0.05f32; 48_000 * 2 * 2];
+        let quiet_out: Vec<f32> =
+            LoudnessSource::new(SamplesBuffer::new(nz!(2), nz!(48000), quiet), params.clone())
+                .collect();
+        let tail_quiet = quiet_out.last().copied().unwrap().abs();
+        assert!(tail_quiet > 0.065, "quiet signal must be boosted, got {tail_quiet}");
+
+        // Hot 0.95 amplitude signal (~0.5s @ 48 kHz stereo) -> must attenuate & never exceed 1.0
+        let loud = vec![0.95f32; 48_000 * 2];
+        let loud_out: Vec<f32> =
+            LoudnessSource::new(SamplesBuffer::new(nz!(2), nz!(48000), loud), params).collect();
+        let peak_loud = loud_out.iter().copied().fold(0.0f32, |a, x| a.max(x.abs()));
+        let tail_loud = loud_out.last().copied().unwrap().abs();
+        assert!(peak_loud <= 1.0, "soft limiter exceeded 1.0: {peak_loud}");
+        assert!(tail_loud < 0.70, "loud signal must attenuate toward target, got {tail_loud}");
+    }
+
+    #[test]
+    fn normalizer_does_not_amplify_silence_floor() {
+        let params = Arc::new(LoudnessParams::default());
+        params.set_enabled(true);
+        let floor = vec![0.001f32; 48_000 * 2];
+        let out: Vec<f32> =
+            LoudnessSource::new(SamplesBuffer::new(nz!(2), nz!(48000), floor), params).collect();
+        assert!(out.last().copied().unwrap().abs() <= 0.002);
+    }
+}

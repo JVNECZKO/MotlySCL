@@ -39,6 +39,9 @@ use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Icon, Window, WindowAttributes, WindowId};
 
+#[cfg(target_os = "windows")]
+use crate::platform::win_frameless;
+
 #[derive(Debug, Clone)]
 pub enum RunnerEvent {
     RequestRepaint(Instant),
@@ -60,6 +63,8 @@ pub trait NativeApp {
     fn explicit_quit_requested(&self) -> bool;
     fn on_hide_to_tray(&mut self, ctx: &egui::Context, window: &Window);
     fn on_restore_from_tray(&mut self);
+    fn on_minimize_to_taskbar(&mut self, ctx: &egui::Context);
+    fn on_restore_from_minimize(&mut self);
     fn on_exit(&mut self);
 }
 
@@ -118,19 +123,13 @@ impl GlState {
                 .map_err(|e| format!("finalize_window failed: {e}"))?,
         };
 
-        // Ensure frameless Windows windows support native taskbar minimize/restore animations
+        // Install native DWM frameless window styling, 1px glass frame shadow, Win11 rounded corners,
+        // `WM_NCCALCSIZE` chrome stripping, and smooth `WM_NCHITTEST` border resizing.
         #[cfg(target_os = "windows")]
         if !cfg.decorations {
             if let Ok(wh) = window.window_handle() {
                 if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
-                    use windows_sys::Win32::UI::WindowsAndMessaging::{
-                        GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_MINIMIZEBOX,
-                    };
-                    let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
-                    unsafe {
-                        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                        SetWindowLongPtrW(hwnd, GWL_STYLE, style | (WS_MINIMIZEBOX as isize));
-                    }
+                    win_frameless::install_frameless_window(h.hwnd.get() as *mut std::ffi::c_void);
                 }
             }
         }
@@ -209,14 +208,6 @@ impl GlState {
     }
 }
 
-#[cfg(target_os = "windows")]
-#[derive(Clone, Copy)]
-struct ActiveResizeState {
-    dir: egui::ResizeDirection,
-    start_cursor: (i32, i32),
-    start_rect: (i32, i32, i32, i32),
-}
-
 struct ActiveRunner {
     gl_state: GlState,
     egui_ctx: egui::Context,
@@ -228,10 +219,7 @@ struct ActiveRunner {
     redraw_queued: bool,
     first_frame_shown: bool,
     is_maximized: bool,
-    #[cfg(target_os = "windows")]
-    normal_bounds: Option<(i32, i32, i32, i32)>,
-    #[cfg(target_os = "windows")]
-    active_resize: Option<ActiveResizeState>,
+    minimized_sleep: bool,
     #[cfg(feature = "demo-capture")]
     frame_count: u64,
     #[cfg(feature = "demo-capture")]
@@ -248,21 +236,7 @@ pub struct MotlyRunner {
 }
 
 impl MotlyRunner {
-    fn enter_tray_mode(
-        st: &mut ActiveRunner,
-        hidden: &Arc<AtomicBool>,
-        event_loop: &ActiveEventLoop,
-    ) {
-        if hidden.load(Ordering::Acquire) {
-            event_loop.set_control_flow(ControlFlow::Wait);
-            return;
-        }
-        hidden.store(true, Ordering::Release);
-        st.next_repaint = None;
-        st.redraw_queued = false;
-
-        // Release transient GPU/RAM UI caches cleanly BEFORE sleeping in tray.
-        st.app.on_hide_to_tray(&st.egui_ctx, &st.gl_state.window);
+    fn flush_and_trim_working_set(st: &mut ActiveRunner) {
         let delta = {
             let tex_mgr = st.egui_ctx.tex_manager();
             let mut tm = tex_mgr.write();
@@ -274,11 +248,6 @@ impl MotlyRunner {
         unsafe {
             st.gl_state.gl.flush();
         }
-        st.gl_state.window.set_visible(false);
-        event_loop.set_control_flow(ControlFlow::Wait);
-
-        // Trim UI working set ONCE after the window is hidden and ControlFlow::Wait is active.
-        // Because the UI thread never wakes while hidden, idle pages stay evicted at 0.0% CPU.
         #[cfg(target_os = "windows")]
         unsafe {
             use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
@@ -287,7 +256,63 @@ impl MotlyRunner {
         }
     }
 
+    fn enter_tray_mode(
+        st: &mut ActiveRunner,
+        hidden: &Arc<AtomicBool>,
+        event_loop: &ActiveEventLoop,
+    ) {
+        if hidden.load(Ordering::Acquire) && !st.minimized_sleep {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        st.minimized_sleep = false;
+        hidden.store(true, Ordering::Release);
+        st.next_repaint = None;
+        st.redraw_queued = false;
+
+        // Release transient GPU/RAM UI caches cleanly BEFORE sleeping in tray.
+        st.app.on_hide_to_tray(&st.egui_ctx, &st.gl_state.window);
+        Self::flush_and_trim_working_set(st);
+        st.gl_state.window.set_visible(false);
+        event_loop.set_control_flow(ControlFlow::Wait);
+    }
+
+    fn enter_minimized_sleep(
+        st: &mut ActiveRunner,
+        hidden: &Arc<AtomicBool>,
+        event_loop: &ActiveEventLoop,
+    ) {
+        if !st.first_frame_shown || st.minimized_sleep || hidden.load(Ordering::Acquire) {
+            return;
+        }
+        st.minimized_sleep = true;
+        hidden.store(true, Ordering::Release);
+        st.next_repaint = None;
+        st.redraw_queued = false;
+
+        // Release GPU textures, heavy CJK fonts, and trim working set while keeping
+        // the Taskbar button intact and routing track changes via HeadlessController.
+        st.app.on_minimize_to_taskbar(&st.egui_ctx);
+        Self::flush_and_trim_working_set(st);
+        event_loop.set_control_flow(ControlFlow::Wait);
+    }
+
+    fn wake_from_minimized(st: &mut ActiveRunner, hidden: &Arc<AtomicBool>) {
+        if !st.minimized_sleep {
+            return;
+        }
+        st.minimized_sleep = false;
+        hidden.store(false, Ordering::Release);
+        st.app.on_restore_from_minimize();
+        st.next_repaint = Some(Instant::now());
+        if !st.redraw_queued {
+            st.redraw_queued = true;
+            st.gl_state.window.request_redraw();
+        }
+    }
+
     fn restore_from_tray(st: &mut ActiveRunner, hidden: &Arc<AtomicBool>) {
+        st.minimized_sleep = false;
         hidden.store(false, Ordering::Release);
         st.gl_state.window.set_visible(true);
         st.gl_state.window.focus_window();
@@ -358,104 +383,23 @@ impl MotlyRunner {
                         {
                             if let Ok(wh) = win.window_handle() {
                                 if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
-                                    use windows_sys::Win32::UI::WindowsAndMessaging::{
-                                        ShowWindow, SW_MINIMIZE,
-                                    };
-                                    unsafe {
-                                        ShowWindow(
-                                            h.hwnd.get() as *mut std::ffi::c_void,
-                                            SW_MINIMIZE,
-                                        );
-                                    }
+                                    win_frameless::minimize(h.hwnd.get() as *mut std::ffi::c_void);
                                 }
                             }
                         }
+                        #[cfg(not(target_os = "windows"))]
                         win.set_minimized(true);
                     }
                     ViewportCommand::Maximized(want_max) => {
                         #[cfg(target_os = "windows")]
                         if let Ok(wh) = win.window_handle() {
                             if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
-                                use windows_sys::Win32::Foundation::RECT;
-                                use windows_sys::Win32::UI::WindowsAndMessaging::{
-                                    GetWindowRect, IsZoomed, SetWindowPos, ShowWindow,
-                                    SystemParametersInfoW, SPI_GETWORKAREA, SWP_FRAMECHANGED,
-                                    SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE,
-                                };
                                 let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
-                                let mut work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
-                                unsafe {
-                                    SystemParametersInfoW(
-                                        SPI_GETWORKAREA,
-                                        0,
-                                        &mut work as *mut RECT as *mut std::ffi::c_void,
-                                        0,
-                                    );
-                                }
-                                let work_w = (work.right - work.left).max(800);
-                                let work_h = (work.bottom - work.top).max(600);
-
-                                if want_max {
-                                    let mut cur = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                                    if unsafe { GetWindowRect(hwnd, &mut cur) } != 0 {
-                                        let cw = cur.right - cur.left;
-                                        let ch = cur.bottom - cur.top;
-                                        if cw < work_w - 24 || ch < work_h - 24 {
-                                            st.normal_bounds = Some((
-                                                cur.left,
-                                                cur.top,
-                                                cw.max(620),
-                                                ch.max(400),
-                                            ));
-                                        }
-                                    }
-                                    unsafe {
-                                        SetWindowPos(
-                                            hwnd,
-                                            std::ptr::null_mut(),
-                                            work.left,
-                                            work.top,
-                                            work_w,
-                                            work_h,
-                                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                                        );
-                                    }
-                                    st.is_maximized = true;
-                                    crate::ui::titlebar::set_window_maximized(true);
-                                    st.next_repaint = Some(Instant::now());
-                                } else {
-                                    if unsafe { IsZoomed(hwnd) != 0 } {
-                                        unsafe {
-                                            ShowWindow(hwnd, SW_RESTORE);
-                                        }
-                                    }
-                                    let fallback_w = (work_w * 72 / 100).clamp(640, (work_w - 40).max(640));
-                                    let fallback_h = (work_h * 76 / 100).clamp(440, (work_h - 40).max(440));
-                                    let fallback = (
-                                        work.left + (work_w - fallback_w) / 2,
-                                        work.top + (work_h - fallback_h) / 2,
-                                        fallback_w,
-                                        fallback_h,
-                                    );
-                                    let (x, y, w, hh) = match st.normal_bounds.take() {
-                                        Some(b) if b.2 < work_w - 24 || b.3 < work_h - 24 => b,
-                                        _ => fallback,
-                                    };
-                                    unsafe {
-                                        SetWindowPos(
-                                            hwnd,
-                                            std::ptr::null_mut(),
-                                            x,
-                                            y,
-                                            w,
-                                            hh,
-                                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                                        );
-                                    }
-                                    st.is_maximized = false;
-                                    crate::ui::titlebar::set_window_maximized(false);
-                                    st.next_repaint = Some(Instant::now());
-                                }
+                                win_frameless::set_maximized(hwnd, want_max);
+                                let actual_max = win_frameless::is_maximized(hwnd);
+                                st.is_maximized = actual_max;
+                                crate::ui::titlebar::set_window_maximized(actual_max);
+                                st.next_repaint = Some(Instant::now());
                             }
                         }
                         #[cfg(not(target_os = "windows"))]
@@ -463,34 +407,6 @@ impl MotlyRunner {
                             win.set_maximized(want_max);
                             st.is_maximized = want_max;
                             crate::ui::titlebar::set_window_maximized(want_max);
-                        }
-                    }
-                    #[cfg(target_os = "windows")]
-                    ViewportCommand::BeginResize(dir) => {
-                        if let Ok(wh) = win.window_handle() {
-                            if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
-                                use windows_sys::Win32::Foundation::{POINT, RECT};
-                                use windows_sys::Win32::UI::WindowsAndMessaging::{
-                                    GetCursorPos, GetWindowRect,
-                                };
-                                let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
-                                let mut pt = POINT { x: 0, y: 0 };
-                                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                                if unsafe { GetCursorPos(&mut pt) != 0 && GetWindowRect(hwnd, &mut rc) != 0 } {
-                                    st.active_resize = Some(ActiveResizeState {
-                                        dir,
-                                        start_cursor: (pt.x, pt.y),
-                                        start_rect: (
-                                            rc.left,
-                                            rc.top,
-                                            rc.right - rc.left,
-                                            rc.bottom - rc.top,
-                                        ),
-                                    });
-                                    st.is_maximized = false;
-                                    crate::ui::titlebar::set_window_maximized(false);
-                                }
-                            }
                         }
                     }
                     other => filtered.push(other),
@@ -696,10 +612,7 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             redraw_queued: true,
             first_frame_shown: false,
             is_maximized: false,
-            #[cfg(target_os = "windows")]
-            normal_bounds: None,
-            #[cfg(target_os = "windows")]
-            active_resize: None,
+            minimized_sleep: false,
             #[cfg(feature = "demo-capture")]
             frame_count: 0,
             #[cfg(feature = "demo-capture")]
@@ -748,7 +661,11 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
                     event_loop.exit();
                     return;
                 }
-                if self.window_hidden.load(Ordering::Acquire) {
+                if st.minimized_sleep {
+                    st.gl_state.window.set_minimized(false);
+                    st.gl_state.window.focus_window();
+                    Self::wake_from_minimized(st, &self.window_hidden);
+                } else if self.window_hidden.load(Ordering::Acquire) {
                     Self::restore_from_tray(st, &self.window_hidden);
                 } else {
                     if st.gl_state.window.is_visible() == Some(false) {
@@ -772,73 +689,6 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         }
         if let DeviceEvent::MouseMotion { delta } = event {
             if let Some(st) = self.state.as_mut() {
-                #[cfg(target_os = "windows")]
-                if let Some(ActiveResizeState {
-                    dir,
-                    start_cursor: (sx, sy),
-                    start_rect: (rx, ry, rw, rh),
-                }) = st.active_resize
-                {
-                    if let Ok(wh) = st.gl_state.window.window_handle() {
-                        if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
-                            use windows_sys::Win32::Foundation::POINT;
-                            use windows_sys::Win32::UI::WindowsAndMessaging::{
-                                GetCursorPos, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
-                            };
-                            let mut pt = POINT { x: 0, y: 0 };
-                            if unsafe { GetCursorPos(&mut pt) } != 0 {
-                                let dx = pt.x - sx;
-                                let dy = pt.y - sy;
-                                let min_w = (620.0 * st.gl_state.window.scale_factor()) as i32;
-                                let min_h = (400.0 * st.gl_state.window.scale_factor()) as i32;
-                                let (mut nx, mut ny, mut nw, mut nh) = (rx, ry, rw, rh);
-                                match dir {
-                                    egui::ResizeDirection::East
-                                    | egui::ResizeDirection::NorthEast
-                                    | egui::ResizeDirection::SouthEast => {
-                                        nw = (rw + dx).max(min_w);
-                                    }
-                                    egui::ResizeDirection::West
-                                    | egui::ResizeDirection::NorthWest
-                                    | egui::ResizeDirection::SouthWest => {
-                                        let new_w = (rw - dx).max(min_w);
-                                        nx = rx + (rw - new_w);
-                                        nw = new_w;
-                                    }
-                                    _ => {}
-                                }
-                                match dir {
-                                    egui::ResizeDirection::South
-                                    | egui::ResizeDirection::SouthEast
-                                    | egui::ResizeDirection::SouthWest => {
-                                        nh = (rh + dy).max(min_h);
-                                    }
-                                    egui::ResizeDirection::North
-                                    | egui::ResizeDirection::NorthEast
-                                    | egui::ResizeDirection::NorthWest => {
-                                        let new_h = (rh - dy).max(min_h);
-                                        ny = ry + (rh - new_h);
-                                        nh = new_h;
-                                    }
-                                    _ => {}
-                                }
-                                unsafe {
-                                    SetWindowPos(
-                                        h.hwnd.get() as *mut std::ffi::c_void,
-                                        std::ptr::null_mut(),
-                                        nx,
-                                        ny,
-                                        nw,
-                                        nh,
-                                        SWP_NOZORDER | SWP_NOACTIVATE,
-                                    );
-                                }
-                                st.next_repaint = Some(Instant::now());
-                            }
-                        }
-                    }
-                    return;
-                }
                 if st.gl_state.window.has_focus() {
                     st.egui_winit.on_mouse_motion(delta);
                 }
@@ -874,24 +724,46 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             return;
         }
 
+        // Wake smoothly from taskbar minimize before checking `window_hidden`.
+        if st.minimized_sleep {
+            let restoring = st.gl_state.window.is_minimized() != Some(true)
+                && (matches!(event, WindowEvent::Resized(sz) if sz.width > 0 && sz.height > 0)
+                    || matches!(
+                        event,
+                        WindowEvent::Focused(true)
+                            | WindowEvent::RedrawRequested
+                            | WindowEvent::Occluded(false)
+                    ));
+            if restoring {
+                Self::wake_from_minimized(st, &self.window_hidden);
+            } else {
+                return;
+            }
+        }
+
         // Critical: while hidden in System Tray, ignore ALL focus/move/occlusion/redraw events!
         if self.window_hidden.load(Ordering::Acquire) {
             return;
         }
 
-        #[cfg(target_os = "windows")]
-        if matches!(
-            event,
-            WindowEvent::MouseInput {
-                state: winit::event::ElementState::Released,
-                ..
-            } | WindowEvent::Focused(false)
-        ) {
-            st.active_resize = None;
-        }
-
         if let WindowEvent::Resized(size) = &event {
+            if (size.width == 0 && size.height == 0)
+                || st.gl_state.window.is_minimized() == Some(true)
+            {
+                Self::enter_minimized_sleep(st, &self.window_hidden, event_loop);
+                return;
+            }
             st.gl_state.resize(*size);
+            #[cfg(target_os = "windows")]
+            if let Ok(wh) = st.gl_state.window.window_handle() {
+                if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
+                    let max = win_frameless::is_maximized(h.hwnd.get() as *mut std::ffi::c_void);
+                    if st.is_maximized != max {
+                        st.is_maximized = max;
+                        crate::ui::titlebar::set_window_maximized(max);
+                    }
+                }
+            }
             #[cfg(not(target_os = "windows"))]
             {
                 let max = st.gl_state.window.is_maximized();
@@ -900,6 +772,7 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
                     crate::ui::titlebar::set_window_maximized(max);
                 }
             }
+            st.next_repaint = Some(Instant::now());
         }
 
         if matches!(event, WindowEvent::RedrawRequested) {
@@ -922,6 +795,13 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             st.app.on_exit();
             st.painter.destroy();
             event_loop.exit();
+            return;
+        }
+
+        if !self.window_hidden.load(Ordering::Acquire)
+            && st.gl_state.window.is_minimized() == Some(true)
+        {
+            Self::enter_minimized_sleep(st, &self.window_hidden, event_loop);
             return;
         }
 

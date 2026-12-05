@@ -40,10 +40,11 @@ Please **do not** open a public GitHub issue, discussion, or Reddit comment for 
 Every external interaction in MotlySCL is inspectable in source code:
 
 ### 1. Zero Telemetry & Pure-Rust TLS Transport
-- MotlySCL contains **no analytics SDKs, no telemetry beacons, no remote crash uploaders, and no silent background auto-updater**.
-- Unhandled panic diagnostics are written locally only to `crash.log` inside the application configuration directory (`%APPDATA%\MotlySCL\MotlySCL\config\` or beside `motly-scl.exe` in portable mode).
+- MotlySCL contains **no analytics SDKs, no telemetry beacons, no remote crash uploaders, and no background auto-updaters or automatic binary downloaders**.
+- Unhandled panic diagnostics (`crash.log`) and local playback history (`recent_history.json`, capped at the last 50 tracks) stay strictly local inside the application configuration directory (`%APPDATA%\MotlySCL\MotlySCL\config\` or beside `motly-scl.exe` in portable mode).
+- The optional **One-Shot Update Checker** (`desktop/src/updater.rs`, toggleable via `check_updates_on_startup` in **Settings → About**) runs at most a single 0-byte `HEAD` request to `https://github.com/motly-suana/MotlySCL/releases/latest` using a transient `reqwest::Client` (`pool_max_idle_per_host(0)`, `redirect::Policy::none()`) that is dropped immediately upon completion — zero background timers/threads, zero SoundCloud auth/origin headers sent, strict `https://github.com/motly-suana/MotlySCL/releases/tag/vX.Y.Z` redirect validation, and never downloads executables (clicking **Update Now** simply opens the GitHub Release page in your browser).
 - All HTTPS networking (`desktop/Cargo.toml`) uses `reqwest` with **`rustls-tls`** (pure-Rust TLS + system/WebPKI verification) — zero OpenSSL or `native-tls` C dependencies.
-- `SoundCloudClient` (`desktop/src/api/mod.rs`) separates authenticated API requests (`http`) from media/CDN, synced lyrics, and playlist importer requests (`media_http`, `no_redirect_http`) so SoundCloud `Origin`/`Referer` headers and auth tokens are isolated from downstream CDNs and third-party public metadata lookups. Additionally, `is_trusted_soundcloud_auth_url()` enforces HTTPS + exact SoundCloud domain ownership before any `Authorization: OAuth` header is ever attached (`api/mod.rs`, `api/stream.rs`).
+- `SoundCloudClient` (`desktop/src/api/mod.rs`, `catalog.rs`) isolates authenticated API requests (`http`) from media/CDN, synced lyrics, and playlist importer requests (`media_http`, lazy `no_redirect_http`), enforces strict HTTPS SoundCloud host validation on direct URL resolution (`is_soundcloud_url`) to prevent SSRF, and checks `is_trusted_soundcloud_auth_url()` before any `Authorization: OAuth` header is ever attached (`api/mod.rs`, `api/stream.rs`).
 
 ### 2. Authentication Modes & `motlysuana.org` (`motly-auth-api`) Threat Model
 
@@ -69,12 +70,13 @@ SoundCloud's OAuth 2.1 Authorization Code + PKCE grant requires `SC_CLIENT_SECRE
 
 | Destination | When Used | Purpose |
 | :--- | :--- | :--- |
-| `soundcloud.com`, `api-v2.soundcloud.com`, `a-v2.sndcdn.com` | Always | Public track search, `client_id` resolution, account library, likes/playlists, artist profiles |
+| `soundcloud.com`, `api-v2.soundcloud.com`, `a-v2.sndcdn.com` | Always | Public track search, HTTPS-allowlisted `/resolve` links, `client_id` resolution, account library, likes/playlists, artist profiles |
 | SoundCloud media & artwork CDNs (`*.sndcdn.com`, `*.soundcloud.cloud`, etc.) | Always | Audio streaming and album/avatar artwork fetching |
 | `motlysuana.org` | Only in **1-Click Browser Allow** / active OAuth session mode | OAuth 2.1 + PKCE session setup, refresh, library wrapper, `302` CDN resolution |
 | Optional backup OAuth hosts (`api.scdinternal.site`, `api.scnative.space`) | Only if you manually click **Use Backup Auth Server** or `motlysuana.org` fails at initial login | Backup OAuth gateway (strictly isolated; `motlysuana.org` sessions never leak to backup hosts) |
+| `https://github.com/motly-suana/MotlySCL/releases/latest` | Only once at launch (when enabled in **Settings → About**) or manually clicking **Check for updates** | Single 0-byte `HEAD` request via a transient client (`pool_max_idle_per_host(0)`, `redirect::Policy::none()`, immediately dropped) to compare release tags against `CARGO_PKG_VERSION`; zero SoundCloud headers/tokens sent, zero binary downloads |
 | `https://lrclib.net` (`/api/get`, `/api/search`) | Only when opening **Lyrics** / playing with the Lyrics tab open | Fetches public time-synced or plain lyrics by track title, artist, and duration over `media_http` (no SoundCloud auth or `Origin`/`Referer` headers sent) |
-| Public HTTPS playlist pages (`open.spotify.com`, `api.deezer.com`, `deezer.com`, `music.apple.com`, `tidal.com`, `music.amazon.*`, `resso.com` / `resso.app`) | Only when pasting a public URL into **Playlists -> Import Playlist** | Extracts track names/artists via `no_redirect_http` to match locally on SoundCloud (strict HTTPS domain allowlist, hop-by-hop redirect validation `<= 5` hops before each request, `15s` timeout, `2 MiB` response cap, zero SoundCloud auth/`Origin`/`Referer` headers) |
+| Public HTTPS playlist pages (`open.spotify.com`, `api.deezer.com`, `deezer.com`, `music.apple.com`, `tidal.com`, `music.amazon.*`, `resso.com` / `resso.app`) | Only when pasting a public URL into **Playlists -> Import Playlist** | Extracts track names/artists via lazy `no_redirect_http` to match locally on SoundCloud (strict HTTPS domain allowlist, hop-by-hop redirect validation `<= 5` hops before each request, `15s` timeout, `2 MiB` response cap, zero SoundCloud auth/`Origin`/`Referer` headers) |
 
 > **Official Playback & Preview Policy:** Audio streaming connects strictly to SoundCloud's own official APIs and CDNs — with zero third-party audio sources or external media downloaders. Because native Rust intentionally includes no proprietary Widevine/PlayReady browser CDM, tracks encrypted with CENC DRM fall back solely to SoundCloud's own **official 30-second unencrypted preview** (`PREVIEW 30S` indicator, never cached permanently to disk).
 
@@ -107,9 +109,9 @@ Get-Content .\SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
-- **Latest `v1.7.5` Release Checksums ([v1.7.5 Release](https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.5)):**
-  - `motly-scl.exe` (Windows x64 MSVC, `10,634,752` bytes / `10.14 MiB`): `ce6473ca3b34595d52b00b0a9589569b8c7c5fd0845972b0847c442dd5a3ab6b`
-  - `MotlySCL-x86_64.AppImage` (Linux x86_64, `9,456,120` bytes / `9.02 MiB`): `d14f2eea9d92a0eb65e3353d4c741cb3936d31f008a0965ac2bf086a11b91bcb`
+- **Archived `v1.7.5` Verified Checksums ([All Releases & `SHA256SUMS.txt`](https://github.com/motly-suana/MotlySCL/releases)):**
+  - Every CI release workflow publishes fresh `SHA256SUMS.txt` hashes alongside the Windows MSVC `.exe` and Linux AppImage (see [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) for `v1.7.7` checksums once CI finishes).
+  - Historical `v1.7.5` example hashes: `motly-scl.exe` (`10,634,752` bytes): `ce6473ca3b34595d52b00b0a9589569b8c7c5fd0845972b0847c442dd5a3ab6b`; `MotlySCL-x86_64.AppImage` (`9,456,120` bytes): `d14f2eea9d92a0eb65e3353d4c741cb3936d31f008a0965ac2bf086a11b91bcb`.
 
 ---
 
@@ -117,12 +119,12 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 ## Bản tóm tắt Tiếng Việt
 
 - **Báo cáo lỗ hổng bảo mật riêng tư:** Vui lòng không mở Issue công khai. Hãy gửi báo cáo mật qua **[GitHub Private Security Advisories](https://github.com/motly-suana/MotlySCL/security/advisories/new)** (tab **Security → Report a vulnerability**), phản hồi trong vòng **48 giờ**.
-- **Không Telemetry & Thuần `rustls` TLS:** MotlySCL không chứa analytics, không gửi báo cáo lỗi ngầm (`crash.log` chỉ lưu cục bộ trên máy) và không tự cập nhật nền.
+- **Không Telemetry & Thuần `rustls` TLS:** MotlySCL không chứa analytics, không gửi báo cáo lỗi ngầm (`crash.log` và tối đa 50 bài lịch sử `recent_history.json` chỉ lưu cục bộ trên máy), và không tự động cập nhật nền hay tự tải `.exe`. Bộ kiểm tra cập nhật 1 lần (`desktop/src/updater.rs`, có công tắc bật/tắt ở **Cài đặt → Giới thiệu**) chỉ gửi tối đa 1 request `HEAD` 0-byte tới `https://github.com/motly-suana/MotlySCL/releases/latest` qua `reqwest::Client` tạm dùng 1 lần rồi hủy ngay (chỉ mở trang tải trên trình duyệt).
 - **Minh bạch máy chủ `motlysuana.org` ([`motly-auth-api`](https://github.com/motly-suana/motly-auth-api) GPL-3.0 Open Source):**
   - Chỉ dùng khi đăng nhập 1-click **Browser Allow** (để giữ `SC_CLIENT_SECRET` phía server theo chuẩn OAuth 2.1 + PKCE). Gateway không ghi log token hay query string, trả header `Cache-Control: no-store` & `Referrer-Policy: no-referrer`, mã hóa token nghỉ bằng **AES-256-GCM**, chặn SSRF, xóa phiên ngay qua `POST /auth/logout` và trả HTTP `302` thẳng về CDN của SoundCloud.
   - Phiên của `motlysuana.org` được khóa cứng theo host (`resolve_session_hosts`) để không bao giờ gửi nhầm sang máy chủ dự phòng.
-  - Các endpoint tùy chọn khác do người dùng chủ động kích hoạt (chạy qua `media_http` / `no_redirect_http`, không kèm token hay header `Origin`/`Referer` SoundCloud): `https://lrclib.net` (chỉ gọi khi mở tab **Lời bài hát / Lyrics**) và trang playlist HTTPS công khai thuộc allowlist (`open.spotify.com`, `api.deezer.com`, `music.apple.com`, `tidal.com`, `music.amazon.*`, `resso.com`/`resso.app` — kiểm tra URL từng chặng chuyển hướng `<= 5` bước, chặn SSRF/IP nội bộ, timeout `15s`, giới hạn `2 MiB`). Ngoài ra `is_trusted_soundcloud_auth_url()` bắt buộc HTTPS + đúng tên miền SoundCloud trước khi gắn header `Authorization: OAuth`.
-- **Kiểm soát bảo mật (`v1.7.0`–`v1.7.5`):**
+  - Các endpoint tùy chọn khác do người dùng chủ động kích hoạt (chạy qua `media_http` / `no_redirect_http` khởi tạo lười, không kèm token hay header `Origin`/`Referer` SoundCloud): `https://lrclib.net` (chỉ gọi khi mở tab **Lời bài hát / Lyrics**), link `/resolve` chỉ chấp nhận domain HTTPS chính chủ SoundCloud (`is_soundcloud_url`), và trang playlist HTTPS công khai thuộc allowlist (`open.spotify.com`, `api.deezer.com`, `music.apple.com`, `tidal.com`, `music.amazon.*`, `resso.com`/`resso.app` — kiểm tra URL từng chặng chuyển hướng `<= 5` bước, chặn SSRF/IP nội bộ, timeout `15s`, giới hạn `2 MiB`). Ngoài ra `is_trusted_soundcloud_auth_url()` bắt buộc HTTPS + đúng tên miền SoundCloud trước khi gắn header `Authorization: OAuth`.
+- **Kiểm soát bảo mật (`v1.7.0`–`v1.7.7`):**
   - `oauth_token` và `oauth_session_id` trên Windows được **mã hóa bằng Windows DPAPI** (`CryptProtectData`); trên Linux được lưu vào **Secret Service** (`org.motlysuana.MotlySCL`, tự xóa entry Secret Service và dọn `.bak` khi đăng xuất, không bao giờ để token plaintext lại ổ đĩa nếu dịch vụ chưa bật); bản nhập cookie Firefox sao chép ra file tạm `O_EXCL` quyền `0o600` rồi xóa ngay lập tức.
   - **Phát trực tiếp từ nguồn SoundCloud chính thức:** Ứng dụng chỉ tải và phát âm thanh từ API và CDN chính thức của SoundCloud (các bài khóa Widevine/PlayReady CENC phát thử **bản 30s chính chủ** kèm nhãn `PREVIEW 30S` và không lưu vào cache vĩnh viễn).
   - `desktop/Cargo.lock` được commit trong repository và mọi pipeline CI / Release đều build với `--locked` (bản phát hành Windows MSVC và Linux AppImage có `SHA256SUMS.txt` kiểm chứng trên từng GitHub Release).

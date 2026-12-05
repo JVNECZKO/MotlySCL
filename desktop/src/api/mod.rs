@@ -8,7 +8,7 @@ pub mod oauth_stream;
 pub mod stream;
 pub mod users;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{
@@ -48,7 +48,7 @@ pub fn resolve_session_hosts(pinned_host: Option<&str>) -> &'static [&'static st
 pub struct SoundCloudClient {
     pub(crate) http: Client,
     pub(crate) media_http: Client,
-    pub(crate) no_redirect_http: Client,
+    pub(crate) no_redirect_http: Arc<OnceLock<Client>>,
     pub(crate) oauth_token: Arc<RwLock<Option<String>>>,
     pub(crate) oauth_session_id: Arc<RwLock<Option<String>>>,
     pub(crate) oauth_api_host: Arc<RwLock<Option<String>>>,
@@ -72,7 +72,8 @@ impl SoundCloudClient {
             .default_headers(default_headers)
             .redirect(reqwest::redirect::Policy::limited(10))
             .tcp_nodelay(true)
-            .pool_max_idle_per_host(4)
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(6))
             .read_timeout(Duration::from_secs(30))
             .build()
@@ -83,23 +84,15 @@ impl SoundCloudClient {
         media_headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
 
         let media_http = Client::builder()
-            .default_headers(media_headers.clone())
+            .default_headers(media_headers)
             .redirect(reqwest::redirect::Policy::limited(10))
             .tcp_nodelay(true)
-            .pool_max_idle_per_host(8)
+            .pool_max_idle_per_host(4)
+            .pool_idle_timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(6))
             .read_timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| format!("Failed to build media HTTP client: {e}"))?;
-
-        let no_redirect_http = Client::builder()
-            .default_headers(media_headers)
-            .redirect(reqwest::redirect::Policy::none())
-            .tcp_nodelay(true)
-            .connect_timeout(Duration::from_secs(6))
-            .read_timeout(Duration::from_secs(12))
-            .build()
-            .map_err(|e| format!("Failed to build no-redirect HTTP client: {e}"))?;
 
         let clean_token = oauth_token.as_deref().and_then(normalize_oauth_token);
         let clean_cid = client_id
@@ -109,7 +102,7 @@ impl SoundCloudClient {
         Ok(Self {
             http,
             media_http,
-            no_redirect_http,
+            no_redirect_http: Arc::new(OnceLock::new()),
             oauth_token: Arc::new(RwLock::new(clean_token)),
             oauth_session_id: Arc::new(RwLock::new(None)),
             oauth_api_host: Arc::new(RwLock::new(None)),
@@ -128,7 +121,23 @@ impl SoundCloudClient {
     }
 
     pub fn no_redirect_http_client(&self) -> Client {
-        self.no_redirect_http.clone()
+        self.no_redirect_http
+            .get_or_init(|| {
+                let mut headers = HeaderMap::new();
+                headers.insert(USER_AGENT, HeaderValue::from_static(SC_USER_AGENT));
+                headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
+                Client::builder()
+                    .default_headers(headers)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .tcp_nodelay(true)
+                    .pool_max_idle_per_host(2)
+                    .pool_idle_timeout(Duration::from_secs(30))
+                    .connect_timeout(Duration::from_secs(6))
+                    .read_timeout(Duration::from_secs(12))
+                    .build()
+                    .unwrap_or_else(|_| self.media_http.clone())
+            })
+            .clone()
     }
 
     pub async fn set_oauth_token(&self, token: Option<String>) {

@@ -117,12 +117,17 @@ impl ArtworkCache {
         }
     }
 
+    /// Drops only the `320×320` Now Playing hero texture when the Now Playing sheet closes.
+    pub fn release_hero(&mut self) {
+        self.hero = None;
+        self.hero_inflight = None;
+    }
+
     /// Drops all decoded thumbnail & hero GPU textures when hiding to System Tray.
     /// Lightweight 12-byte palettes are preserved so colors resume immediately on show.
     pub fn release_gpu_textures(&mut self) {
         self.textures.clear();
-        self.hero = None;
-        self.hero_inflight = None;
+        self.release_hero();
         self.inflight.clear();
     }
 
