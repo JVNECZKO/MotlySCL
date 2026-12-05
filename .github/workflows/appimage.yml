@@ -30,7 +30,7 @@ jobs:
             focal-rust-appimage-
 
       - name: Install host verification tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends desktop-file-utils binutils file patchelf
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends desktop-file-utils binutils file patchelf appstream
 
       - name: Build binary & package AppImage inside ubuntu:20.04
         run: |
@@ -55,6 +55,7 @@ jobs:
               apt-get install -y --no-install-recommends \
                 curl ca-certificates build-essential pkg-config \
                 libasound2-dev libdbus-1-dev libasound2 libdbus-1-3 \
+                libxkbcommon-x11-0 libxkbcommon0 libxcursor1 libxi6 libwayland-cursor0 libwayland-egl1 \
                 wget file patchelf binutils desktop-file-utils
 
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
@@ -79,10 +80,18 @@ jobs:
               wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage -O linuxdeploy-plugin-appimage-x86_64.AppImage
               chmod +x linuxdeploy.AppImage linuxdeploy-plugin-appimage-x86_64.AppImage
 
+              # Include runtime dlopen() dependencies used by winit / xkbcommon-dl / x11-dl / wayland-sys / glutin
+              # that linuxdeploy does not detect via ELF DT_NEEDED scans alone.
               APPIMAGE_EXTRACT_AND_RUN=1 ./linuxdeploy.AppImage --appdir AppDir \
                 --executable AppDir/usr/bin/motly-scl \
                 --desktop-file AppDir/usr/share/applications/motly-scl.desktop \
-                --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/motly-scl.png
+                --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/motly-scl.png \
+                --library /usr/lib/x86_64-linux-gnu/libxkbcommon-x11.so.0 \
+                --library /usr/lib/x86_64-linux-gnu/libxkbcommon.so.0 \
+                --library /usr/lib/x86_64-linux-gnu/libXcursor.so.1 \
+                --library /usr/lib/x86_64-linux-gnu/libXi.so.6 \
+                --library /usr/lib/x86_64-linux-gnu/libwayland-cursor.so.0 \
+                --library /usr/lib/x86_64-linux-gnu/libwayland-egl.so.1
 
               # Explicitly bundle libasound.so.2 (excluded by default linuxdeploy excludelist)
               # so minimal containers without ALSA installed (e.g. AppImageHub CI) succeed.
@@ -123,16 +132,32 @@ jobs:
           rm -rf verify-extract
           mkdir verify-extract
           (cd verify-extract && ../MotlySCL-x86_64.AppImage --appimage-extract >/dev/null)
-          test -f verify-extract/squashfs-root/usr/lib/libasound.so.2
+          for req in \
+            libasound.so.2 \
+            libdbus-1.so.3 \
+            libxkbcommon-x11.so.0 \
+            libxkbcommon.so.0 \
+            libxcb-xkb.so.1 \
+            libXcursor.so.1 \
+            libXi.so.6 \
+            libwayland-cursor.so.0 \
+            libwayland-egl.so.1; do
+            test -f "verify-extract/squashfs-root/usr/lib/$req" || {
+              echo "ERROR: Missing required bundled library $req"
+              exit 1
+            }
+          done
           test -x verify-extract/squashfs-root/AppRun
           desktop-file-validate verify-extract/squashfs-root/motly-scl.desktop
+          appstreamcli validate-tree --no-net verify-extract/squashfs-root
 
           echo "=== Bundled libs ==="
           ls -lh verify-extract/squashfs-root/usr/lib/
-          echo "=== ldd motly-scl ==="
+          echo "=== ldd motly-scl & bundled libs ==="
           ldd verify-extract/squashfs-root/usr/bin/motly-scl
-          if ldd verify-extract/squashfs-root/usr/bin/motly-scl | grep -q "not found"; then
+          if ldd verify-extract/squashfs-root/usr/bin/motly-scl verify-extract/squashfs-root/usr/lib/*.so* | grep -q "not found"; then
             echo "ERROR: Missing shared library detected!"
+            ldd verify-extract/squashfs-root/usr/bin/motly-scl verify-extract/squashfs-root/usr/lib/*.so* | grep "not found" || true
             exit 1
           fi
 
