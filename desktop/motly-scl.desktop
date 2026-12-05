@@ -5,5 +5,5 @@ Comment=Native SoundCloud music player
 Exec=motly-scl
 Icon=motly-scl
 Terminal=false
-Categories=Audio;Music;Player;
+Categories=AudioVideo;Audio;Music;Player;
 StartupWMClass=motly-scl
