@@ -24,6 +24,7 @@ use crate::audio::loudness::LoudnessParams;
 pub use crate::audio::output::list_output_devices;
 use crate::audio::output::{
     default_output_signature, open_device_sink_resilient, reconnect_backoff_ms,
+    should_poll_default_output_route,
 };
 use crate::audio::pitch::TimePitchParams;
 use crate::audio::transition::{
@@ -615,7 +616,12 @@ impl AudioEngine {
                 let mut last_pos_ms = 0u64;
                 let mut last_progress = Instant::now();
                 let mut stall_cooldown = Instant::now();
-                let mut default_output_sig = default_output_signature();
+                let mut default_output_sig = if should_poll_default_output_route() {
+                    default_output_signature()
+                } else {
+                    None
+                };
+                let poll_default_route = should_poll_default_output_route();
                 let mut default_output_check = Instant::now();
                 let mut active_playing = false;
                 let mut idle_since: Option<Instant> = None;
@@ -717,8 +723,12 @@ impl AudioEngine {
                     }
 
                     // Poll default route only while actively playing (3s interval) so paused/tray
-                    // states avoid repeated COM/WASAPI IMMDeviceEnumerator queries.
-                    if active_playing && default_output_check.elapsed() >= Duration::from_secs(3) {
+                    // states avoid repeated COM/WASAPI IMMDeviceEnumerator queries, and skip on Linux
+                    // when PipeWire/PulseAudio manages sink routing without ALSA reopen.
+                    if active_playing
+                        && poll_default_route
+                        && default_output_check.elapsed() >= Duration::from_secs(3)
+                    {
                         default_output_check = Instant::now();
                         let current_default = default_output_signature();
                         let using_system_default = lock_unpoisoned(&engine.selected_device)

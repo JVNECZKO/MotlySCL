@@ -9798,7 +9798,7 @@ insights.
 #### GNU General Public License v3.0 only
 
 Used by:
-- [motly-scl 1.7.10](https://github.com/motly-suana/MotlySCL)
+- [motly-scl 1.8.0](https://github.com/motly-suana/MotlySCL)
 
 <details>
 <summary>Show full license text for GNU General Public License v3.0 only</summary>

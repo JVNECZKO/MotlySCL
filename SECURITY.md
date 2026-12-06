@@ -14,7 +14,8 @@ Security fixes are backported to the latest release branch only. Always verify o
 
 | Version | Status | Notes |
 | :--- | :--- | :--- |
-| `1.7.x` | Supported | Current `v1.7.10` release (`Windows DPAPI`, Linux `Secret Service` & macOS sealed keystore storage, `0o600` / `PIPE_REJECT_REMOTE_CLIENTS` single-instance IPC, `--locked` Cargo builds, `rustls-tls`, direct official SoundCloud playback) |
+| `1.8.x` | Supported | Current `v1.8.0` release (`Windows DPAPI`, Linux `Secret Service` & macOS `ChaCha20-Poly1305` keystore storage, Discord Rich Presence, 14 modular toggles, `0o600` / `PIPE_REJECT_REMOTE_CLIENTS` single-instance IPC, `--locked` Cargo builds, `rustls-tls`, direct official SoundCloud playback) |
+| `1.7.x` | End of life (Security Updates -> `1.8.x`) | Superseded by `v1.8.0` — upgrade to the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) |
 | `< 1.7.0` | Unsupported | Older releases without DPAPI encryption — please upgrade to the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) |
 
 ---
@@ -25,7 +26,7 @@ Please **do not** open a public GitHub issue, discussion, or Reddit comment for 
 
 - **Preferred Channel (Private):** Submit a confidential report via **[GitHub Private Security Advisories](https://github.com/motly-suana/MotlySCL/security/advisories/new)** (`Security` tab -> `Report a vulnerability`).
 - **Scope Covered:**
-  - `motly-suana/MotlySCL` (Windows & Linux Rust desktop client, HLS/media parsers, config/cookie handling, IPC/local artifacts)
+  - `motly-suana/MotlySCL` (Windows, Linux & macOS Rust desktop client, HLS/media parsers, config/cookie handling, IPC/local artifacts)
   - `motly-suana/motly-auth-api` & live gateway `https://motlysuana.org` (PKCE OAuth flow, AES-256-GCM session storage, proxy/stream SSRF & rate-limit boundaries)
 - **What to Include:**
   1. Target repository / version (`motly-scl.exe` version or commit SHA) and OS version.
@@ -99,7 +100,7 @@ SoundCloud's OAuth 2.1 Authorization Code + PKCE grant requires `SC_CLIENT_SECRE
 
 ## Release Integrity Verification
 
-Every release publishes `SHA256SUMS.txt` alongside `motly-scl.exe` and `MotlySCL-x86_64.AppImage`. Verify locally before running:
+Every release publishes `SHA256SUMS.txt` alongside `motly-scl.exe`, `MotlySCL-x86_64.AppImage`, `MotlySCL-macos.dmg`, and `MotlySCL-macos.zip`. Verify locally before running:
 
 ```powershell
 # Windows (PowerShell)
@@ -113,7 +114,8 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
 - **Local Process Guard (`v1.7.10+`):** Single-instance detection locks per-user runtime state using kernel `flock` + a `0o600` Unix domain socket (`XDG_RUNTIME_DIR` / `/run/user/<uid>` on Linux, short per-user runtime socket `< 104` bytes on macOS) and a session-scoped `Local\` mutex + local named pipe (`PIPE_REJECT_REMOTE_CLIENTS`) on Windows.
-- **Latest `v1.7.10` Verified Checksums ([Release `v1.7.10` & `SHA256SUMS.txt`](https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.10)):**
+- **Latest `v1.8.0` Verified Checksums ([Release `v1.8.0` & `SHA256SUMS.txt`](https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0)):** Published in [`SHA256SUMS.txt`](https://github.com/motly-suana/MotlySCL/releases/download/v1.8.0/SHA256SUMS.txt) upon completion of the `v1.8.0` release workflow (covers Windows MSVC `motly-scl.exe`, Linux `MotlySCL-x86_64.AppImage`, and macOS Universal `MotlySCL-macos.dmg` / `MotlySCL-macos.zip`).
+- **Previous `v1.7.10` Verified Checksums ([Release `v1.7.10` & `SHA256SUMS.txt`](https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.10)):**
   - `motly-scl.exe` (`12,106,752` bytes / `11.55 MiB` Windows x64 MSVC): `8b09b9b5dc1ff752531fa9d661c208a23af7d7acaf7f012430137d77dbc835e1`
   - `MotlySCL-x86_64.AppImage` (`10,095,096` bytes / `9.63 MiB` Linux x86_64, `ubuntu:20.04` / `GLIBC_2.30` with bundled `libasound.so.2`, `libxkbcommon*`/X11/Wayland runtime libs & host PipeWire/ALSA `LD_PRELOAD` preference): `5597676b6391cf3a53f486dc86823439c6372d90ce5f8a0f44b6b6e5fec936c1`
 - **Previous `v1.7.9` Verified Checksums ([Release `v1.7.9` & `SHA256SUMS.txt`](https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.9)):**
@@ -137,7 +139,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
   - Chỉ dùng khi đăng nhập 1-click **Browser Allow** (để giữ `SC_CLIENT_SECRET` phía server theo chuẩn OAuth 2.1 + PKCE). Gateway không ghi log token hay query string, trả header `Cache-Control: no-store` & `Referrer-Policy: no-referrer`, mã hóa token nghỉ bằng **AES-256-GCM**, chặn SSRF, xóa phiên ngay qua `POST /auth/logout` và trả HTTP `302` thẳng về CDN của SoundCloud.
   - Phiên của `motlysuana.org` được khóa cứng theo host (`resolve_session_hosts`) để không bao giờ gửi nhầm sang máy chủ dự phòng.
   - Các endpoint tùy chọn khác do người dùng chủ động kích hoạt (chạy qua `media_http` / `no_redirect_http` khởi tạo lười, không kèm token hay header `Origin`/`Referer` SoundCloud): `https://lrclib.net` (chỉ gọi khi mở tab **Lời bài hát / Lyrics**), link `/resolve` chỉ chấp nhận domain HTTPS chính chủ SoundCloud (`is_soundcloud_url`), và trang playlist HTTPS công khai thuộc allowlist (`open.spotify.com`, `api.deezer.com`, `music.apple.com`, `tidal.com`, `music.amazon.*`, `resso.com`/`resso.app` — kiểm tra URL từng chặng chuyển hướng `<= 5` bước, chặn SSRF/IP nội bộ, timeout `15s`, giới hạn `2 MiB`). **Discord Rich Presence** chỉ mở IPC cục bộ (`discord-ipc-0..9`) khi bật, truyền URL ảnh bìa SoundCloud hoặc khóa asset `motlyscl_logo`, và xóa trạng thái gọn khi dừng/thoát. Tính năng **Loa Wi-Fi (Google Cast & DLNA/UPnP)** (`desktop/src/cast/*`) chỉ chạy quét `mDNS`/`SSDP` trong mạng LAN theo nhu cầu khi mở popup chọn loa (0 socket chạy ngầm khi đóng/tắt), chỉ chấp nhận IP LAN RFC1918 và control URL cùng origin, cấp phát relay HTTP nội bộ với path token ngẫu nhiên 128-bit và tuyệt đối không gửi header xác thực SoundCloud tới loa. Ngoài ra `is_trusted_soundcloud_auth_url()` bắt buộc HTTPS + đúng tên miền SoundCloud trước khi gắn header `Authorization: OAuth`.
-- **Kiểm soát bảo mật (`v1.7.0`–`v1.7.10`+):**
+- **Kiểm soát bảo mật (`v1.7.0`–`v1.8.0`+):**
   - Cả `oauth_token` và `oauth_session_id` trên Windows được **mã hóa bằng Windows DPAPI** (`CryptProtectData`); trên Linux được lưu vào **Secret Service** (`org.motlysuana.MotlySCL`, tự xóa entry Secret Service và dọn `.bak` khi đăng xuất, không bao giờ để token plaintext lại ổ đĩa nếu dịch vụ chưa bật); trên macOS được mã hóa **ChaCha20-Poly1305** (`local:v1:` kèm file khóa `secrets.key` quyền `0o600` đặt cạnh `config.json`, xóa đệm khóa/plaintext bằng volatile write, tránh hộp thoại Keychain lặp vô hạn); bản nhập cookie Firefox sao chép ra file tạm `O_EXCL` quyền `0o600` rồi xóa ngay lập tức; khóa single-instance `v1.7.10` dùng `flock` + socket `0o600` trên Linux/macOS và pipe chặn kết nối từ xa (`PIPE_REJECT_REMOTE_CLIENTS`) trên Windows.
   - **Phát trực tiếp từ nguồn SoundCloud chính thức:** Ứng dụng chỉ tải và phát âm thanh từ API và CDN chính thức của SoundCloud (các bài khóa Widevine/PlayReady CENC phát thử **bản 30s chính chủ** kèm nhãn `PREVIEW 30S` và không lưu vào cache vĩnh viễn).
   - `desktop/Cargo.lock` được commit trong repository và mọi pipeline CI / Release đều build với `--locked` (bản mới nhất `v1.7.10`: `motly-scl.exe` SHA-256 `8b09b9b5dc1ff752531fa9d661c208a23af7d7acaf7f012430137d77dbc835e1`, `MotlySCL-x86_64.AppImage` SHA-256 `5597676b6391cf3a53f486dc86823439c6372d90ce5f8a0f44b6b6e5fec936c1` · [`SHA256SUMS.txt`](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.10/SHA256SUMS.txt); bản `v1.7.9` trước đó: `motly-scl.exe` SHA-256 `2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088` · [VirusTotal](https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1), `MotlySCL-x86_64.AppImage` SHA-256 `d09cf41fa5a46b6133e6b6bed18977471caaae92597216496ab2e8b1d8428560` · [`SHA256SUMS.txt`](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.9/SHA256SUMS.txt); bản `v1.7.8` trước đó: `motly-scl.exe` SHA-256 `cbe22a7c36f0931fc71c7e6cc17fc81e3dba7f89e1634f232a03932e1b361843` · [VirusTotal](https://www.virustotal.com/gui/file/cbe22a7c36f0931fc71c7e6cc17fc81e3dba7f89e1634f232a03932e1b361843?nocache=1); `MotlySCL-x86_64.AppImage` SHA-256 `0c0255c6458911d17143bac9bc666a32fb33691faf3215ffec6e936210d09e68`; bản `v1.7.7` trước đó: `motly-scl.exe` SHA-256 `7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795` · [VirusTotal](https://www.virustotal.com/gui/file/7054a7487318e5d501bdc87912dc7ea29a9d274cd041c27f6868a9028f5a5795?nocache=1); `MotlySCL-x86_64.AppImage` SHA-256 `1353dc9aa0c454078330a7d5e4b68eb9fc9c764456846e10b5be5669625bca16`).

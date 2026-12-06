@@ -39,15 +39,17 @@ pub fn install() {
         return;
     };
     PROCESS_INIT.call_once(|| {
-        NSProcessInfo::processInfo().setProcessName(&NSString::from_str(APP_NAME));
-        let app = NSApplication::sharedApplication(mtm);
-        // Every bundled theme is dark; forcing Dark Aqua keeps the native chrome
-        // in step with egui instead of following the system light/dark setting.
-        // SAFETY: the appearance-name constant is an immutable framework string.
-        if let Some(dark) = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) } {
-            app.setAppearance(Some(&dark));
-        }
-        let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        objc2::rc::autoreleasepool(|_pool| {
+            NSProcessInfo::processInfo().setProcessName(&NSString::from_str(APP_NAME));
+            let app = NSApplication::sharedApplication(mtm);
+            // Every bundled theme is dark; forcing Dark Aqua keeps the native chrome
+            // in step with egui instead of following the system light/dark setting.
+            // SAFETY: the appearance-name constant is an immutable framework string.
+            if let Some(dark) = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) } {
+                app.setAppearance(Some(&dark));
+            }
+            let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        });
     });
 }
 
@@ -67,7 +69,7 @@ pub fn install_window_menu() {
 }
 
 fn build_window_menu(mtm: MainThreadMarker) {
-    {
+    objc2::rc::autoreleasepool(|_pool| {
         let app = NSApplication::sharedApplication(mtm);
         let Some(menubar) = app.mainMenu() else {
             return;
@@ -97,7 +99,7 @@ fn build_window_menu(mtm: MainThreadMarker) {
         menubar.addItem(&window_item);
 
         normalize_app_menu(&menubar);
-    }
+    });
 }
 
 /// `NSProcessInfo.setProcessName` is a no-op on modern macOS, so an unbundled
@@ -161,7 +163,7 @@ pub fn set_dock_icon_visible(visible: bool) {
     if DOCK_VISIBLE.load(Ordering::Acquire) == visible {
         return;
     }
-    {
+    objc2::rc::autoreleasepool(|_pool| {
         let app = NSApplication::sharedApplication(mtm);
         let policy = if visible {
             NSApplicationActivationPolicy::Regular
@@ -174,7 +176,7 @@ pub fn set_dock_icon_visible(visible: bool) {
                 activate();
             }
         }
-    }
+    });
 }
 
 /// Brings the app (and its window) to the front after being restored from the
@@ -183,9 +185,11 @@ pub fn activate() {
     let Some(mtm) = main_thread() else {
         return;
     };
-    let app = NSApplication::sharedApplication(mtm);
-    // Explicit user restoration (menu bar Show click or second-instance launch)
-    // must bring the window above other apps cleanly on macOS 14+ as well.
-    #[allow(deprecated)]
-    app.activateIgnoringOtherApps(true);
+    objc2::rc::autoreleasepool(|_pool| {
+        let app = NSApplication::sharedApplication(mtm);
+        // Explicit user restoration (menu bar Show click or second-instance launch)
+        // must bring the window above other apps cleanly on macOS 14+ as well.
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    });
 }

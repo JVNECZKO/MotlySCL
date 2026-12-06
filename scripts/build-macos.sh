@@ -42,6 +42,8 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$DESKTOP_DIR/Cargo.toml" | head -1)"
 [[ -n "$VERSION" ]] || { echo "could not read version from Cargo.toml" >&2; exit 1; }
 BUILD_NUMBER="$(date +%Y%m%d%H%M)"
@@ -80,6 +82,13 @@ fi
 echo "==> assembling $APP_NAME.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 install -m 0755 "$FAT_BIN" "$APP_DIR/Contents/MacOS/$APP_NAME"
+
+echo "==> verifying macOS dynamic library linkage"
+if otool -arch all -L "$APP_DIR/Contents/MacOS/$APP_NAME" | grep -E '(/opt/homebrew|/usr/local|@rpath|/Library/Frameworks)'; then
+  echo "ERROR: non-system dynamic library linked into $APP_NAME.app!" >&2
+  otool -arch all -L "$APP_DIR/Contents/MacOS/$APP_NAME" >&2
+  exit 1
+fi
 
 # Prefer the committed macOS-squircle icon; regenerate it from the artwork only
 # when it is missing (see scripts/make-macos-icon.py).
@@ -129,7 +138,7 @@ if [[ "$MAKE_DMG" == "1" ]]; then
   DMG_PATH="$DIST_DIR/$APP_NAME-$VERSION-macos.dmg"
   rm -f "$DMG_PATH"
   STAGE="$(mktemp -d)"
-  cp -R "$APP_DIR" "$STAGE/"
+  ditto "$APP_DIR" "$STAGE/$APP_NAME.app"
   ln -s /Applications "$STAGE/Applications"
   hdiutil create -volname "$APP_NAME $VERSION" -srcfolder "$STAGE" -ov -quiet -format UDZO "$DMG_PATH"
   rm -rf "$STAGE"

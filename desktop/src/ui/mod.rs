@@ -73,7 +73,7 @@ use crate::ui::player_bar::{render_player_bar, PlayerBarProps};
 use crate::ui::sidebar::{render_sidebar, SidebarProps};
 use crate::ui::theme::{
     anim_bool, apply_theme, detect_script_mask, ease_out_cubic, ensure_script_fonts, lerp_color,
-    reset_heavy_script_fonts, resolve_accent, semibold, set_active_theme,
+    reset_heavy_script_fonts, resolve_accent, restore_ui_fonts, semibold, set_active_theme,
     set_backdrop_effects_enabled, with_alpha, BG_BASE, ERROR_RED, GLASS_MODAL, GREEN_GO,
     TEXT_PRIMARY,
 };
@@ -3171,6 +3171,7 @@ impl NativeApp for MotlyApp {
         if let Some(ref tray) = self.tray {
             tray.mark_shown();
         }
+        restore_ui_fonts(&self.egui_ctx, self.loaded_script_fonts);
         self.scan_loaded_scripts();
     }
 
@@ -3179,6 +3180,7 @@ impl NativeApp for MotlyApp {
     }
 
     fn on_restore_from_minimize(&mut self) {
+        restore_ui_fonts(&self.egui_ctx, self.loaded_script_fonts);
         self.scan_loaded_scripts();
     }
 

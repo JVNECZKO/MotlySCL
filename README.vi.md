@@ -4,7 +4,7 @@
 
 # MotlySCL
 
-**Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows &amp; Linux.**
+**Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows, Linux &amp; macOS.**
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md) · [Quyền riêng tư (`PRIVACY.md`)](PRIVACY.md) · [Điều khoản (`TERMS.md`)](TERMS.md) · [Lộ trình v2.0](#l%E1%BB%99-tr%C3%ACnh-ph%C3%A1t-tri%E1%BB%83n-t%E1%BB%9Bi-v20) · [Trang chủ](https://motlysuana.org) · [Tải bản phát hành mới nhất](https://github.com/motly-suana/MotlySCL/releases/latest) · [Mã nguồn Auth API](https://github.com/motly-suana/motly-auth-api)
 
@@ -45,7 +45,7 @@
 
 ## Đo đạc hiệu năng & Mức chiếm tài nguyên
 
-| | **MotlySCL (`v1.7.10`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
+| | **MotlySCL (`v1.8.0`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
 | :--- | :--- | :--- | :--- |
 | **RAM (Thu nhỏ xuống Khay hệ thống)** | **2.0–8 MB** (`0%` CPU) | Tiến trình trình duyệt vẫn chạy nền | Runtime Chromium / WebView2 vẫn thường trực |
 | **RAM (Khi mở cửa sổ / Phát nhạc)** | **Dưới 90 MB** (thường `35–85 MB`) | Nguyên tab trình duyệt + JS VM + media stack | Tiến trình trình duyệt nhúng + âm thanh |
@@ -58,7 +58,7 @@
 | **Ẩn xuống Khay hệ thống** (`2.0–8 MB` · ảnh chụp `5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="Mức RAM MotlySCL khi ẩn xuống khay hệ thống: 5.2 MB, 0% CPU" width="686" /> |
 | **Đang phát nhạc** (ảnh chụp `35.2 MB` · `< 90 MB` khi mở cửa sổ) | <img src="docs/ram-playing.png" alt="Mức RAM MotlySCL khi đang phát nhạc: 35.2 MB (dưới 90 MB khi mở cửa sổ), 0% CPU" width="685" /> |
 
-<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>). Các bản phát hành chính thức công bố đầy đủ mã kiểm chứng cho Windows MSVC <code>motly-scl.exe</code> và Linux <code>MotlySCL-x86_64.AppImage</code> (tương thích Ubuntu 20.04+ / <code>GLIBC_2.30+</code>, tự nhận PipeWire/ALSA trên host) — xem <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Bản mới nhất (<code>v1.7.10</code>)</a> &amp; <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.7.10/SHA256SUMS.txt">SHA256SUMS.txt</a> (hoặc <a href="https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1">báo cáo VirusTotal v1.7.9</a>).</sub>
+<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>). Các bản phát hành chính thức công bố đầy đủ mã kiểm chứng cho Windows MSVC <code>motly-scl.exe</code>, Linux <code>MotlySCL-x86_64.AppImage</code> (tương thích Ubuntu 20.04+ / <code>GLIBC_2.30+</code>, tự nhận PipeWire/ALSA trên host) và macOS 11+ Universal <code>MotlySCL-macos.dmg</code> / <code>.zip</code> — xem <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Bản mới nhất (<code>v1.8.0</code>)</a> &amp; <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.8.0/SHA256SUMS.txt">SHA256SUMS.txt</a> (hoặc <a href="https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1">báo cáo VirusTotal v1.7.9</a>).</sub>
 
 ---
 
@@ -119,8 +119,8 @@ Tổng hợp 6 góc giao diện thực tế của MotlySCL `v1.7.9` — **Thư v
 
 ## Hướng dẫn sử dụng nhanh
 
-1. Tải tệp `motly-scl.exe` (Windows x64 MSVC) hoặc `MotlySCL-x86_64.AppImage` (Linux x86_64, hỗ trợ `GLIBC >= 2.30`, đóng gói sẵn `libasound.so.2` + `libxkbcommon*`/X11/Wayland và ưu tiên nạp PipeWire/PulseAudio của host) tại trang [Releases (`v1.7.10`)](https://github.com/motly-suana/MotlySCL/releases/latest) và kiểm tra chéo với [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.10/SHA256SUMS.txt) ([Kết quả quét VirusTotal v1.7.9](https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1)).
-2. Mở `motly-scl.exe` trên Windows, chạy `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` trên Linux, hoặc tự dựng macOS Universal `.app` bằng `./scripts/build-macos.sh --universal --dmg` (file `.dmg` dựng sẵn sẽ phát hành từ `v1.8.0`). Cơ chế **single-instance** (`flock` + Unix socket `0o600` trên Linux & macOS, `Local\` mutex + Named Pipe trên Windows) bảo đảm mở lại app chỉ kích hoạt cửa sổ đang chạy, không tạo cửa sổ hay icon khay trùng lặp. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe các luồng không DRM theo quyền tài khoản SoundCloud của bạn (**hỗ trợ một phần Go+**: bài Go+ không khóa CENC phát full 256kbps; bài khóa Widevine/PlayReady CENC phát thử 30s chính chủ kèm nhãn `PREVIEW 30S`).
+1. Tải tệp `motly-scl.exe` (Windows x64 MSVC), `MotlySCL-x86_64.AppImage` (Linux x86_64, hỗ trợ `GLIBC >= 2.30`, đóng gói sẵn `libasound.so.2` + `libxkbcommon*`/`libXrandr`/`libX11-xcb`/Wayland và ưu tiên nạp PipeWire/PulseAudio của host), hoặc `MotlySCL-macos.dmg` / `MotlySCL-macos.zip` (macOS 11+ Universal Apple Silicon & Intel) tại trang [Releases (`v1.8.0`)](https://github.com/motly-suana/MotlySCL/releases/latest) và kiểm tra chéo với [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.8.0/SHA256SUMS.txt) ([Kết quả quét VirusTotal v1.7.9](https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1)).
+2. Mở `motly-scl.exe` trên Windows, chạy `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` trên Linux, hoặc kéo `MotlySCL.app` từ `MotlySCL-macos.dmg` vào thư mục **Applications** trên macOS. Cơ chế **single-instance** (`flock` + Unix socket `0o600` trên Linux & macOS, `Local\` mutex + Named Pipe trên Windows) bảo đảm mở lại app chỉ kích hoạt cửa sổ đang chạy, không tạo cửa sổ hay icon khay trùng lặp. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe các luồng không DRM theo quyền tài khoản SoundCloud của bạn (**hỗ trợ một phần Go+**: bài Go+ không khóa CENC phát full 256kbps; bài khóa Widevine/PlayReady CENC phát thử 30s chính chủ kèm nhãn `PREVIEW 30S`).
 
 Bản Linux AppImage hỗ trợ X11/Wayland, viền cửa sổ hệ thống thu phóng chuẩn, điều khiển media **MPRIS D-Bus**, khay **StatusNotifier (`ksni`)**, tự động mở lại âm thanh khi đổi thiết bị mặc định, và nhúng sẵn font `Noto Sans` để hiển thị tiếng Việt sắc nét. Trên phiên Wayland có XWayland, MotlySCL mặc định chạy XWayland để resize ổn định (đặt `MOTLY_FORCE_WAYLAND=1` nếu muốn ép dùng Wayland native). Token trên Linux được lưu qua **Secret Service** (GNOME Keyring / KWallet); nếu dịch vụ chưa bật, app vẫn lưu toàn bộ cài đặt bình thường và chỉ giữ phiên đăng nhập trong RAM.
 
@@ -163,7 +163,7 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 
 ### `v1.8` — Mở rộng gói cài đặt, macOS & Trải nghiệm cập nhật
 - [ ] **Gói `.deb` / `.rpm` cho Linux:** Đóng gói cài đặt distro song song với bản `x86_64.AppImage` hiện có.
-- [x] **Bản macOS (`.app` Universal):** Thanh menu `NSStatusItem` (chạy nền, phát nhạc khi thu vào menu bar), phím media và Now Playing chuẩn `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`, menu `Window` và kho thông tin đăng nhập mã hóa cục bộ (không dùng Keychain vì bản ký ad-hoc sẽ hỏi quyền ở mọi lần đọc/ghi).
+- [x] **Bản macOS Universal `.dmg` / `.app` dựng sẵn (`v1.8.0`):** Phát hành file `.dmg` & `.zip` chạy cả Apple Silicon và Intel (macOS 11+), thanh menu `NSStatusItem` (chạy nền, phát nhạc khi thu vào menu bar), phím media và Now Playing chuẩn `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`, menu `Window`, kho `ChaCha20-Poly1305` kèm chuyển key/config cũ atomic và tối ưu `autoreleasepool` / xả font biểu tượng khi ẩn.
 - [x] **Thông báo cập nhật 1 lần (`v1.7.7`):** Hiện thẻ báo bản mới ở thanh bên & mục **Giới thiệu** bằng đúng 1 yêu cầu `HEAD` 0-byte khi mở app (tùy chọn bật/tắt) hoặc bấm kiểm tra thủ công (không chạy ngầm, không tự tải `.exe`).
 
 ### `v1.9` — Trình phát nâng cao, Sắp xếp Hàng đợi & Visualizer
@@ -259,7 +259,7 @@ Cảm ơn cộng đồng đã chung tay tối ưu hiệu năng Native Rust và m
 - **[Motlysuana (`@motly-suana`)](https://github.com/motly-suana)** — Tác giả & Duy trì chính (Engine OpenGL, luồng decode/tua HLS, Windows DPAPI, `motly-auth-api`)
 - **[minh.sys (`@bnhminh1010`)](https://github.com/bnhminh1010)** — Cổng Linux `x86_64` AppImage, MPRIS D-Bus, khay `ksni`, Secret Service, preset EQ tự tạo & xử lý 20 lỗi audio/bảo mật ([#1](https://github.com/motly-suana/MotlySCL/pull/1))
 - **[Bui Huy Hoang (`@dusk2608-cyber`)](https://github.com/dusk2608-cyber)** — Khám phá & Radio, 6 Theme (gồm OLED Đen sâu), Speed/Pitch DSP, Lời bài hát đồng bộ LRCLib, Miniplayer nổi, Nhập Playlist & resize cửa sổ Win32 ([#2](https://github.com/motly-suana/MotlySCL/pull/2))
-- **[`@JVNECZKO`](https://github.com/JVNECZKO)** — Cổng macOS Universal `.app`, menu bar tray `NSStatusItem` & phát nền, điều khiển media `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`, tích hợp Dock/Window menu & mã hóa `ChaCha20-Poly1305` cục bộ ([#5](https://github.com/motly-suana/MotlySCL/pull/5))
+- **[`@JVNECZKO`](https://github.com/JVNECZKO)** — Cổng macOS Universal `.app`, menu bar tray `NSStatusItem` & phát nền, điều khiển media `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`, tích hợp Dock/Window menu, mã hóa `ChaCha20-Poly1305` cục bộ & migrate key/config cũ atomic ([#5](https://github.com/motly-suana/MotlySCL/pull/5), [#7](https://github.com/motly-suana/MotlySCL/pull/7))
 - **[`@ra1n08`](https://github.com/ra1n08)** — Báo cáo & mô tả chi tiết lỗi định tuyến âm lượng tổng PipeWire trên Fedora 45, xung đột audio Chrome/YouTube và mở trùng cửa sổ/khay hệ thống được xử lý trong `v1.7.10` ([#4](https://github.com/motly-suana/MotlySCL/issues/4))
 
 ---

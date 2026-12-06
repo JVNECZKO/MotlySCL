@@ -322,44 +322,54 @@ impl MediaController {
                         dbus_name: "motly_scl",
                         hwnd: None,
                     };
-                    let Ok(mut controls) = MediaControls::new(config) else {
+                    let controls = objc2::rc::autoreleasepool(|_pool| {
+                        let Ok(mut controls) = MediaControls::new(config) else {
+                            return None;
+                        };
+                        // MPRemoteCommandCenter only surfaces the media widget while
+                        // playback is claimed; start paused until the first track.
+                        let _ = controls.set_playback(MediaPlayback::Stopped);
+                        let _ = controls.attach(move |event: MediaControlEvent| {
+                            objc2::rc::autoreleasepool(|_pool| {
+                                let action = match event {
+                                    MediaControlEvent::Play => Some(MediaAction::Play),
+                                    MediaControlEvent::Pause => Some(MediaAction::Pause),
+                                    MediaControlEvent::Toggle => Some(MediaAction::Toggle),
+                                    MediaControlEvent::Next => Some(MediaAction::Next),
+                                    MediaControlEvent::Previous => Some(MediaAction::Previous),
+                                    MediaControlEvent::SetPosition(MediaPosition(pos)) => {
+                                        Some(MediaAction::SeekTo(pos.as_secs_f64()))
+                                    }
+                                    MediaControlEvent::Seek(dir) => Some(MediaAction::SeekRelative(
+                                        if matches!(dir, souvlaki::SeekDirection::Forward) {
+                                            10.0
+                                        } else {
+                                            -10.0
+                                        },
+                                    )),
+                                    _ => None,
+                                };
+                                if let Some(action) = action {
+                                    if window_hidden.load(Ordering::Acquire) {
+                                        if let Some(tx) = bg_tx_cb
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .as_ref()
+                                        {
+                                            let _ = tx.send(BgAction::from(action));
+                                        }
+                                    } else {
+                                        let _ = action_tx.send(action);
+                                        repaint();
+                                    }
+                                }
+                            });
+                        });
+                        Some(controls)
+                    });
+                    let Some(mut controls) = controls else {
                         return;
                     };
-                    // MPRemoteCommandCenter only surfaces the media widget while
-                    // playback is claimed; start paused until the first track.
-                    let _ = controls.set_playback(MediaPlayback::Stopped);
-                    let _ = controls.attach(move |event: MediaControlEvent| {
-                        let action = match event {
-                            MediaControlEvent::Play => Some(MediaAction::Play),
-                            MediaControlEvent::Pause => Some(MediaAction::Pause),
-                            MediaControlEvent::Toggle => Some(MediaAction::Toggle),
-                            MediaControlEvent::Next => Some(MediaAction::Next),
-                            MediaControlEvent::Previous => Some(MediaAction::Previous),
-                            MediaControlEvent::SetPosition(MediaPosition(pos)) => {
-                                Some(MediaAction::SeekTo(pos.as_secs_f64()))
-                            }
-                            MediaControlEvent::Seek(dir) => Some(MediaAction::SeekRelative(
-                                if matches!(dir, souvlaki::SeekDirection::Forward) {
-                                    10.0
-                                } else {
-                                    -10.0
-                                },
-                            )),
-                            _ => None,
-                        };
-                        if let Some(action) = action {
-                            if window_hidden.load(Ordering::Acquire) {
-                                if let Some(tx) =
-                                    bg_tx_cb.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-                                {
-                                    let _ = tx.send(BgAction::from(action));
-                                }
-                            } else {
-                                let _ = action_tx.send(action);
-                                repaint();
-                            }
-                        }
-                    });
                     while let Ok(cmd) = cmd_rx.recv() {
                         objc2::rc::autoreleasepool(|_pool| match cmd {
                             MediaCmd::SetMetadata {

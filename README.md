@@ -4,7 +4,7 @@
 
 # MotlySCL
 
-**Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows &amp; Linux.**
+**Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows, Linux &amp; macOS.**
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · [Security Policy](SECURITY.md) · [Privacy Policy](PRIVACY.md) · [Terms of Use](TERMS.md) · [Roadmap](#roadmap-to-v20) · [Website](https://motlysuana.org) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API Source](https://github.com/motly-suana/motly-auth-api)
 
@@ -45,7 +45,7 @@
 
 ## Benchmarks & Footprint
 
-| | **MotlySCL (`v1.7.10`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
+| | **MotlySCL (`v1.8.0`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **2.0–8 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Open Window / Playback)** | **< 90 MB** (typically `35–85 MB`) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`2.0–8 MB` · `5.2 MB` capture · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` snapshot · `< 90 MB` open window) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB (under 90 MB open window), 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures). Official builds publish verified artifacts and checksums for both Windows MSVC <code>motly-scl.exe</code> and Linux <code>MotlySCL-x86_64.AppImage</code> (Ubuntu 20.04+ / <code>GLIBC_2.30+</code>, bundled <code>libasound.so.2</code> with host PipeWire-ALSA routing) — see <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Latest Release (<code>v1.7.10</code>)</a> &amp; <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.7.10/SHA256SUMS.txt">SHA256SUMS.txt</a> (or the <a href="https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1">v1.7.9 VirusTotal Report</a>).</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures). Official builds publish verified artifacts and checksums for Windows MSVC <code>motly-scl.exe</code>, Linux <code>MotlySCL-x86_64.AppImage</code> (Ubuntu 20.04+ / <code>GLIBC_2.30+</code>, bundled <code>libasound.so.2</code> &amp; X11/Wayland libs with host PipeWire-ALSA routing), and macOS 11+ Universal <code>MotlySCL-macos.dmg</code> / <code>.zip</code> — see <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Latest Release (<code>v1.8.0</code>)</a> &amp; <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.8.0/SHA256SUMS.txt">SHA256SUMS.txt</a> (or the <a href="https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1">v1.7.9 VirusTotal Report</a>).</sub>
 
 ---
 
@@ -119,8 +119,8 @@ Six live Liquid Glass views across MotlySCL `v1.7.9` — **Liked Tracks & Quick 
 
 ## Quick Start
 
-1. Download `motly-scl.exe` (Windows x64 MSVC) or `MotlySCL-x86_64.AppImage` (Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2` + `libxkbcommon*`/X11/Wayland runtime libs & host PipeWire/PulseAudio routing) from the [Latest Release (`v1.7.10`)](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.10/SHA256SUMS.txt) (`v1.7.9` MSVC [VirusTotal Scan](https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1)).
-2. Run `motly-scl.exe` on Windows, `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` on Linux, or build the macOS universal `.app` from source (`./scripts/build-macos.sh --universal --dmg`; prebuilt `.dmg` releases start in `v1.8.0`). Single-instance detection (`flock` + `0o600` Unix socket on Linux & macOS, `Local\` mutex + Named Pipe on Windows) ensures launching again cleanly raises the running window without spawning duplicate windows or tray icons. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
+1. Download `motly-scl.exe` (Windows x64 MSVC), `MotlySCL-x86_64.AppImage` (Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2` + `libxkbcommon*`/`libXrandr`/`libX11-xcb`/Wayland runtime libs & host PipeWire/PulseAudio routing), or `MotlySCL-macos.dmg` / `MotlySCL-macos.zip` (macOS 11+ Universal Apple Silicon & Intel) from the [Latest Release (`v1.8.0`)](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.8.0/SHA256SUMS.txt) (`v1.7.9` MSVC [VirusTotal Scan](https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1)).
+2. Run `motly-scl.exe` on Windows, `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` on Linux, or drag `MotlySCL.app` from `MotlySCL-macos.dmg` to **Applications** on macOS. Single-instance detection (`flock` + `0o600` Unix socket on Linux & macOS, `Local\` mutex + Named Pipe on Windows) ensures launching again cleanly raises the running window without spawning duplicate windows or tray icons. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
 
 Linux AppImages support X11/Wayland, native window decorations and resizing, **MPRIS D-Bus** media controls, **StatusNotifier (`ksni`)** system tray, automatic default audio route switching, and embedded `Noto Sans` for crisp Vietnamese rendering across distributions. On Wayland sessions with XWayland available, MotlySCL defaults to XWayland for reliable window resizing (`MOTLY_FORCE_WAYLAND=1` opts into native Wayland). Credentials on Linux are stored via **Secret Service** (GNOME Keyring / KWallet); if unavailable, settings still persist while credentials stay in-memory only for the session.
 
@@ -163,7 +163,7 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 
 ### `v1.8` — Packaging Expansion, macOS & Update Experience
 - [ ] **Linux `.deb` / `.rpm` Packages:** Native distro packages alongside the existing `x86_64.AppImage` artifact.
-- [x] **Native macOS Builds (`.app` Universal):** Menu bar (`NSStatusItem`) tray controls with background playback, native `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter` media keys & Now Playing, a `Window` menu, and an encrypted local credential store (the login Keychain is intentionally skipped — ad-hoc builds prompt on every read/write, which the per-save credential rewrite would turn into an endless dialog).
+- [x] **Native macOS Universal `.dmg` / `.app` Builds (`v1.8.0`):** Prebuilt Apple Silicon + Intel `.dmg` / `.zip` targeting macOS 11+, menu bar (`NSStatusItem`) tray controls with background playback, native `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter` media keys & Now Playing, `Window` menu, `ChaCha20-Poly1305` local credential store with atomic legacy key/config migration, and `autoreleasepool` + font eviction memory hardening.
 - [x] **One-Shot Update Checker (`v1.7.7`):** Non-intrusive release badge in Sidebar & Settings → **About** checking GitHub Releases once at launch (toggleable) or manually via a single 0-byte `HEAD` request (zero background polling, zero auto-download).
 
 ### `v1.9` — Playback Depth, Queue Organization & Visualizer
@@ -295,7 +295,7 @@ Thanks to everyone helping push native Rust performance and cross-platform polis
 - **[Motlysuana (`@motly-suana`)](https://github.com/motly-suana)** — Creator & Maintainer (OpenGL engine, HLS/seek pipeline, Windows DPAPI, `motly-auth-api`)
 - **[minh.sys (`@bnhminh1010`)](https://github.com/bnhminh1010)** — Native Linux `x86_64` AppImage port, MPRIS D-Bus, `ksni` tray, Secret Service storage, custom EQ presets & 20-point stability/security fixes ([#1](https://github.com/motly-suana/MotlySCL/pull/1))
 - **[Bui Huy Hoang (`@dusk2608-cyber`)](https://github.com/dusk2608-cyber)** — Discover charts & Radio, 6 themes (OLED Pitch Black), Speed/Pitch Shift DSP, Synced LRCLib Lyrics, Floating Miniplayer, Playlist Importer & Win32 resize controls ([#2](https://github.com/motly-suana/MotlySCL/pull/2))
-- **[`@JVNECZKO`](https://github.com/JVNECZKO)** — Native macOS universal `.app` port, `NSStatusItem` Menu Bar tray & background playback, `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter` media controls, Dock/Window menu integration & `ChaCha20-Poly1305` local credential store ([#5](https://github.com/motly-suana/MotlySCL/pull/5))
+- **[`@JVNECZKO`](https://github.com/JVNECZKO)** — Native macOS universal `.app` port, `NSStatusItem` Menu Bar tray & background playback, `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter` media controls, Dock/Window menu integration, `ChaCha20-Poly1305` local credential store & legacy macOS key/config migration ([#5](https://github.com/motly-suana/MotlySCL/pull/5), [#7](https://github.com/motly-suana/MotlySCL/pull/7))
 - **[`@ra1n08`](https://github.com/ra1n08)** — Reported & isolated Linux Fedora 45 PipeWire master-volume routing, Chrome audio contention recovery, and single-instance duplicate window/tray fixes for `v1.7.10` ([#4](https://github.com/motly-suana/MotlySCL/issues/4))
 
 ---
