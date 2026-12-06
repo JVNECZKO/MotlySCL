@@ -1,0 +1,564 @@
+//! Single-instance process guard & activation IPC for Linux and Windows.
+//!
+//! Prevents launching duplicate MotlySCL windows or duplicate system tray icons:
+//! - On Linux: uses a kernel-enforced exclusive lockfile (`File::try_lock`) paired with
+//!   a `0o600` Unix domain socket (`UnixListener`) inside a per-user runtime directory.
+//! - On Windows: uses a per-user `Local\MotlySCL-*` named mutex (`CreateMutexW`) paired
+//!   with a local named pipe (`\\.\pipe\MotlySCL-IPC-*`, `PIPE_REJECT_REMOTE_CLIENTS`)
+//!   and `AllowSetForegroundWindow(pid)` so the running instance raises cleanly above other windows.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Wakeup handler triggered when another process asks this instance to raise its window.
+pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
+
+/// Shared slot allowing background single-instance IPC to wake the UI event loop once ready,
+/// while buffering an early activation that arrives before the event loop finishes initializing.
+#[derive(Clone, Default)]
+pub struct ActivateSlot {
+    callback: Arc<Mutex<Option<WakeCallback>>>,
+    pending: Arc<AtomicBool>,
+}
+
+impl ActivateSlot {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn attach(&self, cb: WakeCallback) {
+        *self.callback.lock().unwrap_or_else(|e| e.into_inner()) = Some(cb.clone());
+        if self.pending.swap(false, Ordering::AcqRel) {
+            cb();
+        }
+    }
+
+    pub fn trigger(&self) {
+        let cb_opt = self
+            .callback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = cb_opt {
+            self.pending.store(false, Ordering::Release);
+            cb();
+        } else {
+            self.pending.store(true, Ordering::Release);
+        }
+    }
+}
+
+pub enum InstanceOutcome {
+    Primary(InstanceGuard),
+    ActivatedExisting,
+}
+
+/// Computes a stable 64-bit hex scope key from `cfg_path` so standard installs share
+/// one lock while independent portable directories remain isolated.
+pub fn instance_scope_key(cfg_path: &Path) -> String {
+    let canonical = canonical_scope_bytes(cfg_path);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in canonical {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn canonical_scope_bytes(cfg_path: &Path) -> Vec<u8> {
+    let norm = std::fs::canonicalize(cfg_path).unwrap_or_else(|_| {
+        if let Some(parent) = cfg_path.parent().and_then(|p| std::fs::canonicalize(p).ok()) {
+            match cfg_path.file_name() {
+                Some(name) => parent.join(name),
+                None => cfg_path.to_path_buf(),
+            }
+        } else {
+            cfg_path.to_path_buf()
+        }
+    });
+    let s = norm.to_string_lossy();
+    #[cfg(target_os = "windows")]
+    {
+        s.to_ascii_lowercase().into_bytes()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        s.into_owned().into_bytes()
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::*;
+    use std::fs::{self, File, OpenOptions, Permissions};
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    pub struct InstanceGuard {
+        lock_file: Option<File>,
+        sock_path: PathBuf,
+        shutdown: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for InstanceGuard {
+        fn drop(&mut self) {
+            self.shutdown.store(true, Ordering::Release);
+            let _ = UnixStream::connect(&self.sock_path);
+            if let Some(h) = self.thread.take() {
+                let _ = h.join();
+            }
+            let _ = fs::remove_file(&self.sock_path);
+            drop(self.lock_file.take());
+        }
+    }
+
+    fn resolve_runtime_dir(cfg_path: &Path) -> Result<PathBuf, String> {
+        if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let p = PathBuf::from(xdg);
+            if p.is_dir() {
+                return Ok(p);
+            }
+        }
+        if let Ok(meta) = fs::metadata("/proc/self") {
+            use std::os::unix::fs::MetadataExt;
+            let uid_dir = PathBuf::from(format!("/run/user/{}", meta.uid()));
+            if uid_dir.is_dir() {
+                return Ok(uid_dir);
+            }
+        }
+        if let Some(parent) = cfg_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).map_err(|e| format!("create runtime dir: {e}"))?;
+            return Ok(parent.to_path_buf());
+        }
+        let uid = fs::metadata("/proc/self")
+            .ok()
+            .map(|m| {
+                use std::os::unix::fs::MetadataExt;
+                m.uid()
+            })
+            .unwrap_or(0);
+        let fallback = std::env::temp_dir().join(format!("motly-scl-uid-{uid}"));
+        fs::create_dir_all(&fallback).map_err(|e| format!("create fallback runtime dir: {e}"))?;
+        let _ = fs::set_permissions(&fallback, Permissions::from_mode(0o700));
+        Ok(fallback)
+    }
+
+    fn notify_existing_instance(sock_path: &Path) -> bool {
+        for _ in 0..12 {
+            match UnixStream::connect(sock_path) {
+                Ok(mut stream) => {
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+                    if stream.write_all(b"ACTIVATE\n").is_ok() {
+                        let _ = stream.flush();
+                        let mut ack = [0u8; 8];
+                        let _ = stream.read(&mut ack);
+                    }
+                    return true;
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        false
+    }
+
+    pub fn acquire_or_activate(
+        cfg_path: &Path,
+        activate: ActivateSlot,
+    ) -> Result<InstanceOutcome, String> {
+        let dir = resolve_runtime_dir(cfg_path)?;
+        let key = instance_scope_key(cfg_path);
+        let lock_path = dir.join(format!("motly-scl-{key}.lock"));
+        let sock_path = dir.join(format!("motly-scl-{key}.sock"));
+
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_path)
+            .map_err(|e| format!("open instance lock {}: {e}", lock_path.display()))?;
+
+        match lock_file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                let _ = notify_existing_instance(&sock_path);
+                return Ok(InstanceOutcome::ActivatedExisting);
+            }
+            Err(fs::TryLockError::Error(e)) => {
+                return Err(format!("lock instance file: {e}"));
+            }
+        }
+
+        let _ = fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path)
+            .map_err(|e| format!("bind instance socket {}: {e}", sock_path.display()))?;
+        let _ = fs::set_permissions(&sock_path, Permissions::from_mode(0o600));
+
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let stop_flag = shutdown.clone();
+        let thread = std::thread::Builder::new()
+            .name("single-instance-ipc".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    if stop_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let Ok(mut conn) = stream else {
+                        continue;
+                    };
+                    if stop_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let _ = conn.set_read_timeout(Some(Duration::from_millis(300)));
+                    let mut buf = [0u8; 32];
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    if n > 0 && buf[..n].starts_with(b"ACTIVATE") {
+                        activate.trigger();
+                        let _ = conn.write_all(b"OK\n");
+                        let _ = conn.flush();
+                    }
+                }
+            })
+            .ok();
+
+        Ok(InstanceOutcome::Primary(InstanceGuard {
+            lock_file: Some(lock_file),
+            sock_path,
+            shutdown,
+            thread,
+        }))
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use super::*;
+    use std::ptr;
+    use std::thread::JoinHandle;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY,
+        ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE,
+        OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
+        WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+        PIPE_WAIT,
+    };
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+
+    fn to_wide_z(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    struct RawHandle(isize);
+
+    pub struct InstanceGuard {
+        mutex: RawHandle,
+        pipe_addr: Vec<u16>,
+        shutdown: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for InstanceGuard {
+        fn drop(&mut self) {
+            self.shutdown.store(true, Ordering::Release);
+            for _ in 0..5 {
+                let wake = unsafe {
+                    CreateFileW(
+                        self.pipe_addr.as_ptr(),
+                        GENERIC_READ | GENERIC_WRITE,
+                        0,
+                        ptr::null(),
+                        OPEN_EXISTING,
+                        0,
+                        ptr::null_mut(),
+                    )
+                };
+                if wake != INVALID_HANDLE_VALUE {
+                    unsafe {
+                        let _ = CloseHandle(wake);
+                    }
+                    break;
+                }
+                if unsafe { GetLastError() } == ERROR_PIPE_BUSY {
+                    unsafe {
+                        let _ = WaitNamedPipeW(self.pipe_addr.as_ptr(), 30);
+                    }
+                } else {
+                    break;
+                }
+            }
+            if let Some(h) = self.thread.take() {
+                let _ = h.join();
+            }
+            unsafe {
+                if self.mutex.0 != 0 {
+                    let _ = CloseHandle(self.mutex.0 as HANDLE);
+                }
+            }
+        }
+    }
+
+    fn notify_existing_pipe(pipe_w: &[u16]) -> bool {
+        for _ in 0..12 {
+            let handle = unsafe {
+                CreateFileW(
+                    pipe_w.as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    0,
+                    ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    ptr::null_mut(),
+                )
+            };
+            if handle != INVALID_HANDLE_VALUE {
+                unsafe {
+                    let mut server_pid: u32 = 0;
+                    if GetNamedPipeServerProcessId(handle, &mut server_pid) != 0 && server_pid != 0 {
+                        let _ = AllowSetForegroundWindow(server_pid);
+                    }
+                    let msg = b"ACTIVATE\n";
+                    let mut written: u32 = 0;
+                    let _ = WriteFile(
+                        handle,
+                        msg.as_ptr(),
+                        msg.len() as u32,
+                        &mut written,
+                        ptr::null_mut(),
+                    );
+                    let _ = FlushFileBuffers(handle);
+                    let mut ack = [0u8; 8];
+                    let mut read: u32 = 0;
+                    let _ = ReadFile(
+                        handle,
+                        ack.as_mut_ptr(),
+                        ack.len() as u32,
+                        &mut read,
+                        ptr::null_mut(),
+                    );
+                    let _ = CloseHandle(handle);
+                }
+                return true;
+            }
+            let err = unsafe { GetLastError() };
+            if err == ERROR_PIPE_BUSY {
+                unsafe {
+                    let _ = WaitNamedPipeW(pipe_w.as_ptr(), 50);
+                }
+            } else if err == ERROR_FILE_NOT_FOUND {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
+        false
+    }
+
+    pub fn acquire_or_activate(
+        cfg_path: &Path,
+        activate: ActivateSlot,
+    ) -> Result<InstanceOutcome, String> {
+        let key = instance_scope_key(cfg_path);
+        let mutex_w = to_wide_z(&format!("Local\\MotlySCL-SingleInstance-{key}"));
+        let pipe_w = to_wide_z(&format!("\\\\.\\pipe\\MotlySCL-IPC-{key}"));
+
+        let mutex_handle = unsafe { CreateMutexW(ptr::null(), 0, mutex_w.as_ptr()) };
+        if mutex_handle.is_null() {
+            return Err(format!("CreateMutexW failed: {}", unsafe { GetLastError() }));
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe {
+                let _ = CloseHandle(mutex_handle);
+            }
+            let _ = notify_existing_pipe(&pipe_w);
+            return Ok(InstanceOutcome::ActivatedExisting);
+        }
+
+        let pipe_handle = unsafe {
+            CreateNamedPipeW(
+                pipe_w.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                64,
+                64,
+                0,
+                ptr::null(),
+            )
+        };
+        if pipe_handle == INVALID_HANDLE_VALUE {
+            unsafe {
+                let _ = CloseHandle(mutex_handle);
+            }
+            return Err(format!("CreateNamedPipeW failed: {}", unsafe { GetLastError() }));
+        }
+
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let stop_flag = shutdown.clone();
+        let pipe_raw = RawHandle(pipe_handle as isize);
+        let thread = std::thread::Builder::new()
+            .name("single-instance-ipc".into())
+            .spawn(move || {
+                let ph = pipe_raw.0 as HANDLE;
+                while !stop_flag.load(Ordering::Acquire) {
+                    let connected = unsafe { ConnectNamedPipe(ph, ptr::null_mut()) } != 0
+                        || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+                    if stop_flag.load(Ordering::Acquire) {
+                        if connected {
+                            unsafe {
+                                let _ = DisconnectNamedPipe(ph);
+                            }
+                        }
+                        break;
+                    }
+                    if !connected {
+                        continue;
+                    }
+                    let mut buf = [0u8; 32];
+                    let mut read: u32 = 0;
+                    let ok = unsafe {
+                        ReadFile(
+                            ph,
+                            buf.as_mut_ptr(),
+                            buf.len() as u32,
+                            &mut read,
+                            ptr::null_mut(),
+                        )
+                    };
+                    if ok != 0
+                        && read > 0
+                        && !stop_flag.load(Ordering::Acquire)
+                        && buf[..read as usize].starts_with(b"ACTIVATE")
+                    {
+                        activate.trigger();
+                        let ack = b"OK\n";
+                        let mut written: u32 = 0;
+                        unsafe {
+                            let _ = WriteFile(
+                                ph,
+                                ack.as_ptr(),
+                                ack.len() as u32,
+                                &mut written,
+                                ptr::null_mut(),
+                            );
+                            let _ = FlushFileBuffers(ph);
+                        }
+                    }
+                    unsafe {
+                        let _ = DisconnectNamedPipe(ph);
+                    }
+                }
+                unsafe {
+                    let _ = CloseHandle(ph);
+                }
+            })
+            .ok();
+
+        Ok(InstanceOutcome::Primary(InstanceGuard {
+            mutex: RawHandle(mutex_handle as isize),
+            pipe_addr: pipe_w,
+            shutdown,
+            thread,
+        }))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+mod imp {
+    use super::*;
+
+    pub struct InstanceGuard;
+
+    pub fn acquire_or_activate(
+        _cfg_path: &Path,
+        _activate: ActivateSlot,
+    ) -> Result<InstanceOutcome, String> {
+        Ok(InstanceOutcome::Primary(InstanceGuard))
+    }
+}
+
+pub use imp::{acquire_or_activate, InstanceGuard};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn scope_key_is_deterministic_and_separates_portable_profiles() {
+        let a1 = instance_scope_key(Path::new("/home/u/.config/MotlySCL/config.json"));
+        let a2 = instance_scope_key(Path::new("/home/u/.config/MotlySCL/config.json"));
+        let b = instance_scope_key(Path::new("/opt/portable/config.json"));
+        assert_eq!(a1, a2);
+        assert_eq!(a1.len(), 16);
+        assert_ne!(a1, b);
+    }
+
+    #[test]
+    fn activate_slot_buffers_early_wake_until_event_loop_attaches() {
+        let slot = ActivateSlot::new();
+        let hits = Arc::new(AtomicUsize::new(0));
+
+        slot.trigger();
+        let hits_cb = hits.clone();
+        slot.attach(Arc::new(move || {
+            hits_cb.fetch_add(1, Ordering::Relaxed);
+        }));
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+
+        slot.trigger();
+        assert_eq!(hits.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn second_instance_activates_primary_and_releases_cleanly_on_drop() {
+        static TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("motly_si_{}_{}", std::process::id(), id));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path: PathBuf = dir.join("config.json");
+
+        let slot = ActivateSlot::new();
+        let woke = Arc::new(AtomicUsize::new(0));
+        let woke_cb = woke.clone();
+        slot.attach(Arc::new(move || {
+            woke_cb.fetch_add(1, Ordering::Relaxed);
+        }));
+
+        let first = match acquire_or_activate(&cfg_path, slot.clone()).expect("primary") {
+            InstanceOutcome::Primary(g) => g,
+            InstanceOutcome::ActivatedExisting => panic!("first instance must become primary"),
+        };
+
+        let second = acquire_or_activate(&cfg_path, ActivateSlot::new()).expect("secondary");
+        assert!(matches!(second, InstanceOutcome::ActivatedExisting));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while woke.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(woke.load(Ordering::Relaxed), 1);
+
+        drop(first);
+
+        let third = acquire_or_activate(&cfg_path, ActivateSlot::new()).expect("reacquire");
+        assert!(matches!(third, InstanceOutcome::Primary(_)));
+        drop(third);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

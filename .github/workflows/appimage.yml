@@ -93,21 +93,40 @@ jobs:
                 --library /usr/lib/x86_64-linux-gnu/libwayland-cursor.so.0 \
                 --library /usr/lib/x86_64-linux-gnu/libwayland-egl.so.1
 
-              # Explicitly bundle libasound.so.2 (excluded by default linuxdeploy excludelist)
-              # so minimal containers without ALSA installed (e.g. AppImageHub CI) succeed.
-              cp -L /usr/lib/x86_64-linux-gnu/libasound.so.2 AppDir/usr/lib/libasound.so.2
-              strip --strip-unneeded AppDir/usr/lib/libasound.so.2
-              patchelf --set-rpath "\$ORIGIN" AppDir/usr/lib/libasound.so.2
-              chmod 755 AppDir/usr/lib/libasound.so.2
+              # Never override the host distro's libasound.so.2 in usr/lib (Fedora/Arch PipeWire-ALSA
+              # plugins live under /usr/lib64/alsa-lib and must pair with the host's libasound.so.2).
+              # Keep a GLIBC 2.31 copy only in usr/lib/alsa-fallback/ for minimal CI containers without ALSA.
+              rm -f AppDir/usr/lib/libasound.so*
+              mkdir -p AppDir/usr/lib/alsa-fallback
+              cp -L /usr/lib/x86_64-linux-gnu/libasound.so.2 AppDir/usr/lib/alsa-fallback/libasound.so.2
+              strip --strip-unneeded AppDir/usr/lib/alsa-fallback/libasound.so.2
+              patchelf --set-rpath "\$ORIGIN:\$ORIGIN/.." AppDir/usr/lib/alsa-fallback/libasound.so.2
+              chmod 755 AppDir/usr/lib/alsa-fallback/libasound.so.2
 
-              # Use a thin POSIX AppRun so bundled libasound.so.2 can still find host PipeWire/Pulse ALSA plugins
-              # without leaking bundled libs via LD_LIBRARY_PATH to child processes (e.g. browser xdg-open).
+              # Prefer host libasound.so.2 so native pipewire-alsa / pulse plugins load seamlessly;
+              # fall back to usr/lib/alsa-fallback only when the host lacks libasound.so.2.
               rm -f AppDir/AppRun
               printf "%s\n" \
                 "#!/bin/sh" \
                 "HERE=\"\$(dirname \"\$(readlink -f \"\$0\")\")\"" \
+                "has_host_alsa=0" \
+                "for p in /lib64/libasound.so.2 /usr/lib64/libasound.so.2 /lib/x86_64-linux-gnu/libasound.so.2 /usr/lib/x86_64-linux-gnu/libasound.so.2 /usr/lib/libasound.so.2 /lib/libasound.so.2; do" \
+                "  if [ -e \"\$p\" ]; then" \
+                "    has_host_alsa=1" \
+                "    break" \
+                "  fi" \
+                "done" \
+                "if [ \"\$has_host_alsa\" -eq 0 ] && command -v ldconfig >/dev/null 2>&1; then" \
+                "  if ldconfig -p 2>/dev/null | grep -q \"libasound\\.so\\.2\"; then" \
+                "    has_host_alsa=1" \
+                "  fi" \
+                "fi" \
+                "if [ \"\$has_host_alsa\" -eq 0 ] && [ -d \"\$HERE/usr/lib/alsa-fallback\" ]; then" \
+                "  export MOTLY_ORIG_LD_LIBRARY_PATH=\"\${LD_LIBRARY_PATH:-}\"" \
+                "  export LD_LIBRARY_PATH=\"\$HERE/usr/lib/alsa-fallback\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"" \
+                "fi" \
                 "if [ -z \"\${ALSA_PLUGIN_DIR:-}\" ]; then" \
-                "  for d in /usr/lib/x86_64-linux-gnu/alsa-lib /usr/lib64/alsa-lib /usr/lib/alsa-lib; do" \
+                "  for d in /usr/lib64/alsa-lib /usr/lib/x86_64-linux-gnu/alsa-lib /usr/lib/alsa-lib; do" \
                 "    if [ -d \"\$d\" ]; then" \
                 "      export ALSA_PLUGIN_DIR=\"\$d\"" \
                 "      break" \
@@ -132,8 +151,12 @@ jobs:
           rm -rf verify-extract
           mkdir verify-extract
           (cd verify-extract && ../MotlySCL-x86_64.AppImage --appimage-extract >/dev/null)
+          if [ -e "verify-extract/squashfs-root/usr/lib/libasound.so.2" ]; then
+            echo "ERROR: libasound.so.2 must NOT be placed directly in usr/lib (breaks host PipeWire-ALSA plugins on Fedora/Arch)"
+            exit 1
+          fi
           for req in \
-            libasound.so.2 \
+            alsa-fallback/libasound.so.2 \
             libdbus-1.so.3 \
             libxkbcommon-x11.so.0 \
             libxkbcommon.so.0 \
@@ -155,9 +178,9 @@ jobs:
           ls -lh verify-extract/squashfs-root/usr/lib/
           echo "=== ldd motly-scl & bundled libs ==="
           ldd verify-extract/squashfs-root/usr/bin/motly-scl
-          if ldd verify-extract/squashfs-root/usr/bin/motly-scl verify-extract/squashfs-root/usr/lib/*.so* | grep -q "not found"; then
+          if ldd verify-extract/squashfs-root/usr/bin/motly-scl verify-extract/squashfs-root/usr/lib/*.so* verify-extract/squashfs-root/usr/lib/alsa-fallback/*.so* | grep -q "not found"; then
             echo "ERROR: Missing shared library detected!"
-            ldd verify-extract/squashfs-root/usr/bin/motly-scl verify-extract/squashfs-root/usr/lib/*.so* | grep "not found" || true
+            ldd verify-extract/squashfs-root/usr/bin/motly-scl verify-extract/squashfs-root/usr/lib/*.so* verify-extract/squashfs-root/usr/lib/alsa-fallback/*.so* | grep "not found" || true
             exit 1
           fi
 

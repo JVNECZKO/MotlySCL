@@ -37,7 +37,10 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{Icon, Window, WindowAttributes, WindowId};
+use winit::window::{Icon, UserAttentionType, Window, WindowAttributes, WindowId};
+
+#[cfg(target_os = "linux")]
+use winit::platform::x11::WindowAttributesExtX11 as _;
 
 #[cfg(target_os = "windows")]
 use crate::platform::win_frameless;
@@ -94,6 +97,11 @@ impl GlState {
                 f64::from(cfg.min_inner_size[1]),
             ))
             .with_visible(false);
+
+        #[cfg(target_os = "linux")]
+        {
+            attrs = attrs.with_name("motly-scl", "motly-scl");
+        }
 
         if let Some((rgba, w, h)) = &cfg.icon_rgba {
             if let Ok(icon) = Icon::from_rgba(rgba.clone(), *w, *h) {
@@ -297,6 +305,17 @@ impl MotlyRunner {
         event_loop.set_control_flow(ControlFlow::Wait);
     }
 
+    fn raise_window_to_front(window: &Window) {
+        #[cfg(target_os = "windows")]
+        if let Ok(wh) = window.window_handle() {
+            if let raw_window_handle::RawWindowHandle::Win32(h) = wh.as_raw() {
+                win_frameless::restore_and_focus(h.hwnd.get() as *mut std::ffi::c_void);
+            }
+        }
+        window.focus_window();
+        window.request_user_attention(Some(UserAttentionType::Informational));
+    }
+
     fn wake_from_minimized(st: &mut ActiveRunner, hidden: &Arc<AtomicBool>) {
         if !st.minimized_sleep {
             return;
@@ -304,6 +323,7 @@ impl MotlyRunner {
         st.minimized_sleep = false;
         hidden.store(false, Ordering::Release);
         st.app.on_restore_from_minimize();
+        Self::raise_window_to_front(&st.gl_state.window);
         st.next_repaint = Some(Instant::now());
         if !st.redraw_queued {
             st.redraw_queued = true;
@@ -315,12 +335,31 @@ impl MotlyRunner {
         st.minimized_sleep = false;
         hidden.store(false, Ordering::Release);
         st.gl_state.window.set_visible(true);
-        st.gl_state.window.focus_window();
+        st.gl_state.window.set_minimized(false);
         st.app.on_restore_from_tray();
+        Self::raise_window_to_front(&st.gl_state.window);
         st.next_repaint = Some(Instant::now());
         if !st.redraw_queued {
             st.redraw_queued = true;
             st.gl_state.window.request_redraw();
+        }
+    }
+
+    fn activate_and_focus_window(st: &mut ActiveRunner, hidden: &Arc<AtomicBool>) {
+        if st.minimized_sleep {
+            st.gl_state.window.set_minimized(false);
+            Self::wake_from_minimized(st, hidden);
+        } else if hidden.load(Ordering::Acquire) || st.gl_state.window.is_visible() == Some(false) {
+            Self::restore_from_tray(st, hidden);
+        } else {
+            st.gl_state.window.set_visible(true);
+            st.gl_state.window.set_minimized(false);
+            Self::raise_window_to_front(&st.gl_state.window);
+            st.next_repaint = Some(Instant::now());
+            if !st.redraw_queued {
+                st.redraw_queued = true;
+                st.gl_state.window.request_redraw();
+            }
         }
     }
 
@@ -677,24 +716,7 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
                     event_loop.exit();
                     return;
                 }
-                if st.minimized_sleep {
-                    st.gl_state.window.set_minimized(false);
-                    st.gl_state.window.focus_window();
-                    Self::wake_from_minimized(st, &self.window_hidden);
-                } else if self.window_hidden.load(Ordering::Acquire) {
-                    Self::restore_from_tray(st, &self.window_hidden);
-                } else {
-                    if st.gl_state.window.is_visible() == Some(false) {
-                        st.gl_state.window.set_visible(true);
-                        st.gl_state.window.focus_window();
-                        st.app.on_restore_from_tray();
-                    }
-                    st.next_repaint = Some(Instant::now());
-                    if !st.redraw_queued {
-                        st.redraw_queued = true;
-                        st.gl_state.window.request_redraw();
-                    }
-                }
+                Self::activate_and_focus_window(st, &self.window_hidden);
             }
         }
     }
@@ -760,6 +782,10 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         // Critical: while hidden in System Tray, ignore ALL focus/move/occlusion/redraw events!
         if self.window_hidden.load(Ordering::Acquire) {
             return;
+        }
+
+        if matches!(event, WindowEvent::Focused(true)) {
+            st.gl_state.window.request_user_attention(None);
         }
 
         if let WindowEvent::Resized(size) = &event {
@@ -861,12 +887,19 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
 pub fn run_native_app(
     cfg: NativeWindowConfig,
     window_hidden: Arc<AtomicBool>,
+    activate_slot: Option<crate::platform::ActivateSlot>,
     factory: AppFactory,
 ) -> Result<(), String> {
     let event_loop = EventLoop::<RunnerEvent>::with_user_event()
         .build()
         .map_err(|e| format!("Failed to create event loop: {e}"))?;
     let proxy = event_loop.create_proxy();
+    if let Some(slot) = activate_slot {
+        let act_proxy = proxy.clone();
+        slot.attach(Arc::new(move || {
+            let _ = act_proxy.send_event(RunnerEvent::WakeFromTray);
+        }));
+    }
 
     let mut runner = MotlyRunner {
         cfg,

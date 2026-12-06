@@ -20,13 +20,13 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-    IsZoomed, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_WNDPROC, GWL_STYLE, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_ERASEBKGND,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WNDPROC, WS_CAPTION, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    BringWindowToTop, CallWindowProcW, DefWindowProcW, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowRect, IsIconic, IsZoomed, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, GWLP_WNDPROC, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+    WNDPROC, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 fn orig_procs() -> &'static Mutex<HashMap<isize, isize>> {
@@ -118,6 +118,18 @@ pub fn is_maximized(hwnd: *mut c_void) -> bool {
         return false;
     }
     unsafe { IsZoomed(hwnd as HWND) != 0 }
+}
+
+pub fn restore_and_focus(hwnd: *mut c_void) {
+    if hwnd.is_null() {
+        return;
+    }
+    let hw = hwnd as HWND;
+    unsafe {
+        ShowWindow(hw, if IsIconic(hw) != 0 { SW_RESTORE } else { SW_SHOW });
+        let _ = BringWindowToTop(hw);
+        let _ = SetForegroundWindow(hw);
+    }
 }
 
 unsafe fn call_orig(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

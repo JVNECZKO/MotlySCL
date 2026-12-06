@@ -5,6 +5,7 @@ pub mod eq;
 pub mod headless;
 pub mod loudness;
 pub mod media_keys;
+pub mod output;
 pub mod pitch;
 pub mod transition;
 

@@ -90,6 +90,19 @@ fn main() -> Result<(), String> {
         .unwrap_or_else(|| PathBuf::from("crash.log"));
     install_panic_logger(log_path.clone());
 
+    let activate_slot = platform::ActivateSlot::new();
+    let demo_capture_active =
+        cfg!(feature = "demo-capture") && std::env::var_os("MOTLY_DEMO_VIEW").is_some();
+    let _instance_guard = if demo_capture_active {
+        None
+    } else {
+        match platform::acquire_or_activate(&cfg_path, activate_slot.clone()) {
+            Ok(platform::InstanceOutcome::Primary(guard)) => Some(guard),
+            Ok(platform::InstanceOutcome::ActivatedExisting) => return Ok(()),
+            Err(_) => None,
+        }
+    };
+
     let cfg = config::AppConfig::load_from(&cfg_path);
 
     // Compact Tokio pools (512 KB thread stack saves ~8 MB virtual/RSS overhead).
@@ -119,6 +132,7 @@ fn main() -> Result<(), String> {
     platform::run_native_app(
         win_cfg,
         window_hidden,
+        Some(activate_slot),
         Box::new(move |egui_ctx, window, wake_tray| {
             Box::new(ui::MotlyApp::new(
                 egui_ctx,
