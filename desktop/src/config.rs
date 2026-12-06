@@ -670,14 +670,15 @@ fn migrate_legacy_config(legacy_cfg: &Path, new_cfg: &Path) {
 }
 
 /// Creates a `0600` file atomically via temp file + `hard_link`, creating
-/// missing parent directories first and failing with `AlreadyExists` instead of
-/// replacing a file another process may have just written.
+/// missing parent directories first and retrying staging-name collisions so
+/// `AlreadyExists` strictly reports a pre-existing destination file.
 #[cfg(target_os = "macos")]
 fn write_new_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
+    use std::io::{Error, ErrorKind, Write};
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    const MAX_STAGING_ATTEMPTS: usize = 32;
     static NEW_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
@@ -688,18 +689,37 @@ fn write_new_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("file");
-    let seq = NEW_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
-    let tmp_path = match parent {
-        Some(dir) => dir.join(tmp_name),
-        None => PathBuf::from(tmp_name),
+
+    let mut staged = None;
+    for _ in 0..MAX_STAGING_ATTEMPTS {
+        let seq = NEW_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+        let tmp_path = match parent {
+            Some(dir) => dir.join(tmp_name),
+            None => PathBuf::from(tmp_name),
+        };
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)
+        {
+            Ok(file) => {
+                staged = Some((tmp_path, file));
+                break;
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+
+    let Some((tmp_path, mut file)) = staged else {
+        return Err(Error::other(format!(
+            "failed to allocate unique staging file for {}",
+            path.display()
+        )));
     };
 
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp_path)?;
     let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     if let Err(err) = write_res {
@@ -1124,6 +1144,21 @@ mod tests {
         migrate_legacy_config(&legacy_cfg, &retry_cfg);
         assert!(!retry_cfg.exists());
         fs::set_permissions(&legacy_key, fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Pre-existing stale staging files must be retried rather than mistaken
+        // for an already-installed destination key.
+        let collide_dir = base.join("collide_dest");
+        fs::create_dir_all(&collide_dir).unwrap();
+        for n in 0..=10u64 {
+            fs::write(
+                collide_dir.join(format!(".secrets.key.tmp.{}.{}", std::process::id(), n)),
+                b"stale",
+            )
+            .unwrap();
+        }
+        migrate_legacy_config(&legacy_cfg, &collide_dir.join("config.json"));
+        assert_eq!(fs::read(collide_dir.join("secrets.key")).unwrap(), vec![7u8; 32]);
+        assert!(collide_dir.join("config.json").is_file());
 
         let _ = fs::remove_dir_all(&base);
     }
