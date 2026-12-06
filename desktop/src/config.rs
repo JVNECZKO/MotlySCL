@@ -376,25 +376,13 @@ pub struct AppConfig {
     pub enable_wifi_cast: bool,
     #[serde(default = "default_true")]
     pub enable_discord_rpc: bool,
-    #[serde(default = "default_true")]
-    pub enable_scrobbling: bool,
 
-    // Discord Rich Presence & Opt-in Scrobbling (Last.fm / ListenBrainz)
+    // Discord Rich Presence
     #[serde(default)]
     pub discord_client_id: Option<String>,
-    #[serde(default)]
-    pub lastfm_enabled: bool,
-    #[serde(default)]
-    pub lastfm_username: Option<String>,
-    #[serde(default)]
-    pub lastfm_session_key: Option<String>,
-    #[serde(default)]
-    pub listenbrainz_enabled: bool,
-    #[serde(default)]
-    pub listenbrainz_token: Option<String>,
 }
 
-pub const PERF_FEATURE_COUNT: usize = 15;
+pub const PERF_FEATURE_COUNT: usize = 14;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -427,7 +415,6 @@ impl AppConfig {
         self.enable_playlist_import = false;
         self.enable_wifi_cast = false;
         self.enable_discord_rpc = false;
-        self.enable_scrobbling = false;
     }
 
     pub fn restore_all_features(&mut self) {
@@ -445,7 +432,6 @@ impl AppConfig {
         self.enable_playlist_import = true;
         self.enable_wifi_cast = true;
         self.enable_discord_rpc = true;
-        self.enable_scrobbling = true;
     }
 
     pub fn disabled_feature_count(&self) -> usize {
@@ -464,7 +450,6 @@ impl AppConfig {
             !self.enable_playlist_import,
             !self.enable_wifi_cast,
             !self.enable_discord_rpc,
-            !self.enable_scrobbling,
         ]
         .into_iter()
         .filter(|&off| off)
@@ -522,13 +507,7 @@ impl Default for AppConfig {
             enable_playlist_import: true,
             enable_wifi_cast: true,
             enable_discord_rpc: true,
-            enable_scrobbling: true,
             discord_client_id: None,
-            lastfm_enabled: false,
-            lastfm_username: None,
-            lastfm_session_key: None,
-            listenbrainz_enabled: false,
-            listenbrainz_token: None,
         }
     }
 }
@@ -539,24 +518,6 @@ pub fn normalize_discord_client_id(raw: &str) -> Option<String> {
         Some(t.to_string())
     } else {
         None
-    }
-}
-
-pub fn normalize_scrobble_secret(raw: &str) -> Option<String> {
-    let t = raw.trim().trim_matches('"').trim_matches('\'').trim();
-    if t.is_empty() || t.len() > 256 {
-        None
-    } else {
-        Some(t.to_string())
-    }
-}
-
-fn normalize_nonempty_label(raw: &str) -> Option<String> {
-    let t = raw.trim();
-    if t.is_empty() || t.len() > 128 {
-        None
-    } else {
-        Some(t.to_string())
     }
 }
 
@@ -829,26 +790,10 @@ impl AppConfig {
             .oauth_api_host
             .as_deref()
             .and_then(normalize_oauth_api_host);
-        cfg.lastfm_session_key = unprotect_optional_secret(
-            cfg.lastfm_session_key.take(),
-            normalize_scrobble_secret,
-            &mut needs_secret_migration,
-            cfg_dir,
-        );
-        cfg.listenbrainz_token = unprotect_optional_secret(
-            cfg.listenbrainz_token.take(),
-            normalize_scrobble_secret,
-            &mut needs_secret_migration,
-            cfg_dir,
-        );
         cfg.discord_client_id = cfg
             .discord_client_id
             .as_deref()
             .and_then(normalize_discord_client_id);
-        cfg.lastfm_username = cfg
-            .lastfm_username
-            .as_deref()
-            .and_then(normalize_nonempty_label);
         cfg.volume = if cfg.volume.is_finite() {
             cfg.volume.clamp(0.0, 1.0)
         } else {
@@ -902,8 +847,6 @@ impl AppConfig {
                 let mut sanitized = cfg.clone();
                 sanitized.oauth_token = None;
                 sanitized.oauth_session_id = None;
-                sanitized.lastfm_session_key = None;
-                sanitized.listenbrainz_token = None;
                 let _ = sanitized.save_to_inner(path, false);
             }
             let _ = fs::remove_file(path.with_extension("json.bak"));
@@ -943,20 +886,6 @@ impl AppConfig {
         if let Some(warning) =
             protect_optional_secret("oauth_session_id", &mut persisted.oauth_session_id, cfg_dir)?
         {
-            warnings.push(warning);
-        }
-        if let Some(warning) = protect_optional_secret(
-            "lastfm_session_key",
-            &mut persisted.lastfm_session_key,
-            cfg_dir,
-        )? {
-            warnings.push(warning);
-        }
-        if let Some(warning) = protect_optional_secret(
-            "listenbrainz_token",
-            &mut persisted.listenbrainz_token,
-            cfg_dir,
-        )? {
             warnings.push(warning);
         }
 
@@ -1331,9 +1260,6 @@ mod tests {
         assert!(recovered.enable_playlist_import);
         assert!(recovered.enable_wifi_cast);
         assert!(recovered.enable_discord_rpc);
-        assert!(recovered.enable_scrobbling);
-        assert!(!recovered.lastfm_enabled);
-        assert!(!recovered.listenbrainz_enabled);
         assert_eq!(recovered.disabled_feature_count(), 0);
 
         let _ = fs::remove_dir_all(&dir);
@@ -1371,29 +1297,17 @@ mod tests {
         assert!(!reloaded.enable_playlist_import);
         assert!(!reloaded.enable_wifi_cast);
         assert!(!reloaded.enable_discord_rpc);
-        assert!(!reloaded.enable_scrobbling);
         assert!(reloaded.is_ultra_lite());
 
-        // Scrobble credentials stay protected at rest and round-trip cleanly.
         let id_22 = "1234567890123456789012";
         assert_eq!(normalize_discord_client_id(id_22).as_deref(), Some(id_22));
-        let scrob = AppConfig {
+        let rpc_cfg = AppConfig {
             discord_client_id: Some("1579086432742678710".to_string()),
-            lastfm_enabled: true,
-            lastfm_username: Some("motly_fan".to_string()),
-            lastfm_session_key: Some("lfm_sk_secret_123".to_string()),
-            listenbrainz_enabled: true,
-            listenbrainz_token: Some("lb_user_tok_456".to_string()),
             ..AppConfig::default()
         };
-        scrob.save_to(&path).expect("save scrobble secrets");
-        let raw = fs::read_to_string(&path).unwrap();
-        assert!(!raw.contains("lfm_sk_secret_123"));
-        assert!(!raw.contains("lb_user_tok_456"));
-        let loaded_scrob = AppConfig::load_from(&path);
-        assert_eq!(loaded_scrob.lastfm_session_key.as_deref(), Some("lfm_sk_secret_123"));
-        assert_eq!(loaded_scrob.listenbrainz_token.as_deref(), Some("lb_user_tok_456"));
-        assert_eq!(loaded_scrob.discord_client_id.as_deref(), Some("1579086432742678710"));
+        rpc_cfg.save_to(&path).expect("save discord id");
+        let loaded_rpc = AppConfig::load_from(&path);
+        assert_eq!(loaded_rpc.discord_client_id.as_deref(), Some("1579086432742678710"));
 
         let _ = fs::remove_dir_all(&dir);
     }

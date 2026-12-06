@@ -221,16 +221,27 @@ pub fn build_set_activity_payload(
     })
 }
 
-/// Logical equality check that ignores tiny sub-second playback position jitter.
-fn snapshot_equivalent(a: &PresenceSnapshot, b: &PresenceSnapshot) -> bool {
-    if a.track != b.track
-        || a.is_playing != b.is_playing
-        || a.is_preview != b.is_preview
-        || a.artwork_off != b.artwork_off
+/// Logical equality check comparing the projected playback position at `now` so
+/// seeking backward/forward to a previously visited timestamp still refreshes Discord.
+fn snapshot_equivalent(
+    prev: &PresenceSnapshot,
+    prev_at: tokio::time::Instant,
+    next: &PresenceSnapshot,
+    now: tokio::time::Instant,
+) -> bool {
+    if prev.track != next.track
+        || prev.is_playing != next.is_playing
+        || prev.is_preview != next.is_preview
+        || prev.artwork_off != next.artwork_off
     {
         return false;
     }
-    (a.position_secs - b.position_secs).abs() < 2.0
+    let projected = if prev.is_playing {
+        prev.position_secs + now.saturating_duration_since(prev_at).as_secs_f64()
+    } else {
+        prev.position_secs
+    };
+    (projected - next.position_secs).abs() < 2.0
 }
 
 fn encode_frame(opcode: u32, payload: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -403,13 +414,15 @@ async fn close_ipc_writer<W: AsyncWrite + Unpin>(
 fn drain_coalesced(
     rx: &mut mpsc::Receiver<DiscordCmd>,
     latest_snapshot: &mut PresenceSnapshot,
+    last_sent_at: tokio::time::Instant,
     snapshot_dirty: &mut bool,
     new_client_id: &mut Option<String>,
 ) -> Option<Option<oneshot::Sender<()>>> {
+    let now = tokio::time::Instant::now();
     while let Ok(cmd) = rx.try_recv() {
         match cmd {
             DiscordCmd::Update(next) => {
-                if !snapshot_equivalent(latest_snapshot, &next) {
+                if !snapshot_equivalent(latest_snapshot, last_sent_at, &next, now) {
                     *snapshot_dirty = true;
                 }
                 *latest_snapshot = next;
@@ -435,6 +448,7 @@ async fn run_connected_session(
     let pid = std::process::id();
     let (mut reader, mut writer) = tokio::io::split(stream);
     let mut activity_active = false;
+    let mut last_sent_at = tokio::time::Instant::now();
     let mut paused_deadline = if snapshot.track.is_some() && !snapshot.is_playing {
         Some(tokio::time::Instant::now() + PAUSE_IDLE_CLEAR_AFTER)
     } else {
@@ -450,6 +464,7 @@ async fn run_connected_session(
         {
             return SessionOutcome::Disconnected;
         }
+        last_sent_at = tokio::time::Instant::now();
         activity_active = true;
     }
 
@@ -472,9 +487,10 @@ async fn run_connected_session(
                 let mut dirty = false;
                 let mut pending_id = None;
                 let mut shutdown_ack = None;
+                let now = tokio::time::Instant::now();
                 match cmd {
                     DiscordCmd::Update(next) => {
-                        if !snapshot_equivalent(snapshot, &next) {
+                        if !snapshot_equivalent(snapshot, last_sent_at, &next, now) {
                             dirty = true;
                         }
                         *snapshot = next;
@@ -483,7 +499,13 @@ async fn run_connected_session(
                     DiscordCmd::Shutdown(ack) => shutdown_ack = Some(ack),
                 }
                 if shutdown_ack.is_none() {
-                    shutdown_ack = drain_coalesced(rx, snapshot, &mut dirty, &mut pending_id);
+                    shutdown_ack = drain_coalesced(
+                        rx,
+                        snapshot,
+                        last_sent_at,
+                        &mut dirty,
+                        &mut pending_id,
+                    );
                 }
 
                 if let Some(ack) = shutdown_ack {
@@ -515,6 +537,7 @@ async fn run_connected_session(
                         {
                             return SessionOutcome::Disconnected;
                         }
+                        last_sent_at = tokio::time::Instant::now();
                         activity_active = snapshot.track.is_some();
                         if !activity_active {
                             // Disconnect gracefully when playback is fully cleared to release socket FD.
@@ -582,9 +605,6 @@ pub async fn run_discord_worker(
             let mut pending_id = None;
             let mut shutdown_ack = match cmd {
                 DiscordCmd::Update(next) => {
-                    if !snapshot_equivalent(&snapshot, &next) {
-                        dirty = true;
-                    }
                     snapshot = next;
                     None
                 }
@@ -595,7 +615,13 @@ pub async fn run_discord_worker(
                 DiscordCmd::Shutdown(ack) => Some(ack),
             };
             if shutdown_ack.is_none() {
-                shutdown_ack = drain_coalesced(&mut rx, &mut snapshot, &mut dirty, &mut pending_id);
+                shutdown_ack = drain_coalesced(
+                    &mut rx,
+                    &mut snapshot,
+                    tokio::time::Instant::now(),
+                    &mut dirty,
+                    &mut pending_id,
+                );
             }
             if let Some(ack) = shutdown_ack {
                 if let Some(tx) = ack {
@@ -663,9 +689,6 @@ pub async fn run_discord_worker(
                     let mut pending_id = None;
                     let mut shutdown_ack = match cmd {
                         DiscordCmd::Update(next) => {
-                            if !snapshot_equivalent(&snapshot, &next) {
-                                dirty = true;
-                            }
                             snapshot = next;
                             None
                         }
@@ -676,7 +699,13 @@ pub async fn run_discord_worker(
                         DiscordCmd::Shutdown(ack) => Some(ack),
                     };
                     if shutdown_ack.is_none() {
-                        shutdown_ack = drain_coalesced(&mut rx, &mut snapshot, &mut dirty, &mut pending_id);
+                        shutdown_ack = drain_coalesced(
+                            &mut rx,
+                            &mut snapshot,
+                            tokio::time::Instant::now(),
+                            &mut dirty,
+                            &mut pending_id,
+                        );
                     }
                     if let Some(ack) = shutdown_ack {
                         if let Some(tx) = ack {
@@ -817,5 +846,26 @@ mod tests {
         assert_eq!(op, OP_HANDSHAKE);
         let parsed: Value = serde_json::from_slice(&raw).expect("valid json");
         assert_eq!(parsed["client_id"], DEFAULT_DISCORD_APP_ID);
+    }
+
+    #[test]
+    fn snapshot_equivalent_detects_seek_back_to_start_after_playback() {
+        let t0 = tokio::time::Instant::now();
+        let t_60s = t0 + Duration::from_secs(60);
+        let prev = PresenceSnapshot {
+            track: Some(sample_track()),
+            is_playing: true,
+            position_secs: 0.0,
+            is_preview: false,
+            artwork_off: false,
+        };
+        let normal_advance = PresenceSnapshot {
+            position_secs: 60.5,
+            ..prev.clone()
+        };
+        assert!(snapshot_equivalent(&prev, t0, &normal_advance, t_60s));
+
+        // Seeking back to 0.0s after 60s of playback must NOT be treated as equivalent.
+        assert!(!snapshot_equivalent(&prev, t0, &prev, t_60s));
     }
 }

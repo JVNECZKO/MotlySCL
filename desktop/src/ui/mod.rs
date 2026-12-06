@@ -61,7 +61,6 @@ use crate::presence::discord::{
     is_valid_client_id as is_valid_discord_id, normalize_client_id as normalize_discord_id,
     DEFAULT_DISCORD_APP_ID,
 };
-use crate::presence::scrobble::{start_lastfm_browser_login, validate_listenbrainz_token};
 use crate::presence::PresenceController;
 use crate::ui::backdrop::DynamicBackdrop;
 use crate::ui::main_view::{render_main_view, LikesFilterCache, MainViewProps};
@@ -131,17 +130,6 @@ pub struct MotlyApp {
     profile_load_gen: u64,
     has_session_auth: bool,
     discord_id_input: String,
-    lastfm_auth_busy: bool,
-    lastfm_auth_gen: u64,
-    lastfm_auth_cancel: Arc<AtomicBool>,
-    lastfm_waiting_url: Option<String>,
-    lastfm_error: Option<String>,
-    listenbrainz_token_input: String,
-    listenbrainz_gen: u64,
-    pending_listenbrainz_token: Option<String>,
-    listenbrainz_busy: bool,
-    listenbrainz_status: Option<(bool, String)>,
-    show_listenbrainz_token: bool,
     loaded_script_fonts: u8,
 
     output_devices: Vec<String>,
@@ -369,8 +357,7 @@ impl MotlyApp {
             t.set_language(config.language);
         }
 
-        let presence =
-            PresenceController::new(rt.clone(), client.media_http_client(), &config);
+        let presence = PresenceController::new(rt.clone(), &config);
 
         let headless = HeadlessController::spawn(
             rt.clone(),
@@ -408,7 +395,6 @@ impl MotlyApp {
         let crash_log_path_str = crash_log_path.display().to_string();
 
         let initial_discord_id = config.discord_client_id.clone().unwrap_or_default();
-        let initial_lb_token = config.listenbrainz_token.clone().unwrap_or_default();
 
         let mut app = Self {
             rt,
@@ -458,17 +444,6 @@ impl MotlyApp {
             profile_load_gen: 0,
             has_session_auth,
             discord_id_input: initial_discord_id,
-            lastfm_auth_busy: false,
-            lastfm_auth_gen: 0,
-            lastfm_auth_cancel: Arc::new(AtomicBool::new(false)),
-            lastfm_waiting_url: None,
-            lastfm_error: None,
-            listenbrainz_token_input: initial_lb_token,
-            listenbrainz_gen: 0,
-            pending_listenbrainz_token: None,
-            listenbrainz_busy: false,
-            listenbrainz_status: None,
-            show_listenbrainz_token: false,
             loaded_script_fonts: 0,
             output_devices,
             cache_bytes,
@@ -722,86 +697,6 @@ impl MotlyApp {
             is_preview,
             self.config.artwork_mode == ArtworkMode::Off,
         );
-    }
-
-    fn start_lastfm_oauth(&mut self) {
-        self.lastfm_auth_cancel.store(true, Ordering::Release);
-        self.lastfm_auth_gen = self.lastfm_auth_gen.wrapping_add(1);
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.lastfm_auth_cancel = cancel.clone();
-        self.lastfm_auth_busy = true;
-        self.lastfm_waiting_url = None;
-        self.lastfm_error = None;
-        let auth_gen = self.lastfm_auth_gen;
-        let http = self.client.media_http_client();
-        let custom_host = self.config.oauth_api_host.clone();
-        let tx = self.event_tx.clone();
-        let wake = self.wake_ui.clone();
-        self.rt.spawn(async move {
-            start_lastfm_browser_login(http, custom_host, auth_gen, cancel, tx, wake).await;
-        });
-    }
-
-    fn cancel_lastfm_oauth(&mut self) {
-        self.lastfm_auth_cancel.store(true, Ordering::Release);
-        self.lastfm_auth_gen = self.lastfm_auth_gen.wrapping_add(1);
-        self.lastfm_auth_busy = false;
-        self.lastfm_waiting_url = None;
-    }
-
-    fn disconnect_lastfm(&mut self, ctx: &egui::Context) {
-        self.cancel_lastfm_oauth();
-        self.config.lastfm_enabled = false;
-        self.config.lastfm_username = None;
-        self.config.lastfm_session_key = None;
-        crate::platform::secrets::delete_secret("lastfm_session_key");
-        self.lastfm_error = None;
-        self.save_config();
-        self.presence.sync_config(&self.config);
-        let msg = tr(self.config.language).lastfm_disconnected_toast;
-        self.show_toast(ctx, ToastKind::Info, msg);
-    }
-
-    fn save_listenbrainz_token(&mut self, token: String) {
-        let trimmed = token.trim().to_string();
-        if trimmed.is_empty() {
-            self.listenbrainz_gen = self.listenbrainz_gen.wrapping_add(1);
-            self.listenbrainz_busy = false;
-            self.pending_listenbrainz_token = None;
-            self.listenbrainz_status = Some((
-                false,
-                tr(self.config.language).listenbrainz_empty_err.to_string(),
-            ));
-            return;
-        }
-        self.listenbrainz_gen = self.listenbrainz_gen.wrapping_add(1);
-        let gen = self.listenbrainz_gen;
-        self.listenbrainz_busy = true;
-        self.listenbrainz_status = None;
-        self.pending_listenbrainz_token = Some(trimmed.clone());
-        let http = self.client.media_http_client();
-        let tx = self.event_tx.clone();
-        let wake = self.wake_ui.clone();
-        self.rt.spawn(async move {
-            validate_listenbrainz_token(http, gen, trimmed, tx, wake).await;
-        });
-    }
-
-    fn disconnect_listenbrainz(&mut self, ctx: &egui::Context) {
-        self.listenbrainz_gen = self.listenbrainz_gen.wrapping_add(1);
-        self.listenbrainz_busy = false;
-        self.pending_listenbrainz_token = None;
-        self.listenbrainz_status = None;
-        self.listenbrainz_token_input.clear();
-        self.listenbrainz_token_input.shrink_to_fit();
-        self.show_listenbrainz_token = false;
-        self.config.listenbrainz_enabled = false;
-        self.config.listenbrainz_token = None;
-        crate::platform::secrets::delete_secret("listenbrainz_token");
-        self.save_config();
-        self.presence.sync_config(&self.config);
-        let msg = tr(self.config.language).listenbrainz_disconnected_toast;
-        self.show_toast(ctx, ToastKind::Info, msg);
     }
 
     fn clear_search_state(&mut self) {
@@ -1096,10 +991,6 @@ impl MotlyApp {
             self.close_cast_popover();
             self.cast_devices.clear();
             self.cast_devices.shrink_to_fit();
-        }
-
-        if !self.config.enable_scrobbling {
-            self.cancel_lastfm_oauth();
         }
 
         self.presence.sync_config(&self.config);
@@ -1863,8 +1754,6 @@ impl MotlyApp {
             self.trigger_lyrics();
         }
         self.record_history(track_for_history);
-        // Keep presence paused while buffering until TrackLoadReady reports actual playback and preview status.
-        self.sync_presence_explicit(Some(&track), false, 0.0, false);
         self.sync_headless();
     }
 
@@ -3061,74 +2950,6 @@ impl MotlyApp {
                     let msg = tr(self.config.language).cast_firewall_toast;
                     self.show_toast(ctx, ToastKind::Info, msg);
                 }
-                AppEvent::LastFmAuthStarted {
-                    auth_gen,
-                    authorize_url,
-                } => {
-                    if auth_gen == self.lastfm_auth_gen {
-                        self.lastfm_waiting_url = Some(authorize_url);
-                    }
-                }
-                AppEvent::LastFmAuthVerified {
-                    auth_gen,
-                    username,
-                    session_key,
-                } => {
-                    if auth_gen != self.lastfm_auth_gen {
-                        continue;
-                    }
-                    self.lastfm_auth_busy = false;
-                    self.lastfm_waiting_url = None;
-                    self.lastfm_error = None;
-                    self.config.lastfm_enabled = true;
-                    self.config.lastfm_username = Some(username.clone());
-                    self.config.lastfm_session_key = Some(session_key);
-                    self.save_config();
-                    self.presence.sync_config(&self.config);
-                    let msg = format!("{} (@{username})", tr(self.config.language).lastfm_connected_toast);
-                    self.show_toast(ctx, ToastKind::Success, msg);
-                }
-                AppEvent::LastFmAuthFailed { auth_gen, error } => {
-                    if auth_gen != self.lastfm_auth_gen {
-                        continue;
-                    }
-                    self.lastfm_auth_busy = false;
-                    self.lastfm_waiting_url = None;
-                    self.lastfm_error = Some(error.clone());
-                    self.show_toast(ctx, ToastKind::Error, error);
-                }
-                AppEvent::ListenBrainzValidated {
-                    gen,
-                    valid,
-                    username,
-                    error,
-                } => {
-                    if gen != self.listenbrainz_gen {
-                        continue;
-                    }
-                    self.listenbrainz_busy = false;
-                    if valid {
-                        if let Some(tok) = self.pending_listenbrainz_token.take() {
-                            self.config.listenbrainz_enabled = true;
-                            self.config.listenbrainz_token = Some(tok);
-                            self.save_config();
-                            self.presence.sync_config(&self.config);
-                        }
-                        let who = username.unwrap_or_else(|| "ListenBrainz".to_string());
-                        let label = format!(
-                            "{} (@{who})",
-                            tr(self.config.language).listenbrainz_connected_toast
-                        );
-                        self.listenbrainz_status = Some((true, label.clone()));
-                        self.show_toast(ctx, ToastKind::Success, label);
-                    } else {
-                        self.pending_listenbrainz_token = None;
-                        let err_msg = error
-                            .unwrap_or_else(|| tr(self.config.language).listenbrainz_invalid_err.to_string());
-                        self.listenbrainz_status = Some((false, err_msg.clone()));
-                        self.show_toast(ctx, ToastKind::Error, err_msg);
-                    }
-                }
                 AppEvent::AudioEnded => {
                     self.play_next(true);
                 }
@@ -3176,7 +2997,6 @@ impl MotlyApp {
                 TrayAction::Previous => self.play_prev(),
                 TrayAction::Quit => {
                     self.explicit_quit = true;
-                    self.lastfm_auth_cancel.store(true, Ordering::Release);
                     self.presence.shutdown();
                     self.audio.disconnect_cast(None, None);
                     self.audio.stop();
@@ -3370,7 +3190,6 @@ impl NativeApp for MotlyApp {
     }
 
     fn on_exit(&mut self) {
-        self.lastfm_auth_cancel.store(true, Ordering::Release);
         self.presence.shutdown();
         self.audio.stop();
     }
@@ -3844,13 +3663,6 @@ impl NativeApp for MotlyApp {
                 oauth_waiting_host: self.oauth_waiting_host.as_deref(),
                 has_session_auth: self.has_session_auth,
                 discord_id_input: &mut self.discord_id_input,
-                lastfm_auth_busy: self.lastfm_auth_busy,
-                lastfm_waiting_url: self.lastfm_waiting_url.as_deref(),
-                lastfm_error: self.lastfm_error.as_deref(),
-                listenbrainz_token_input: &mut self.listenbrainz_token_input,
-                listenbrainz_busy: self.listenbrainz_busy,
-                listenbrainz_status: self.listenbrainz_status.as_ref().map(|(ok, s)| (*ok, s.as_str())),
-                show_listenbrainz_token: &mut self.show_listenbrainz_token,
                 output_devices: &self.output_devices,
                 cache_bytes: self.cache_bytes,
                 cache_tracks: self.cache_tracks,
@@ -4363,21 +4175,6 @@ impl NativeApp for MotlyApp {
             self.presence.sync_config(&self.config);
             let msg = tr(self.config.language).discord_id_saved_toast;
             self.show_toast(ctx, ToastKind::Info, msg);
-        }
-        if st.start_lastfm_oauth {
-            self.start_lastfm_oauth();
-        }
-        if st.cancel_lastfm_oauth {
-            self.cancel_lastfm_oauth();
-        }
-        if st.disconnect_lastfm {
-            self.disconnect_lastfm(ctx);
-        }
-        if let Some(tok) = st.save_listenbrainz_token {
-            self.save_listenbrainz_token(tok);
-        }
-        if st.disconnect_listenbrainz {
-            self.disconnect_listenbrainz(ctx);
         }
         if st.config_changed {
             self.save_config();

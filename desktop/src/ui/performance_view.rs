@@ -278,17 +278,5 @@ pub fn render_performance_tab(
             &mut config.enable_discord_rpc,
             accent,
         );
-
-        card_divider(ui);
-
-        feature_switch_row(
-            ui,
-            action,
-            "perf_scrobbling",
-            s.perf_scrobble_title,
-            s.perf_scrobble_sub,
-            &mut config.enable_scrobbling,
-            accent,
-        );
     });
 }
