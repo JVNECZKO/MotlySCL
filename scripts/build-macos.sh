@@ -84,7 +84,7 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 install -m 0755 "$FAT_BIN" "$APP_DIR/Contents/MacOS/$APP_NAME"
 
 echo "==> verifying macOS dynamic library linkage"
-if otool -arch all -L "$APP_DIR/Contents/MacOS/$APP_NAME" | grep -E '(/opt/homebrew|/usr/local|@rpath|/Library/Frameworks)'; then
+if otool -arch all -L "$APP_DIR/Contents/MacOS/$APP_NAME" | grep -E '^[[:space:]]+(/opt/homebrew|/usr/local|@rpath|/Library/Frameworks)'; then
   echo "ERROR: non-system dynamic library linked into $APP_NAME.app!" >&2
   otool -arch all -L "$APP_DIR/Contents/MacOS/$APP_NAME" >&2
   exit 1
@@ -140,7 +140,11 @@ if [[ "$MAKE_DMG" == "1" ]]; then
   STAGE="$(mktemp -d)"
   ditto "$APP_DIR" "$STAGE/$APP_NAME.app"
   ln -s /Applications "$STAGE/Applications"
-  hdiutil create -volname "$APP_NAME $VERSION" -srcfolder "$STAGE" -ov -quiet -format UDZO "$DMG_PATH"
+  for attempt in 1 2 3; do
+    hdiutil create -volname "$APP_NAME $VERSION" -srcfolder "$STAGE" -ov -quiet -format UDZO "$DMG_PATH" && break
+    [[ "$attempt" -lt 3 ]] || exit 1
+    sleep 2
+  done
   rm -rf "$STAGE"
   echo "==> $DMG_PATH ($(du -h "$DMG_PATH" | cut -f1))"
 fi

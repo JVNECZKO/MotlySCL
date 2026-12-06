@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
