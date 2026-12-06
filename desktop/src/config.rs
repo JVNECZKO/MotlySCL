@@ -622,11 +622,24 @@ pub fn resolve_app_paths() -> (PathBuf, PathBuf) {
     )
 }
 
+#[cfg(target_os = "macos")]
+fn zeroize_secret_bytes(buf: &mut [u8]) {
+    use std::sync::atomic::{Ordering, compiler_fence};
+
+    for byte in buf.iter_mut() {
+        // SAFETY: `byte` points to initialized, exclusively owned memory in `buf`.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
 /// Carries a pre-rename macOS config directory over to the current bundle id.
 ///
 /// Copies `config.json` and, first, the `secrets.key` that decrypts the
-/// `local:v1:` envelopes inside it. When the key cannot be carried over the
-/// migration stops before touching either file, so the next launch retries
+/// `local:v1:` envelopes inside it. Both copies create missing parent
+/// directories and publish via a `0600` temp file + `hard_link` so concurrent
+/// launches cannot overwrite each other. When the key cannot be carried over
+/// the migration stops before touching either file, so the next launch retries
 /// instead of leaving a config whose credentials can never be opened.
 #[cfg(target_os = "macos")]
 fn migrate_legacy_config(legacy_cfg: &Path, new_cfg: &Path) {
@@ -640,36 +653,63 @@ fn migrate_legacy_config(legacy_cfg: &Path, new_cfg: &Path) {
     let legacy_key = legacy_dir.join("secrets.key");
     let new_key = new_dir.join("secrets.key");
     if legacy_key.exists() && !new_key.exists() {
-        let Ok(key) = fs::read(&legacy_key) else {
+        let Ok(mut key) = fs::read(&legacy_key) else {
             return;
         };
-        if let Err(err) = write_new_private_file(&new_key, &key) {
-            if err.kind() != std::io::ErrorKind::AlreadyExists {
-                return;
-            }
+        let copy_res = write_new_private_file(&new_key, &key);
+        zeroize_secret_bytes(&mut key);
+        if matches!(&copy_res, Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists) {
+            return;
         }
     }
 
-    if write_atomic_private(new_cfg, &raw, false).is_err() {
+    if write_new_private_file(new_cfg, &raw).is_err() {
         return;
     }
     scrub_plaintext_credentials(legacy_cfg);
 }
 
-/// Creates a `0600` file, failing with `AlreadyExists` instead of replacing a
-/// key another process may have just generated.
+/// Creates a `0600` file atomically via temp file + `hard_link`, creating
+/// missing parent directories first and failing with `AlreadyExists` instead of
+/// replacing a file another process may have just written.
 #[cfg(target_os = "macos")]
 fn write_new_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEW_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(dir) = parent {
+        fs::create_dir_all(dir)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let seq = NEW_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+    let tmp_path = match parent {
+        Some(dir) => dir.join(tmp_name),
+        None => PathBuf::from(tmp_name),
+    };
 
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+        .open(&tmp_path)?;
+    let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    let link_res = fs::hard_link(&tmp_path, path);
+    let _ = fs::remove_file(&tmp_path);
+    link_res
 }
 
 /// Blanks `oauth_token` / `oauth_session_id` in the superseded config so the
@@ -1028,7 +1068,6 @@ mod tests {
         let legacy_dir = base.join("com.MotlySCL.MotlySCL");
         let new_dir = base.join("org.motlysuana.MotlySCL");
         fs::create_dir_all(&legacy_dir).unwrap();
-        fs::create_dir_all(&new_dir).unwrap();
 
         // BOM-prefixed legacy config with plaintext credentials, plus its key.
         let legacy_cfg = legacy_dir.join("config.json");
@@ -1040,9 +1079,11 @@ mod tests {
         let legacy_key = legacy_dir.join("secrets.key");
         fs::write(&legacy_key, [7u8; 32]).unwrap();
 
+        // Do not pre-create `new_dir`: the first migration must create it on demand.
         let new_cfg = new_dir.join("config.json");
         let legacy_bytes = fs::read(&legacy_cfg).unwrap();
         migrate_legacy_config(&legacy_cfg, &new_cfg);
+        assert!(new_dir.is_dir());
 
         // The migrated config is a byte-for-byte copy, key carried over and locked
         // down; the legacy file is scrubbed afterwards.
@@ -1061,6 +1102,12 @@ mod tests {
         assert!(legacy_after["oauth_token"].is_null());
         assert!(legacy_after["oauth_session_id"].is_null());
         assert!((legacy_after["volume"].as_f64().unwrap() - 0.31).abs() < 1e-6);
+
+        // An existing destination config is never replaced.
+        let sentinel_cfg = br#"{"volume":0.99}"#;
+        fs::write(&new_cfg, sentinel_cfg).unwrap();
+        migrate_legacy_config(&legacy_cfg, &new_cfg);
+        assert_eq!(fs::read(&new_cfg).unwrap(), sentinel_cfg);
 
         // An existing destination key is never replaced.
         fs::write(&migrated_key, [9u8; 32]).unwrap();
