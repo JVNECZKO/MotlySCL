@@ -64,7 +64,7 @@
 
 ## Overview
 
-MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud. Windows x64 and Linux x86_64 AppImage builds are available; native macOS remains on the [Roadmap](#roadmap-to-v20).
+MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud. Windows x64, Linux x86_64 AppImage and macOS universal `.app` builds are available.
 
 - **Browser-Guided Authentication & Open-Source Auth API:** Supports **1-click Browser OAuth Allow sign-in** via Motly's open-source OAuth 2.1 + PKCE gateway ([`motlysuana.org`](https://motlysuana.org) · [Go source](https://github.com/motly-suana/motly-auth-api)), automatic **Firefox / Zen / LibreWolf cookie import**, smart Cookie/cURL/JSON token paste, or direct `oauth_token` entry talking straight to `api-v2.soundcloud.com` over TLS (`rustls`). Zero telemetry, zero analytics, and zero password collection.
 - **Audio Quality & Partial Go+ Support (No Widevine/PlayReady CDM):** Plays all standard SoundCloud streams (MP3, pure-Rust Ogg Opus, AAC, **AES-128-CBC `encrypted-hls`**) plus **non-DRM Go+ HQ (`256kbps` / `160kbps AAC`)** streams when your signed-in account has Go+ and SoundCloud provides non-CENC transcodings. Major-label Go+ tracks encrypted with **Widevine / PlayReady CENC DRM** cannot be decrypted by a pure native Rust client (no Chromium/WebView2 CDM), so MotlySCL cleanly plays SoundCloud's **official 30-second preview** with a clear amber **`PREVIEW 30S`** badge instead of failing.
@@ -163,7 +163,7 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 
 ### `v1.8` — Packaging Expansion, macOS & Update Experience
 - [ ] **Linux `.deb` / `.rpm` Packages:** Native distro packages alongside the existing `x86_64.AppImage` artifact.
-- [ ] **Native macOS Builds (`.app` Universal):** Menu bar tray controls, macOS Keychain storage, and native `MPNowPlayingInfoCenter` hardware media key support.
+- [x] **Native macOS Builds (`.app` Universal):** Menu bar (`NSStatusItem`) tray controls with background playback, native `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter` media keys & Now Playing, a `Window` menu, and an encrypted local credential store (the login Keychain is intentionally skipped — ad-hoc builds prompt on every read/write, which the per-save credential rewrite would turn into an endless dialog).
 - [x] **One-Shot Update Checker (`v1.7.7`):** Non-intrusive release badge in Sidebar & Settings → **About** checking GitHub Releases once at launch (toggleable) or manually via a single 0-byte `HEAD` request (zero background polling, zero auto-download).
 
 ### `v1.9` — Playback Depth, Queue Organization & Visualizer
@@ -237,6 +237,54 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
 Output binary: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
+### Build on macOS (Universal `.app`)
+
+Requires the Rust toolchain and Xcode Command Line Tools (`xcode-select --install`). No Homebrew packages, no Electron or WebView.
+
+```bash
+# Builds arm64 + x86_64, assembles MotlySCL.app, ad-hoc signs it, and packs a zip/dmg
+./scripts/build-macos.sh --universal --dmg
+
+# Native architecture only, no .dmg
+./scripts/build-macos.sh
+```
+
+Outputs:
+
+| Path | What it is |
+| :--- | :--- |
+| `dist/MotlySCL.app` | App bundle with the native macOS squircle icon |
+| `dist/MotlySCL-<version>-macos.zip` | Zipped bundle |
+| `dist/MotlySCL-<version>-macos.dmg` | Drag-to-Applications image (`--dmg`) |
+| `dist/SHA256SUMS.txt` | Checksums |
+
+Manual build without the script:
+
+```bash
+cd desktop
+cargo test --locked
+cargo build --release --locked
+```
+
+#### macOS integration
+
+| Area | Behaviour |
+| :--- | :--- |
+| Window chrome | Native titlebar and traffic lights; AppKit is pinned to Dark Aqua so the chrome matches the bundled themes |
+| Menu bar | `MotlySCL` App menu plus a native **Window** menu (`⌘M` minimize, `⌘W` close, Zoom, Bring All to Front) |
+| Menu-bar extra | `NSStatusItem` (Hide/Show, Play/Pause, Next, Previous, Quit); closing the window with *Minimize to Menu Bar* parks the app there and drops the Dock icon |
+| Media keys | F8/F9/F10, AirPods and keyboard transport buttons via `MPRemoteCommandCenter` |
+| Now Playing | Title, artist, elapsed time and album art in Control Center, the Lock Screen and the Touch Bar |
+| Shortcuts | Every `Ctrl` binding becomes **⌘**; the floating miniplayer is **⇧⌘M** because ⌘M is *Window ▸ Minimize* |
+| Credentials | ChaCha20-Poly1305 envelope (`local:v1:`) with a `0600` `secrets.key` beside `config.json` |
+| Configuration | `~/Library/Application Support/org.motlysuana.MotlySCL/` (portable mode still works) |
+
+#### Regenerating the macOS icon
+
+```bash
+python3 -m pip install Pillow      # tooling only
+python3 scripts/make-macos-icon.py # rewrites packaging/macos/AppIcon.icns
+```
 
 ---
 

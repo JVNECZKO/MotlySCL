@@ -163,7 +163,7 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 
 ### `v1.8` — Mở rộng gói cài đặt, macOS & Trải nghiệm cập nhật
 - [ ] **Gói `.deb` / `.rpm` cho Linux:** Đóng gói cài đặt distro song song với bản `x86_64.AppImage` hiện có.
-- [ ] **Bản macOS (`.app` Universal):** Hỗ trợ thanh menu, macOS Keychain và phím media chuẩn `MPNowPlayingInfoCenter`.
+- [x] **Bản macOS (`.app` Universal):** Thanh menu `NSStatusItem` (chạy nền, phát nhạc khi thu vào menu bar), phím media và Now Playing chuẩn `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`, menu `Window` và kho thông tin đăng nhập mã hóa cục bộ (không dùng Keychain vì bản ký ad-hoc sẽ hỏi quyền ở mọi lần đọc/ghi).
 - [x] **Thông báo cập nhật 1 lần (`v1.7.7`):** Hiện thẻ báo bản mới ở thanh bên & mục **Giới thiệu** bằng đúng 1 yêu cầu `HEAD` 0-byte khi mở app (tùy chọn bật/tắt) hoặc bấm kiểm tra thủ công (không chạy ngầm, không tự tải `.exe`).
 
 ### `v1.9` — Trình phát nâng cao, Sắp xếp Hàng đợi & Visualizer
@@ -238,6 +238,18 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 
 Tệp thực thi đầu ra: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
 
+### Biên dịch trên macOS (`.app` Universal)
+
+Cần Rust toolchain và Xcode Command Line Tools (`xcode-select --install`). Không cần Homebrew, không Electron/WebView.
+
+```bash
+# Dựng arm64 + x86_64, tạo MotlySCL.app, ký ad-hoc và đóng gói zip/dmg
+./scripts/build-macos.sh --universal --dmg
+```
+
+Kết quả trong `dist/`: `MotlySCL.app`, `MotlySCL-<phiên bản>-macos.zip`, `MotlySCL-<phiên bản>-macos.dmg`, `SHA256SUMS.txt`.
+
+Tích hợp macOS: titlebar gốc, menu **Window** (`⌘M` thu nhỏ, `⌘W` đóng), icon trên thanh menu (Hiện/Ẩn, Phát/Tạm dừng, Bài tiếp/trước, Thoát), phím media F8/F9/F10, Now Playing trong Control Center và Lock Screen. Mọi phím tắt `Ctrl` chuyển thành **⌘**; Miniplayer nổi là **⇧⌘M** vì `⌘M` dành cho *Window ▸ Minimize*.
 ---
 
 ## Người đóng góp (Contributors)

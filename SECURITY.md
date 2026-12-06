@@ -14,7 +14,7 @@ Security fixes are backported to the latest release branch only. Always verify o
 
 | Version | Status | Notes |
 | :--- | :--- | :--- |
-| `1.7.x` | Supported | Current release (`Windows DPAPI` & Linux `Secret Service` storage, `--locked` Cargo builds, `rustls-tls`, direct official SoundCloud playback) |
+| `1.7.x` | Supported | Current release (`Windows DPAPI`, Linux `Secret Service` & macOS sealed keystore storage, `--locked` Cargo builds, `rustls-tls`, direct official SoundCloud playback) |
 | `< 1.7.0` | Unsupported | Older releases without DPAPI encryption — please upgrade to the [Latest Release](https://github.com/motly-suana/MotlySCL/releases/latest) |
 
 ---
@@ -87,6 +87,7 @@ SoundCloud's OAuth 2.1 Authorization Code + PKCE grant requires `SC_CLIENT_SECRE
 
 1. **Local Credential Protection (`desktop/src/platform/secrets.rs`, `config.rs`):**
    - **On Windows (`v1.7.0+`):** `oauth_token` and `oauth_session_id` written to `config.json` are encrypted at rest using **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`, serialized as `dpapi:v1:<base64>`) bound to the current Windows user account. Plaintext buffers decrypted into memory are explicitly zeroized via volatile writes before `LocalFree`, unencrypted token fields are automatically sealed into DPAPI format on startup, and unreadable DPAPI blobs clear cleanly rather than crashing.
+   - **On macOS:** `oauth_token` and `oauth_session_id` are sealed with **ChaCha20-Poly1305** (`ring`) and written to `config.json` as `local:v1:<base64(nonce||ciphertext||tag)>`. The 32-byte key lives in `secrets.key` next to the config file with mode `0600`, created from the system CSPRNG on first use. Tampered or truncated envelopes fail AEAD verification and are dropped instead of being used. The login **Keychain is deliberately not used**: a Keychain item owned by an ad-hoc or Developer ID–signed build raises a system authorization dialog on every read and write, and the app rewrites credentials whenever settings are saved, so the Keychain produced an endless stream of prompts. Secrets therefore never appear in plaintext on disk, and no user interaction is required during playback.
    - **On Linux (`v1.7.5+`):** `oauth_token` and `oauth_session_id` are stored in the desktop **Secret Service** (GNOME Keyring / KWallet) under service `org.motlysuana.MotlySCL`, referenced in `config.json` as `secret-service:v1:<slot>`. Plaintext credentials are never left on disk if Secret Service is unavailable (the app degrades safely to in-session memory tokens and warns once while still persisting non-secret settings). Signing out explicitly deletes the Secret Service keyring entries (`delete_secret`) and scrubs `config.json.bak`.
 2. **Reproducible Dependency Locking (`desktop/Cargo.lock`, `--locked`):**
    - `desktop/Cargo.lock` is committed in git and enforced in both CI (`ci.yml`) and release builds (`release.yml`) via `--locked`.
