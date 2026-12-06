@@ -91,13 +91,14 @@ pub fn render_miniplayer(ctx: &egui::Context, props: MiniplayerProps<'_>) -> Min
         }
 
         let expand_r = Rect::from_min_size(pos2(close_r.left() - 28.0, inner.top()), Vec2::splat(24.0));
+        let expand_tip = crate::i18n::keys(match props.lang {
+            Language::Vietnamese => "Mở rộng cửa sổ đầy đủ (Ctrl+M)",
+            Language::English => "Expand to full window (Ctrl+M)",
+        });
         let expand_resp = ui
             .interact(expand_r, Id::new("motly_mini_expand"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(match props.lang {
-                Language::Vietnamese => "Mở rộng cửa sổ đầy đủ (Ctrl+M)",
-                Language::English => "Expand to full window (Ctrl+M)",
-            });
+            .on_hover_text(&expand_tip);
         if expand_resp.hovered() {
             ui.painter().circle_filled(expand_r.center(), 11.0, glass(0.14));
         }

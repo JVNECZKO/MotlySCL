@@ -4,7 +4,7 @@
 
 > **Disclaimer / Non-Affiliation:** MotlySCL is an independent open-source project and is not affiliated with, endorsed, or sponsored by SoundCloud Global Limited & Co. KG. See [`README.md`](README.md#disclaimer) for trademark details.
 
-Pursuant to the conditions of upstream permissive and copyleft licenses, the original copyright and permission notices for adapted code and bundled Rust dependencies (generated via `cargo-about` for targets `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`) are preserved below.
+Pursuant to the conditions of upstream permissive and copyleft licenses, the original copyright and permission notices for adapted code and bundled Rust dependencies (generated via `cargo-about` for targets `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, and `x86_64-apple-darwin`) are preserved below.
 
 ---
 
@@ -38,12 +38,12 @@ SOFTWARE.
 
 ---
 
-## Bundled Rust Dependencies (`x86_64-pc-windows-msvc` & `x86_64-unknown-linux-gnu`)
+## Bundled Rust Dependencies (`Windows`, `Linux`, & `macOS` Universal)
 
 ### Overview of Licenses
 
-- **Apache License 2.0** (303 crates)
-- **MIT License** (103 crates)
+- **Apache License 2.0** (331 crates)
+- **MIT License** (118 crates)
 - **ISC License** (25 crates)
 - **Unicode License v3** (20 crates)
 - **Mozilla Public License 2.0** (10 crates)
@@ -1533,6 +1533,7 @@ Used by:
 #### Apache License 2.0
 
 Used by:
+- [zerocopy-derive 0.8.66](https://github.com/google/zerocopy)
 - [zerocopy 0.8.66](https://github.com/google/zerocopy)
 
 <details>
@@ -3060,6 +3061,11 @@ Used by:
 
 Used by:
 - [crc32fast 1.5.6](https://github.com/srijs/rust-crc32fast)
+- [foreign-types-macros 0.2.4](https://github.com/sfackler/foreign-types)
+- [foreign-types-shared 0.1.1](https://github.com/sfackler/foreign-types)
+- [foreign-types-shared 0.3.1](https://github.com/sfackler/foreign-types)
+- [foreign-types 0.3.2](https://github.com/sfackler/foreign-types)
+- [foreign-types 0.5.0](https://github.com/sfackler/foreign-types)
 - [hex 0.4.3](https://github.com/KokaKiwi/rust-hex)
 - [quick-error 2.0.1](http://github.com/tailhook/quick-error)
 - [serde_spanned 0.6.9](https://github.com/toml-rs/toml)
@@ -5670,6 +5676,7 @@ Used by:
 - [core_detect 1.0.0](https://github.com/thomcc/core_detect)
 - [keyboard-types 0.7.0](https://github.com/pyfisch/keyboard-types)
 - [keyboard-types 0.8.3](https://github.com/rust-windowing/keyboard-types)
+- [weezl 0.1.12](https://github.com/image-rs/weezl)
 
 <details>
 <summary>Show full license text for Apache License 2.0</summary>
@@ -5896,6 +5903,7 @@ Used by:
 - [async-io 2.6.0](https://github.com/smol-rs/async-io)
 - [async-lock 2.8.0](https://github.com/smol-rs/async-lock)
 - [async-lock 3.5.0](https://github.com/smol-rs/async-lock)
+- [async-process 1.8.1](https://github.com/smol-rs/async-process)
 - [async-process 2.5.0](https://github.com/smol-rs/async-process)
 - [async-signal 0.2.14](https://github.com/smol-rs/async-signal)
 - [async-task 4.8.0](https://github.com/smol-rs/async-task)
@@ -5908,9 +5916,18 @@ Used by:
 - [blocking 1.7.0](https://github.com/smol-rs/blocking)
 - [cc 1.12.0](https://github.com/rust-lang/cc-rs)
 - [cfg-if 1.0.5](https://github.com/rust-lang/cfg-if)
+- [cgl 0.3.2](https://github.com/servo/cgl-rs)
+- [cocoa-foundation 0.1.2](https://github.com/servo/core-foundation-rs)
+- [cocoa 0.24.1](https://github.com/servo/core-foundation-rs)
 - [compression-codecs 0.4.49](https://github.com/Nullus157/async-compression)
 - [compression-core 0.4.34](https://github.com/Nullus157/async-compression)
 - [concurrent-queue 2.5.0](https://github.com/smol-rs/concurrent-queue)
+- [core-foundation-sys 0.8.7](https://github.com/servo/core-foundation-rs)
+- [core-foundation 0.9.4](https://github.com/servo/core-foundation-rs)
+- [core-graphics-types 0.1.3](https://github.com/servo/core-foundation-rs)
+- [core-graphics 0.22.3](https://github.com/servo/core-foundation-rs)
+- [core-graphics 0.23.2](https://github.com/servo/core-foundation-rs)
+- [coreaudio-rs 0.14.2](https://github.com/RustAudio/coreaudio-rs.git)
 - [crossbeam-channel 0.5.17](https://github.com/crossbeam-rs/crossbeam)
 - [crossbeam-queue 0.3.14](https://github.com/crossbeam-rs/crossbeam)
 - [crossbeam-utils 0.8.23](https://github.com/crossbeam-rs/crossbeam)
@@ -5920,6 +5937,7 @@ Used by:
 - [errno 0.3.15](https://github.com/lambda-fairy/rust-errno)
 - [event-listener-strategy 0.5.4](https://github.com/smol-rs/event-listener-strategy)
 - [event-listener 2.5.3](https://github.com/smol-rs/event-listener)
+- [event-listener 3.1.0](https://github.com/smol-rs/event-listener)
 - [event-listener 5.4.2](https://github.com/smol-rs/event-listener)
 - [fastrand 1.9.0](https://github.com/smol-rs/fastrand)
 - [fastrand 2.5.0](https://github.com/smol-rs/fastrand)
@@ -9286,6 +9304,7 @@ Used by:
 - [directories 6.0.0](https://github.com/soc/directories-rs)
 - [dirs-sys 0.5.0](https://github.com/dirs-dev/dirs-sys-rs)
 - [dirs 6.0.0](https://github.com/soc/dirs-rs)
+- [dispatch2 0.3.1](https://github.com/madsmtm/objc2)
 - [ecolor 0.33.3](https://github.com/emilk/egui)
 - [egui-winit 0.33.3](https://github.com/emilk/egui/tree/main/crates/egui-winit)
 - [egui 0.33.3](https://github.com/emilk/egui)
@@ -9296,14 +9315,23 @@ Used by:
 - [fdeflate 0.3.7](https://github.com/image-rs/fdeflate)
 - [field-offset 0.3.6](https://github.com/Diggsey/rust-field-offset)
 - [gl_generator 0.14.0](https://github.com/brendanzab/gl-rs/)
+- [half 2.7.1](https://github.com/VoidStarKat/half-rs)
 - [image-webp 0.2.5](https://github.com/image-rs/image-webp)
 - [image 0.25.10](https://github.com/image-rs/image)
 - [itoa 1.0.19](https://github.com/dtolnay/itoa)
 - [khronos_api 3.1.0](https://github.com/brendanzab/gl-rs/)
 - [libappindicator-sys 0.9.0](https://crates.io/crates/libappindicator-sys)
 - [libc 0.2.191](https://github.com/rust-lang/libc)
+- [mach2 0.5.0](https://github.com/JohnTitor/mach2)
 - [miniz_oxide 0.8.9](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide)
 - [miniz_oxide 0.9.1](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide)
+- [objc2-app-kit 0.3.2](https://github.com/madsmtm/objc2)
+- [objc2-audio-toolbox 0.3.2](https://github.com/madsmtm/objc2)
+- [objc2-core-audio-types 0.3.2](https://github.com/madsmtm/objc2)
+- [objc2-core-audio 0.3.2](https://github.com/madsmtm/objc2)
+- [objc2-core-foundation 0.3.2](https://github.com/madsmtm/objc2)
+- [objc2-core-graphics 0.3.2](https://github.com/madsmtm/objc2)
+- [objc2-exception-helper 0.1.1](https://github.com/madsmtm/objc2)
 - [opus-decoder 0.1.1](https://github.com/TadeuszWolfGang/Rusopus)
 - [owned_ttf_parser 0.25.1](https://github.com/alexheretic/owned-ttf-parser)
 - [pastey 0.2.3](https://github.com/as1100k/pastey)
@@ -9770,7 +9798,7 @@ insights.
 #### GNU General Public License v3.0 only
 
 Used by:
-- [motly-scl 1.7.5](https://github.com/motly-suana/MotlySCL)
+- [motly-scl 1.7.10](https://github.com/motly-suana/MotlySCL)
 
 <details>
 <summary>Show full license text for GNU General Public License v3.0 only</summary>
@@ -11971,6 +11999,29 @@ The above is the version of the MIT "Expat" License used by X.org:
 #### MIT License
 
 Used by:
+- [fax 0.2.7](https://github.com/pdf-rs/fax)
+
+<details>
+<summary>Show full license text for MIT License</summary>
+
+````text
+Copyright © 2021 The pdf-rs contributers.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+````
+
+</details>
+
+---
+
+#### MIT License
+
+Used by:
 - [glutin-winit 0.5.0](https://github.com/rust-windowing/glutin)
 
 <details>
@@ -12033,6 +12084,43 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+````
+
+</details>
+
+---
+
+#### MIT License
+
+Used by:
+- [tiff 0.11.3](https://github.com/image-rs/image-tiff)
+
+<details>
+<summary>Show full license text for MIT License</summary>
+
+````text
+MIT License
+
+Copyright (c) 2018 PistonDevelopers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ````
 
 </details>
@@ -12216,7 +12304,19 @@ SOFTWARE.
 #### MIT License
 
 Used by:
+- [block2 0.5.1](https://github.com/madsmtm/objc2)
+- [block2 0.6.2](https://github.com/madsmtm/objc2)
+- [block 0.1.6](http://github.com/SSheldon/rust-block)
+- [dispatch 0.2.0](http://github.com/SSheldon/rust-dispatch)
 - [dpi 0.1.2](https://github.com/rust-windowing/winit)
+- [malloc_buf 0.0.6](https://github.com/SSheldon/malloc_buf)
+- [objc-sys 0.3.5](https://github.com/madsmtm/objc2)
+- [objc2-app-kit 0.2.2](https://github.com/madsmtm/objc2)
+- [objc2-encode 4.1.0](https://github.com/madsmtm/objc2)
+- [objc2-foundation 0.2.2](https://github.com/madsmtm/objc2)
+- [objc2-foundation 0.3.2](https://github.com/madsmtm/objc2)
+- [objc2 0.5.3](https://github.com/madsmtm/objc2)
+- [objc2 0.6.5](https://github.com/madsmtm/objc2)
 
 <details>
 <summary>Show full license text for MIT License</summary>
@@ -12240,6 +12340,43 @@ LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE A
 EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+````
+
+</details>
+
+---
+
+#### MIT License
+
+Used by:
+- [objc 0.2.7](http://github.com/SSheldon/rust-objc)
+
+<details>
+<summary>Show full license text for MIT License</summary>
+
+````text
+MIT License
+
+Copyright (c) Steven Sheldon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ````
 
@@ -13618,4 +13755,5 @@ the following restrictions:
 </details>
 
 ---
+
 

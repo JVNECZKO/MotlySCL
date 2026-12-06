@@ -203,6 +203,9 @@ mod imp {
         if stored.starts_with(super::SECRET_SERVICE_PREFIX) {
             return Err("Linux Secret Service secret cannot be decrypted on Windows".to_string());
         }
+        if stored.starts_with(super::LOCAL_PREFIX) {
+            return Err("macOS local keystore secret cannot be decrypted on Windows".to_string());
+        }
         Ok(stored.to_string())
     }
 
@@ -325,6 +328,9 @@ mod imp {
         if stored.starts_with(super::DPAPI_PREFIX) {
             return Err("Windows DPAPI secret cannot be decrypted on Linux".to_string());
         }
+        if stored.starts_with(super::LOCAL_PREFIX) {
+            return Err("macOS local keystore secret cannot be decrypted on Linux".to_string());
+        }
         Ok(stored.to_string())
     }
 
@@ -349,8 +355,9 @@ mod imp {
 #[cfg(target_os = "macos")]
 mod imp {
     use std::fs;
-    use std::io::Write;
+    use std::io::{ErrorKind, Write};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{compiler_fence, AtomicU64, Ordering};
 
     use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
     use ring::rand::{SecureRandom, SystemRandom};
@@ -359,61 +366,130 @@ mod imp {
 
     const KEY_LEN: usize = 32;
 
-    /// `secrets.key` next to `config.json`; `MOTLY_SECRETS_KEY_PATH` overrides it
-    /// (used by tests and by portable installs that relocate the config directory).
-    fn key_path() -> PathBuf {
-        if let Some(custom) = std::env::var_os("MOTLY_SECRETS_KEY_PATH") {
+    fn zeroize_bytes(bytes: &mut [u8]) {
+        for byte in bytes {
+            unsafe {
+                std::ptr::write_volatile(byte, 0);
+            }
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+
+    /// `secrets.key` beside the active `config.json`; `MOTLY_SECRETS_KEY_PATH` overrides it.
+    fn resolve_key_path(cfg_dir: Option<&Path>) -> PathBuf {
+        if let Some(custom) = std::env::var_os("MOTLY_SECRETS_KEY_PATH").filter(|v| !v.is_empty()) {
             return PathBuf::from(custom);
+        }
+        if let Some(dir) = cfg_dir.filter(|p| !p.as_os_str().is_empty()) {
+            return dir.join("secrets.key");
         }
         crate::config::secret_key_path()
     }
 
-    fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-        use std::os::unix::fs::OpenOptionsExt;
-
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create secrets directory: {e}"))?;
-            }
-        }
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true).mode(0o600);
-        let mut file = opts
-            .open(path)
-            .map_err(|e| format!("Failed to create {}: {e}", path.display()))?;
-        file.write_all(bytes)
-            .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
-        file.sync_all()
-            .map_err(|e| format!("Failed to flush {}: {e}", path.display()))
+    enum LoadKeyOutcome {
+        Loaded([u8; KEY_LEN]),
+        NotFound,
     }
 
-    fn load_key() -> Result<[u8; KEY_LEN], String> {
-        let path = key_path();
-        let bytes = fs::read(&path)
-            .map_err(|e| format!("Credential key {} is unavailable: {e}", path.display()))?;
-        if bytes.len() != KEY_LEN {
+    fn try_load_key(path: &Path) -> Result<LoadKeyOutcome, String> {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(LoadKeyOutcome::NotFound),
+            Err(err) => {
+                return Err(format!(
+                    "Credential key {} cannot be inspected: {err}",
+                    path.display()
+                ))
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
             return Err(format!(
-                "Credential key {} is corrupt ({} bytes)",
-                path.display(),
-                bytes.len()
+                "Credential key {} must be a regular non-symlink file",
+                path.display()
             ));
         }
-        let mut key = [0u8; KEY_LEN];
-        key.copy_from_slice(&bytes);
-        Ok(key)
+        match fs::read(path) {
+            Ok(mut bytes) => {
+                if bytes.len() != KEY_LEN {
+                    let len = bytes.len();
+                    zeroize_bytes(&mut bytes);
+                    return Err(format!(
+                        "Credential key {} is corrupt ({len} bytes)",
+                        path.display()
+                    ));
+                }
+                let mut key = [0u8; KEY_LEN];
+                key.copy_from_slice(&bytes);
+                zeroize_bytes(&mut bytes);
+                Ok(LoadKeyOutcome::Loaded(key))
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(LoadKeyOutcome::NotFound),
+            Err(err) => Err(format!("Credential key {} cannot be read: {err}", path.display())),
+        }
     }
 
-    fn load_or_create_key() -> Result<[u8; KEY_LEN], String> {
-        match load_key() {
-            Ok(key) => Ok(key),
-            Err(_) => {
+    fn load_key(path: &Path) -> Result<[u8; KEY_LEN], String> {
+        match try_load_key(path)? {
+            LoadKeyOutcome::Loaded(key) => Ok(key),
+            LoadKeyOutcome::NotFound => {
+                Err(format!("Credential key {} is unavailable", path.display()))
+            }
+        }
+    }
+
+    fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], String> {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+        match try_load_key(path)? {
+            LoadKeyOutcome::Loaded(key) => Ok(key),
+            LoadKeyOutcome::NotFound => {
+                let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+                if let Some(dir) = parent {
+                    fs::create_dir_all(dir)
+                        .map_err(|e| format!("Failed to create secrets directory: {e}"))?;
+                }
                 let mut key = [0u8; KEY_LEN];
-                SystemRandom::new()
-                    .fill(&mut key)
-                    .map_err(|_| "System RNG is unavailable".to_string())?;
-                write_private(&key_path(), &key)?;
-                Ok(key)
+                if SystemRandom::new().fill(&mut key).is_err() {
+                    zeroize_bytes(&mut key);
+                    return Err("System RNG is unavailable".to_string());
+                }
+                let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let tmp_name = format!(".secrets.key.tmp.{}.{}", std::process::id(), seq);
+                let tmp_path = match parent {
+                    Some(dir) => dir.join(tmp_name),
+                    None => PathBuf::from(tmp_name),
+                };
+                let mut opts = fs::OpenOptions::new();
+                opts.write(true).create_new(true).mode(0o600);
+                let mut file = match opts.open(&tmp_path) {
+                    Ok(f) => f,
+                    Err(err) => {
+                        zeroize_bytes(&mut key);
+                        return Err(format!("Failed to stage {}: {err}", tmp_path.display()));
+                    }
+                };
+                let write_res = file.write_all(&key).and_then(|()| file.sync_all());
+                drop(file);
+                if let Err(err) = write_res {
+                    let _ = fs::remove_file(&tmp_path);
+                    zeroize_bytes(&mut key);
+                    return Err(format!("Failed to write {}: {err}", tmp_path.display()));
+                }
+                let link_res = fs::hard_link(&tmp_path, path);
+                let _ = fs::remove_file(&tmp_path);
+                match link_res {
+                    Ok(()) => Ok(key),
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                        zeroize_bytes(&mut key);
+                        load_key(path)
+                    }
+                    Err(err) => {
+                        zeroize_bytes(&mut key);
+                        Err(format!("Failed to publish {}: {err}", path.display()))
+                    }
+                }
             }
         }
     }
@@ -431,13 +507,17 @@ mod imp {
             .fill(&mut nonce_bytes)
             .map_err(|_| "System RNG is unavailable".to_string())?;
         let mut out = plaintext.to_vec();
-        sealing_key(key)?
+        if sealing_key(key)?
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce_bytes),
                 Aad::empty(),
                 &mut out,
             )
-            .map_err(|_| "Could not encrypt credential".to_string())?;
+            .is_err()
+        {
+            zeroize_bytes(&mut out);
+            return Err("Could not encrypt credential".to_string());
+        }
         let mut blob = Vec::with_capacity(NONCE_LEN + out.len());
         blob.extend_from_slice(&nonce_bytes);
         blob.extend_from_slice(&out);
@@ -452,28 +532,43 @@ mod imp {
         let mut nonce = [0u8; NONCE_LEN];
         nonce.copy_from_slice(nonce_bytes);
         let mut buf = ciphertext.to_vec();
-        let plain = sealing_key(key)?
+        let res = sealing_key(key)?
             .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut buf)
-            .map_err(|_| "Could not decrypt credential (wrong key or tampered data)".to_string())?;
-        Ok(plain.to_vec())
+            .map(|plain| plain.to_vec())
+            .map_err(|_| "Could not decrypt credential (wrong key or tampered data)".to_string());
+        zeroize_bytes(&mut buf);
+        res
     }
 
-    pub fn protect_secret(_slot: &str, plaintext: &str) -> Result<String, String> {
+    pub fn protect_secret_at(
+        _slot: &str,
+        plaintext: &str,
+        cfg_dir: Option<&Path>,
+    ) -> Result<String, String> {
         if plaintext.is_empty() || super::is_protected_secret(plaintext) {
             return Ok(plaintext.to_string());
         }
-        let key = load_or_create_key()?;
-        let blob = seal(&key, plaintext.as_bytes())?;
+        let key_path = resolve_key_path(cfg_dir);
+        let mut key = load_or_create_key(&key_path)?;
+        let blob_res = seal(&key, plaintext.as_bytes());
+        zeroize_bytes(&mut key);
+        let blob = blob_res?;
         Ok(format!("{LOCAL_PREFIX}{}", encode_base64(&blob)))
     }
 
-    pub fn unprotect_secret(stored: &str) -> Result<String, String> {
+    pub fn unprotect_secret_at(stored: &str, cfg_dir: Option<&Path>) -> Result<String, String> {
         if let Some(b64) = stored.strip_prefix(LOCAL_PREFIX) {
             let blob = decode_base64(b64)?;
-            let key = load_key()?;
-            let plain = open(&key, &blob)?;
-            return String::from_utf8(plain)
+            let key_path = resolve_key_path(cfg_dir);
+            let mut key = load_key(&key_path)?;
+            let plain_res = open(&key, &blob);
+            zeroize_bytes(&mut key);
+            let mut plain = plain_res?;
+            let text = std::str::from_utf8(&plain)
+                .map(str::to_string)
                 .map_err(|e| format!("Decrypted credential is not valid UTF-8: {e}"));
+            zeroize_bytes(&mut plain);
+            return text;
         }
         if stored.starts_with(DPAPI_PREFIX) {
             return Err("Windows DPAPI secret cannot be decrypted on macOS".to_string());
@@ -482,6 +577,14 @@ mod imp {
             return Err("Linux Secret Service secret cannot be decrypted on macOS".to_string());
         }
         Ok(stored.to_string())
+    }
+
+    pub fn protect_secret(slot: &str, plaintext: &str) -> Result<String, String> {
+        protect_secret_at(slot, plaintext, None)
+    }
+
+    pub fn unprotect_secret(stored: &str) -> Result<String, String> {
+        unprotect_secret_at(stored, None)
     }
 
     /// Nothing to purge outside `config.json`; the envelope disappears when the
@@ -521,13 +624,48 @@ pub fn delete_secret(slot: &str) {
 
 /// Encrypts `plaintext` for local persistence (`dpapi:v1:<base64>` on Windows,
 /// `secret-service:v1:<slot>` on Linux, `local:v1:<base64>` on macOS).
+#[allow(dead_code)]
 pub fn protect_secret(slot: &str, plaintext: &str) -> Result<String, String> {
     imp::protect_secret(slot, plaintext)
 }
 
+/// Encrypts `plaintext` using a keystore rooted beside `cfg_dir` when applicable (macOS).
+pub fn protect_secret_at(
+    slot: &str,
+    plaintext: &str,
+    cfg_dir: Option<&std::path::Path>,
+) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::protect_secret_at(slot, plaintext, cfg_dir)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = cfg_dir;
+        imp::protect_secret(slot, plaintext)
+    }
+}
+
 /// Decrypts a persisted secret or returns legacy plaintext as-is.
+#[allow(dead_code)]
 pub fn unprotect_secret(stored: &str) -> Result<String, String> {
     imp::unprotect_secret(stored)
+}
+
+/// Decrypts a persisted secret using a keystore rooted beside `cfg_dir` when applicable (macOS).
+pub fn unprotect_secret_at(
+    stored: &str,
+    cfg_dir: Option<&std::path::Path>,
+) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::unprotect_secret_at(stored, cfg_dir)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = cfg_dir;
+        imp::unprotect_secret(stored)
+    }
 }
 
 #[cfg(test)]
@@ -572,38 +710,59 @@ mod tests {
         assert!(unprotect_secret("dpapi:v1:not-valid-cipher!!!").is_err());
     }
 
+    #[test]
+    fn rejects_foreign_platform_envelopes() {
+        assert!(unprotect_secret("dpapi:v1:not-valid-cipher!!!").is_err());
+        #[cfg(not(target_os = "linux"))]
+        assert!(unprotect_secret("secret-service:v1:oauth_token").is_err());
+        #[cfg(not(target_os = "windows"))]
+        assert!(unprotect_secret("dpapi:v1:AAAA").is_err());
+        #[cfg(not(target_os = "macos"))]
+        assert!(unprotect_secret("local:v1:AAAA").is_err());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_local_keystore_roundtrip_without_os_prompts() {
         let dir = std::env::temp_dir().join(format!("motly_key_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        // SAFETY: single-threaded test process for this variable.
-        unsafe { std::env::set_var("MOTLY_SECRETS_KEY_PATH", dir.join("secrets.key")) };
 
-        let envelope = protect_secret("oauth_token", "2-secret-token").unwrap();
+        let envelope = protect_secret_at("oauth_token", "2-secret-token", Some(&dir)).unwrap();
         assert!(envelope.starts_with("local:v1:"));
         assert!(!envelope.contains("2-secret-token"));
-        assert_eq!(unprotect_secret(&envelope).unwrap(), "2-secret-token");
+        assert_eq!(
+            unprotect_secret_at(&envelope, Some(&dir)).unwrap(),
+            "2-secret-token"
+        );
 
         // The key file must exist and be private.
         let key_path = dir.join("secrets.key");
         let meta = std::fs::metadata(&key_path).expect("key file must exist");
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let original_key = std::fs::read(&key_path).unwrap();
 
-        // A second envelope must use a fresh nonce, but still decrypt.
-        let again = protect_secret("oauth_token", "2-secret-token").unwrap();
+        // A second envelope must use a fresh nonce, reuse the same key, and decrypt cleanly.
+        let again = protect_secret_at("oauth_token", "2-secret-token", Some(&dir)).unwrap();
         assert_ne!(envelope, again);
-        assert_eq!(unprotect_secret(&again).unwrap(), "2-secret-token");
+        assert_eq!(std::fs::read(&key_path).unwrap(), original_key);
+        assert_eq!(
+            unprotect_secret_at(&again, Some(&dir)).unwrap(),
+            "2-secret-token"
+        );
 
         // Tampering must be rejected by the AEAD tag.
         let mut bytes = envelope.into_bytes();
         let last = bytes.len() - 2;
         bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
-        assert!(unprotect_secret(&String::from_utf8(bytes).unwrap()).is_err());
+        assert!(unprotect_secret_at(&String::from_utf8(bytes).unwrap(), Some(&dir)).is_err());
+
+        // Corrupting key length must fail without overwriting the key file.
+        std::fs::write(&key_path, b"short").unwrap();
+        assert!(protect_secret_at("oauth_token", "2-secret-token", Some(&dir)).is_err());
+        assert_eq!(std::fs::read(&key_path).unwrap(), b"short");
 
         let _ = std::fs::remove_dir_all(&dir);
-        unsafe { std::env::remove_var("MOTLY_SECRETS_KEY_PATH") };
     }
 
     #[cfg(target_os = "macos")]

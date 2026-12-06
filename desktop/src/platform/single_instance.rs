@@ -1,7 +1,7 @@
-//! Single-instance process guard & activation IPC for Linux and Windows.
+//! Single-instance process guard & activation IPC for Linux, macOS, and Windows.
 //!
-//! Prevents launching duplicate MotlySCL windows or duplicate system tray icons:
-//! - On Linux: uses a kernel-enforced exclusive lockfile (`File::try_lock`) paired with
+//! Prevents launching duplicate MotlySCL windows or duplicate system tray / menu-bar icons:
+//! - On Linux & macOS: uses a kernel-enforced exclusive lockfile (`File::try_lock`) paired with
 //!   a `0o600` Unix domain socket (`UnixListener`) inside a per-user runtime directory.
 //! - On Windows: uses a per-user `Local\MotlySCL-*` named mutex (`CreateMutexW`) paired
 //!   with a local named pipe (`\\.\pipe\MotlySCL-IPC-*`, `PIPE_REJECT_REMOTE_CLIENTS`)
@@ -88,7 +88,7 @@ fn canonical_scope_bytes(cfg_path: &Path) -> Vec<u8> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod imp {
     use super::*;
     use std::fs::{self, File, OpenOptions, Permissions};
@@ -118,6 +118,7 @@ mod imp {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn resolve_runtime_dir(cfg_path: &Path) -> Result<PathBuf, String> {
         if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
             let p = PathBuf::from(xdg);
@@ -149,6 +150,65 @@ mod imp {
         Ok(fallback)
     }
 
+    #[cfg(target_os = "macos")]
+    fn current_macos_uid(cfg_path: &Path) -> Option<u32> {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(parent) = cfg_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Ok(meta) = fs::metadata(parent) {
+                return Some(meta.uid());
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            if let Ok(meta) = fs::metadata(home) {
+                return Some(meta.uid());
+            }
+        }
+        if let Ok(meta) = fs::metadata(std::env::temp_dir()) {
+            return Some(meta.uid());
+        }
+        None
+    }
+
+    /// Ensures a private per-user runtime directory on macOS whose Unix socket path stays safely
+    /// below Darwin's `104`-byte `sun_path` limit without reading `/proc/self`.
+    #[cfg(target_os = "macos")]
+    fn resolve_runtime_dir(cfg_path: &Path, scope_key: &str) -> Result<PathBuf, String> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+        let expected_uid = current_macos_uid(cfg_path)
+            .ok_or_else(|| "cannot resolve user uid for runtime dir".to_string())?;
+        let suffix = format!("motly-{expected_uid}");
+        let sock_name = format!("m-{scope_key}.sock");
+        let preferred = std::env::temp_dir().join(&suffix);
+        let candidate = if preferred.join(&sock_name).as_os_str().len() < 100 {
+            preferred
+        } else {
+            PathBuf::from(format!("/tmp/{suffix}"))
+        };
+
+        if let Some(parent) = candidate.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = fs::create_dir_all(parent);
+        }
+        match fs::DirBuilder::new().mode(0o700).create(&candidate) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(format!("create runtime dir: {err}")),
+        }
+        let meta = fs::symlink_metadata(&candidate)
+            .map_err(|e| format!("stat runtime dir {}: {e}", candidate.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!("unsafe runtime path {}", candidate.display()));
+        }
+        if meta.uid() != expected_uid {
+            return Err(format!("runtime dir {} owned by wrong uid", candidate.display()));
+        }
+        if meta.mode() & 0o077 != 0 {
+            fs::set_permissions(&candidate, Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod runtime dir {}: {e}", candidate.display()))?;
+        }
+        Ok(candidate)
+    }
+
     fn notify_existing_instance(sock_path: &Path) -> bool {
         for _ in 0..12 {
             match UnixStream::connect(sock_path) {
@@ -172,10 +232,21 @@ mod imp {
         cfg_path: &Path,
         activate: ActivateSlot,
     ) -> Result<InstanceOutcome, String> {
-        let dir = resolve_runtime_dir(cfg_path)?;
         let key = instance_scope_key(cfg_path);
-        let lock_path = dir.join(format!("motly-scl-{key}.lock"));
-        let sock_path = dir.join(format!("motly-scl-{key}.sock"));
+        #[cfg(target_os = "macos")]
+        let (dir, lock_name, sock_name) = (
+            resolve_runtime_dir(cfg_path, &key)?,
+            format!("m-{key}.lock"),
+            format!("m-{key}.sock"),
+        );
+        #[cfg(target_os = "linux")]
+        let (dir, lock_name, sock_name) = (
+            resolve_runtime_dir(cfg_path)?,
+            format!("motly-scl-{key}.lock"),
+            format!("motly-scl-{key}.sock"),
+        );
+        let lock_path = dir.join(lock_name);
+        let sock_path = dir.join(sock_name);
 
         let lock_file = OpenOptions::new()
             .create(true)
@@ -477,7 +548,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod imp {
     use super::*;
 

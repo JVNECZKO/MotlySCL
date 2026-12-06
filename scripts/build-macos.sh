@@ -53,7 +53,7 @@ echo "==> MotlySCL $VERSION ($PROFILE)"
 build_target() {
   local target="$1"
   echo "==> cargo build ${CARGO_FLAGS[*]} --target $target" >&2
-  ( cd "$DESKTOP_DIR" && cargo build "${CARGO_FLAGS[@]}" --target "$target" ) >&2
+  ( cd "$DESKTOP_DIR" && cargo build "${CARGO_FLAGS[@]}" --target "$target" ) >&2 || return $?
   echo "$DESKTOP_DIR/target/$target/$PROFILE/$BINARY_NAME"
 }
 
@@ -63,14 +63,10 @@ rm -rf "$APP_DIR"
 if [[ "$UNIVERSAL" == "1" ]]; then
   for target in aarch64-apple-darwin x86_64-apple-darwin; do
     if ! rustup target list --installed | grep -qx "$target"; then
-      echo "==> installing Rust target $target"
-      rustup target add "$target"
+      echo "==> installing Rust target $target" >&2
+      rustup target add "$target" >&2
     fi
   done
-  if ! rustup target list --installed | grep -qx "x86_64-apple-darwin"; then
-    echo "==> installing Rust target x86_64-apple-darwin"
-    rustup target add x86_64-apple-darwin >&2
-  fi
   ARM_BIN="$(build_target aarch64-apple-darwin)"
   INTEL_BIN="$(build_target x86_64-apple-darwin)"
   FAT_BIN="$DIST_DIR/$BINARY_NAME-universal"
@@ -141,7 +137,13 @@ if [[ "$MAKE_DMG" == "1" ]]; then
 fi
 
 # SHA-256 checksums for the release page.
-( cd "$DIST_DIR" && shasum -a 256 ./*.zip ./*.dmg 2>/dev/null > SHA256SUMS.txt || true )
+(
+  cd "$DIST_DIR" && shopt -s nullglob
+  SUM_FILES=(./*.zip ./*.dmg)
+  if (( ${#SUM_FILES[@]} > 0 )); then
+    shasum -a 256 "${SUM_FILES[@]}" > SHA256SUMS.txt
+  fi
+)
 [[ -s "$DIST_DIR/SHA256SUMS.txt" ]] && cat "$DIST_DIR/SHA256SUMS.txt"
 
 echo "==> done: $APP_DIR"

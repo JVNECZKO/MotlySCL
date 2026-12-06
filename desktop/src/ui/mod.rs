@@ -269,6 +269,7 @@ impl MotlyApp {
         window: &Window,
         window_hidden: Arc<AtomicBool>,
         wake_tray: Arc<dyn Fn() + Send + Sync>,
+        sync_tray: crate::platform::TraySyncFn,
         rt: tokio::runtime::Handle,
         cfg_path: PathBuf,
         cache_dir: PathBuf,
@@ -343,6 +344,7 @@ impl MotlyApp {
         artwork.set_mode(config.artwork_mode);
         let media =
             MediaController::start(hwnd_ptr, media_tx, window_hidden.clone(), wake_ui.clone());
+        media.set_allow_cover_url(config.artwork_mode != ArtworkMode::Off);
         let tray = TrayController::init(hwnd_isize, tray_tx, window_hidden.clone(), wake_tray);
         if let Some(ref t) = tray {
             t.set_language(config.language);
@@ -356,6 +358,7 @@ impl MotlyApp {
             event_tx.clone(),
             window_hidden.clone(),
             wake_ui.clone(),
+            sync_tray,
         );
         audio.attach_headless_tx(headless.tx.clone());
         media.attach_headless_tx(headless.tx.clone());
@@ -822,7 +825,18 @@ impl MotlyApp {
         }
 
         self.artwork.set_mode(self.config.artwork_mode);
-        if self.config.artwork_mode != ArtworkMode::Off {
+        self.media
+            .set_allow_cover_url(self.config.artwork_mode != ArtworkMode::Off);
+        if self.config.artwork_mode == ArtworkMode::Off {
+            if let Some(track) = self.current_track().cloned() {
+                let snap = self.audio.snapshot();
+                self.media
+                    .set_metadata(&track.title, &track.artist, snap.duration_secs, None);
+                if snap.has_track {
+                    self.media.set_playback(snap.is_playing, snap.position_secs);
+                }
+            }
+        } else {
             if let Some(url) = self
                 .current_track()
                 .and_then(|t| t.artwork_url.as_deref())
@@ -933,12 +947,7 @@ impl MotlyApp {
 
         if trim_os_memory {
             icons::clear_icon_cache(ctx);
-            #[cfg(target_os = "windows")]
-            unsafe {
-                use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-                use windows_sys::Win32::System::Threading::GetCurrentProcess;
-                let _ = K32EmptyWorkingSet(GetCurrentProcess());
-            }
+            crate::platform::trim_process_memory();
         }
     }
 
@@ -2535,13 +2544,14 @@ impl MotlyApp {
                         self.cache_tracks = c;
                         if entered_preview {
                             if let Some(track) = self.current_track().cloned() {
-                                let dur = self.audio.snapshot().duration_secs;
+                                let snap = self.audio.snapshot();
                                 self.media.set_metadata(
                                     &track.title,
                                     &track.artist,
-                                    dur,
+                                    snap.duration_secs,
                                     track.artwork_url.as_deref(),
                                 );
+                                self.media.set_playback(snap.is_playing, snap.position_secs);
                             }
                             self.show_toast(
                                 ctx,
@@ -3083,6 +3093,13 @@ impl NativeApp for MotlyApp {
 
     fn on_restore_from_minimize(&mut self) {
         self.scan_loaded_scripts();
+    }
+
+    fn on_headless_tray_sync(&mut self, track: Option<(&str, &str)>, playing: bool) {
+        self.last_media_playing = Some(playing);
+        if let Some(ref tray) = self.tray {
+            tray.update_now_playing(track, playing);
+        }
     }
 
     fn on_exit(&mut self) {

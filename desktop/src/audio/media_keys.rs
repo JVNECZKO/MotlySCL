@@ -1,6 +1,4 @@
-use std::sync::atomic::AtomicBool;
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::Sender;
@@ -38,6 +36,7 @@ pub enum MediaCmd {
 pub struct MediaController {
     tx: Option<std::sync::mpsc::Sender<MediaCmd>>,
     bg_tx: Arc<Mutex<Option<Sender<BgAction>>>>,
+    allow_cover_url: Arc<AtomicBool>,
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -68,13 +67,22 @@ impl MediaController {
         };
 
         let bg_tx: Arc<Mutex<Option<Sender<BgAction>>>> = Arc::new(Mutex::new(None));
+        let allow_cover_url = Arc::new(AtomicBool::new(true));
 
         let Some(hwnd_raw) = hwnd else {
-            return Self { tx: None, bg_tx };
+            return Self {
+                tx: None,
+                bg_tx,
+                allow_cover_url,
+            };
         };
         let hwnd_addr = hwnd_raw as usize;
         if hwnd_addr == 0 {
-            return Self { tx: None, bg_tx };
+            return Self {
+                tx: None,
+                bg_tx,
+                allow_cover_url,
+            };
         }
 
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<MediaCmd>();
@@ -175,9 +183,14 @@ impl MediaController {
             Self {
                 tx: Some(cmd_tx),
                 bg_tx,
+                allow_cover_url,
             }
         } else {
-            Self { tx: None, bg_tx }
+            Self {
+                tx: None,
+                bg_tx,
+                allow_cover_url,
+            }
         }
     }
 
@@ -277,6 +290,7 @@ impl MediaController {
         Self {
             tx: spawned.is_ok().then_some(cmd_tx),
             bg_tx,
+            allow_cover_url: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -347,7 +361,7 @@ impl MediaController {
                         }
                     });
                     while let Ok(cmd) = cmd_rx.recv() {
-                        match cmd {
+                        objc2::rc::autoreleasepool(|_pool| match cmd {
                             MediaCmd::SetMetadata {
                                 title,
                                 artist,
@@ -376,13 +390,14 @@ impl MediaController {
                                 };
                                 let _ = controls.set_playback(state);
                             }
-                        }
+                        });
                     }
                 }));
             });
         Self {
             tx: spawned.is_ok().then_some(cmd_tx),
             bg_tx,
+            allow_cover_url: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -396,11 +411,18 @@ impl MediaController {
         Self {
             tx: None,
             bg_tx: Arc::new(Mutex::new(None)),
+            allow_cover_url: Arc::new(AtomicBool::new(true)),
         }
     }
 
     pub fn attach_headless_tx(&self, tx: Sender<BgAction>) {
         *self.bg_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    }
+
+    /// Controls whether artwork URLs are passed to the OS media integration
+    /// (disabled when user chooses `ArtworkMode::Off` so external image fetches stay off).
+    pub fn set_allow_cover_url(&self, allow: bool) {
+        self.allow_cover_url.store(allow, Ordering::Relaxed);
     }
 
     /// Publishes the current track to the OS media controls.
@@ -414,13 +436,17 @@ impl MediaController {
         duration_secs: f64,
         cover_url: Option<&str>,
     ) {
-        let _ = cover_url;
         if let Some(ref tx) = self.tx {
+            let gated_cover = if self.allow_cover_url.load(Ordering::Relaxed) {
+                cover_url.map(str::to_string)
+            } else {
+                None
+            };
             let _ = tx.send(MediaCmd::SetMetadata {
                 title: title.to_string(),
                 artist: artist.to_string(),
                 duration_secs,
-                cover_url: cover_url.map(str::to_string),
+                cover_url: gated_cover,
             });
         }
     }

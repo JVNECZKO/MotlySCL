@@ -49,6 +49,10 @@ use crate::platform::win_frameless;
 pub enum RunnerEvent {
     RequestRepaint(Instant),
     WakeFromTray,
+    SyncTray {
+        track: Option<(String, String)>,
+        playing: bool,
+    },
 }
 
 pub struct NativeWindowConfig {
@@ -68,11 +72,15 @@ pub trait NativeApp {
     fn on_restore_from_tray(&mut self);
     fn on_minimize_to_taskbar(&mut self, ctx: &egui::Context);
     fn on_restore_from_minimize(&mut self);
+    fn on_headless_tray_sync(&mut self, _track: Option<(&str, &str)>, _playing: bool) {}
     fn on_exit(&mut self);
 }
 
-pub type AppFactory =
-    Box<dyn FnOnce(&egui::Context, &Window, Arc<dyn Fn() + Send + Sync>) -> Box<dyn NativeApp>>;
+pub type TraySyncFn = Arc<dyn Fn(Option<(String, String)>, bool) + Send + Sync>;
+
+pub type AppFactory = Box<
+    dyn FnOnce(&egui::Context, &Window, Arc<dyn Fn() + Send + Sync>, TraySyncFn) -> Box<dyn NativeApp>,
+>;
 
 // Drop order matters: GL context & surface MUST be destroyed BEFORE the native Window!
 struct GlState {
@@ -228,6 +236,8 @@ struct ActiveRunner {
     first_frame_shown: bool,
     is_maximized: bool,
     minimized_sleep: bool,
+    occluded: bool,
+    suppress_repaint_cb: Arc<AtomicBool>,
     #[cfg(feature = "demo-capture")]
     frame_count: u64,
     #[cfg(feature = "demo-capture")]
@@ -256,12 +266,7 @@ impl MotlyRunner {
         unsafe {
             st.gl_state.gl.flush();
         }
-        #[cfg(target_os = "windows")]
-        unsafe {
-            use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-            use windows_sys::Win32::System::Threading::GetCurrentProcess;
-            let _ = K32EmptyWorkingSet(GetCurrentProcess());
-        }
+        crate::platform::trim_process_memory();
     }
 
     fn enter_tray_mode(
@@ -274,14 +279,15 @@ impl MotlyRunner {
             return;
         }
         st.minimized_sleep = false;
+        st.occluded = false;
         hidden.store(true, Ordering::Release);
         st.next_repaint = None;
         st.redraw_queued = false;
 
-        // Release transient GPU/RAM UI caches cleanly BEFORE sleeping in tray.
+        // Hide window first, release caches & trim RAM before parking at 0% CPU.
+        st.gl_state.window.set_visible(false);
         st.app.on_hide_to_tray(&st.egui_ctx, &st.gl_state.window);
         Self::flush_and_trim_working_set(st);
-        st.gl_state.window.set_visible(false);
         event_loop.set_control_flow(ControlFlow::Wait);
     }
 
@@ -294,6 +300,7 @@ impl MotlyRunner {
             return;
         }
         st.minimized_sleep = true;
+        st.occluded = false;
         hidden.store(true, Ordering::Release);
         st.next_repaint = None;
         st.redraw_queued = false;
@@ -312,6 +319,11 @@ impl MotlyRunner {
                 win_frameless::restore_and_focus(h.hwnd.get() as *mut std::ffi::c_void);
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            crate::platform::macos_app::set_dock_icon_visible(true);
+            crate::platform::macos_app::activate();
+        }
         window.focus_window();
         window.request_user_attention(Some(UserAttentionType::Informational));
     }
@@ -321,6 +333,7 @@ impl MotlyRunner {
             return;
         }
         st.minimized_sleep = false;
+        st.occluded = false;
         hidden.store(false, Ordering::Release);
         st.app.on_restore_from_minimize();
         Self::raise_window_to_front(&st.gl_state.window);
@@ -333,6 +346,7 @@ impl MotlyRunner {
 
     fn restore_from_tray(st: &mut ActiveRunner, hidden: &Arc<AtomicBool>) {
         st.minimized_sleep = false;
+        st.occluded = false;
         hidden.store(false, Ordering::Release);
         st.gl_state.window.set_visible(true);
         st.gl_state.window.set_minimized(false);
@@ -352,6 +366,7 @@ impl MotlyRunner {
         } else if hidden.load(Ordering::Acquire) || st.gl_state.window.is_visible() == Some(false) {
             Self::restore_from_tray(st, hidden);
         } else {
+            st.occluded = false;
             st.gl_state.window.set_visible(true);
             st.gl_state.window.set_minimized(false);
             Self::raise_window_to_front(&st.gl_state.window);
@@ -394,9 +409,13 @@ impl MotlyRunner {
             .viewports
             .insert(ViewportId::ROOT, st.viewport_info.clone());
 
+        if st.occluded {
+            st.suppress_repaint_cb.store(true, Ordering::Release);
+        }
         let full_output = st.egui_ctx.run(raw_input, |ctx| {
             st.app.update(ctx, win);
         });
+        st.suppress_repaint_cb.store(false, Ordering::Release);
 
         let egui::FullOutput {
             platform_output,
@@ -420,7 +439,7 @@ impl MotlyRunner {
             },
         ) in viewport_output
         {
-            if !hidden.load(Ordering::Acquire) && repaint_delay < Duration::MAX {
+            if !hidden.load(Ordering::Acquire) && !st.occluded && repaint_delay < Duration::MAX {
                 let when = Instant::now() + repaint_delay;
                 match st.next_repaint {
                     None => st.next_repaint = Some(when),
@@ -538,7 +557,7 @@ impl MotlyRunner {
         }
 
         let dims: [u32; 2] = win.inner_size().into();
-        if dims[0] > 0 && dims[1] > 0 && win.is_minimized() != Some(true) {
+        if !st.occluded && dims[0] > 0 && dims[1] > 0 && win.is_minimized() != Some(true) {
             let clipped = st.egui_ctx.tessellate(shapes, pixels_per_point);
             st.painter.clear(dims, [0.03, 0.03, 0.05, 1.0]);
             st.painter
@@ -632,8 +651,14 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
 
         let proxy_repaint = self.proxy.clone();
         let hidden_repaint = self.window_hidden.clone();
+        let suppress_repaint_cb = Arc::new(AtomicBool::new(false));
+        let suppress_cb = suppress_repaint_cb.clone();
+        let ui_thread_id = std::thread::current().id();
         egui_ctx.set_request_repaint_callback(move |info| {
-            if !hidden_repaint.load(Ordering::Acquire) {
+            if !hidden_repaint.load(Ordering::Acquire)
+                && !(std::thread::current().id() == ui_thread_id
+                    && suppress_cb.load(Ordering::Acquire))
+            {
                 let when = Instant::now() + info.delay;
                 let _ = proxy_repaint.send_event(RunnerEvent::RequestRepaint(when));
             }
@@ -643,9 +668,13 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         let wake_tray: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let _ = tray_proxy.send_event(RunnerEvent::WakeFromTray);
         });
+        let sync_proxy = self.proxy.clone();
+        let sync_tray: TraySyncFn = Arc::new(move |track, playing| {
+            let _ = sync_proxy.send_event(RunnerEvent::SyncTray { track, playing });
+        });
 
         let factory = self.factory.take().expect("AppFactory called once");
-        let app = factory(&egui_ctx, &gl_state.window, wake_tray);
+        let app = factory(&egui_ctx, &gl_state.window, wake_tray, sync_tray);
 
         // Clear framebuffer to dark obsidian and swap once BEFORE showing to eliminate white flash.
         let init_dims: [u32; 2] = gl_state.window.inner_size().into();
@@ -668,6 +697,8 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             first_frame_shown: false,
             is_maximized: false,
             minimized_sleep: false,
+            occluded: false,
+            suppress_repaint_cb,
             #[cfg(feature = "demo-capture")]
             frame_count: 0,
             #[cfg(feature = "demo-capture")]
@@ -717,6 +748,10 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
                     return;
                 }
                 Self::activate_and_focus_window(st, &self.window_hidden);
+            }
+            RunnerEvent::SyncTray { track, playing } => {
+                let meta = track.as_ref().map(|(t, a)| (t.as_str(), a.as_str()));
+                st.app.on_headless_tray_sync(meta, playing);
             }
         }
     }
@@ -784,6 +819,21 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             return;
         }
 
+        if let WindowEvent::Occluded(occ) = event {
+            st.occluded = occ;
+            if occ {
+                st.next_repaint = None;
+                st.redraw_queued = false;
+                event_loop.set_control_flow(ControlFlow::Wait);
+                return;
+            }
+            st.next_repaint = Some(Instant::now());
+            if !st.redraw_queued {
+                st.redraw_queued = true;
+                st.gl_state.window.request_redraw();
+            }
+        }
+
         if matches!(event, WindowEvent::Focused(true)) {
             st.gl_state.window.request_user_attention(None);
         }
@@ -814,7 +864,9 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
                     crate::ui::titlebar::set_window_maximized(max);
                 }
             }
-            st.next_repaint = Some(Instant::now());
+            if !st.occluded {
+                st.next_repaint = Some(Instant::now());
+            }
         }
 
         if matches!(event, WindowEvent::RedrawRequested) {
@@ -823,7 +875,7 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         }
 
         let resp = st.egui_winit.on_window_event(&st.gl_state.window, &event);
-        if resp.repaint && st.gl_state.window.is_minimized() != Some(true) {
+        if resp.repaint && !st.occluded && st.gl_state.window.is_minimized() != Some(true) {
             st.next_repaint = Some(Instant::now());
         }
     }
@@ -860,11 +912,17 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             let now = Instant::now();
             if when <= now {
                 st.next_repaint = None;
-                if !st.redraw_queued {
+                if st.occluded {
+                    // Occluded windows defer RedrawRequested on macOS: step non-GPU
+                    // state (audio track advance, OAuth completion) and park again.
+                    Self::paint_frame(st, &self.window_hidden, event_loop);
+                } else if !st.redraw_queued {
                     st.redraw_queued = true;
                     st.gl_state.window.request_redraw();
                 }
-                event_loop.set_control_flow(ControlFlow::Wait);
+                if !event_loop.exiting() {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                }
             } else {
                 // Keep reasonable minimum gap so tiny floating timers never hot-spin.
                 let target = when.max(now + Duration::from_millis(8));

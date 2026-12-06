@@ -7,6 +7,33 @@ pub mod macos_app;
 #[cfg(target_os = "windows")]
 pub mod win_frameless;
 
-pub use runner::{run_native_app, NativeApp, NativeWindowConfig};
+pub use runner::{run_native_app, NativeApp, NativeWindowConfig, TraySyncFn};
 pub use single_instance::{acquire_or_activate, ActivateSlot, InstanceOutcome};
 pub use tray::{TrayAction, TrayController};
+
+/// Advises the OS allocator to release unused heap pages back to the kernel
+/// when idling in tray/menu bar, minimizing to taskbar/Dock, or unloading heavy features.
+pub fn trim_process_memory() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
+
+    #[cfg(target_os = "macos")]
+    unsafe {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        let _ = malloc_trim(0);
+    }
+}

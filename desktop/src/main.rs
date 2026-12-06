@@ -153,12 +153,13 @@ fn main() -> Result<(), String> {
         win_cfg,
         window_hidden,
         Some(activate_slot),
-        Box::new(move |egui_ctx, window, wake_tray| {
+        Box::new(move |egui_ctx, window, wake_tray, sync_tray| {
             Box::new(ui::MotlyApp::new(
                 egui_ctx,
                 window,
                 hidden_flag,
                 wake_tray,
+                sync_tray,
                 rt_handle,
                 cfg_path,
                 cache_dir,

@@ -168,10 +168,11 @@ pub fn set_dock_icon_visible(visible: bool) {
         } else {
             NSApplicationActivationPolicy::Accessory
         };
-        let _ = app.setActivationPolicy(policy);
-        DOCK_VISIBLE.store(visible, Ordering::Release);
-        if visible {
-            activate();
+        if app.setActivationPolicy(policy) {
+            DOCK_VISIBLE.store(visible, Ordering::Release);
+            if visible {
+                activate();
+            }
         }
     }
 }
@@ -182,16 +183,9 @@ pub fn activate() {
     let Some(mtm) = main_thread() else {
         return;
     };
-    {
-        let app = NSApplication::sharedApplication(mtm);
-        // `-activate` is macOS 14+; fall back to the older equivalent so the app
-        // also works on Big Sur … Ventura.
-        use objc2::runtime::NSObjectProtocol as _;
-        if app.respondsToSelector(sel!(activate)) {
-            app.activate();
-        } else {
-            #[allow(deprecated)]
-            app.activateIgnoringOtherApps(true);
-        }
-    }
+    let app = NSApplication::sharedApplication(mtm);
+    // Explicit user restoration (menu bar Show click or second-instance launch)
+    // must bring the window above other apps cleanly on macOS 14+ as well.
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
 }

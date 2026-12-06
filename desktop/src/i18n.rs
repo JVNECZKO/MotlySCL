@@ -33,15 +33,43 @@ pub fn keys(text: &str) -> String {
     if !cfg!(target_os = "macos") {
         return text.to_string();
     }
+    keys_macos(text)
+}
+
+fn keys_macos(text: &str) -> String {
     text.replace("Ctrl + Left / Right", "⌘← / ⌘→")
+        .replace("Ctrl+Left/Right", "⌘←/⌘→")
         .replace("Ctrl + Right", "⌘→")
+        .replace("Ctrl+Right", "⌘→")
         .replace("Ctrl + Left", "⌘←")
+        .replace("Ctrl+Left", "⌘←")
         .replace("Ctrl + M", "⇧⌘M")
+        .replace("Ctrl+M", "⇧⌘M")
         .replace("Ctrl + V", "⌘V")
+        .replace("Ctrl+V", "⌘V")
         .replace("Ctrl + F", "⌘F")
+        .replace("Ctrl+F", "⌘F")
         .replace("Ctrl + + / - / 0", "⌘+ / ⌘- / ⌘0")
         .replace("Ctrl + /", "⌘/")
+        .replace("Ctrl+/", "⌘/")
+        .replace("Ctrl + ", "⌘")
         .replace("Ctrl +", "⌘")
+        .replace("Ctrl+", "⌘")
+}
+
+/// Platform-appropriate OS label kept in static `Strings` tables.
+const fn platform_label(
+    windows: &'static str,
+    linux: &'static str,
+    macos: &'static str,
+) -> &'static str {
+    if cfg!(target_os = "macos") {
+        macos
+    } else if cfg!(target_os = "linux") {
+        linux
+    } else {
+        windows
+    }
 }
 
 /// macOS calls the system tray a "menu bar", and users there expect the UI to
@@ -590,7 +618,11 @@ static ENGLISH_STRINGS: Strings = Strings {
         "Clicking the close button hides MotlySCL to the system tray instead of exiting.",
         "Clicking the close button hides MotlySCL into the menu bar instead of exiting.",
     ),
-    about_desc: "Ultra-lightweight pure Native Rust SoundCloud client for Windows.",
+    about_desc: platform_label(
+        "Ultra-lightweight pure Native Rust SoundCloud client for Windows.",
+        "Ultra-lightweight pure Native Rust SoundCloud client for Linux.",
+        "Ultra-lightweight pure Native Rust SoundCloud client for macOS.",
+    ),
     about_engine: "Engine: winit + glutin + egui_glow (OpenGL) + rodio/symphonia + rustls (zero Electron, zero WebView2).",
     about_config_prefix: "Config file:",
     about_cache_prefix: "Audio cache:",
@@ -946,7 +978,11 @@ static VIETNAMESE_STRINGS: Strings = Strings {
         "Bấm nút đóng sẽ ẩn MotlySCL xuống khay hệ thống thay vì thoát hẳn ứng dụng.",
         "Bấm nút đóng sẽ ẩn MotlySCL xuống thanh menu thay vì thoát hẳn ứng dụng.",
     ),
-    about_desc: "Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows.",
+    about_desc: platform_label(
+        "Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows.",
+        "Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Linux.",
+        "Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho macOS.",
+    ),
     about_engine: "Nhân xử lý: winit + glutin + egui_glow (OpenGL) + rodio/symphonia + rustls (không Electron, không WebView2).",
     about_config_prefix: "Tệp cấu hình:",
     about_cache_prefix: "Đệm âm thanh:",
@@ -1393,5 +1429,21 @@ mod tests {
         assert!(
             signed_in_oauth_toast(Language::Vietnamese, "Minh", true).contains("motlysuana.org")
         );
+    }
+
+    #[test]
+    fn keys_macos_rewrites_spaced_and_compact_ctrl_shortcuts() {
+        assert_eq!(keys_macos("Previous (Ctrl+Left)"), "Previous (⌘←)");
+        assert_eq!(keys_macos("Next (Ctrl+Right)"), "Next (⌘→)");
+        assert_eq!(keys_macos("Ctrl + Left / Right"), "⌘← / ⌘→");
+        assert_eq!(
+            keys_macos("Floating Miniplayer (Ctrl+M)"),
+            "Floating Miniplayer (⇧⌘M)"
+        );
+        assert_eq!(keys_macos("Ctrl + M"), "⇧⌘M");
+        assert_eq!(keys_macos("Press Enter or Ctrl+F"), "Press Enter or ⌘F");
+        assert_eq!(keys_macos("Ctrl + V"), "⌘V");
+        assert_eq!(keys_macos("Ctrl + + / - / 0"), "⌘+ / ⌘- / ⌘0");
+        assert_eq!(keys_macos("?  or  Ctrl + /"), "?  or  ⌘/");
     }
 }
