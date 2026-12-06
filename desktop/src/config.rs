@@ -610,12 +610,7 @@ pub fn resolve_app_paths() -> (PathBuf, PathBuf) {
         #[cfg(target_os = "macos")]
         if !cfg.exists() {
             if let Some(legacy_proj) = ProjectDirs::from("com", "MotlySCL", "MotlySCL") {
-                let legacy_cfg = legacy_proj.config_dir().join("config.json");
-                if legacy_cfg.exists() {
-                    if let Ok(raw) = fs::read(&legacy_cfg) {
-                        let _ = write_atomic_private(&cfg, &raw, false);
-                    }
-                }
+                migrate_legacy_config(&legacy_proj.config_dir().join("config.json"), &cfg);
             }
         }
         return (cfg, cache);
@@ -625,6 +620,149 @@ pub fn resolve_app_paths() -> (PathBuf, PathBuf) {
         PathBuf::from("config.json"),
         std::env::temp_dir().join("MotlySCL").join("audio"),
     )
+}
+
+#[cfg(target_os = "macos")]
+fn zeroize_secret_bytes(buf: &mut [u8]) {
+    use std::sync::atomic::{Ordering, compiler_fence};
+
+    for byte in buf.iter_mut() {
+        // SAFETY: `byte` points to initialized, exclusively owned memory in `buf`.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+/// Carries a pre-rename macOS config directory over to the current bundle id.
+///
+/// Copies `config.json` and, first, the `secrets.key` that decrypts the
+/// `local:v1:` envelopes inside it. Both copies create missing parent
+/// directories and publish via a `0600` temp file + `hard_link` so concurrent
+/// launches cannot overwrite each other. When the key cannot be carried over
+/// the migration stops before touching either file, so the next launch retries
+/// instead of leaving a config whose credentials can never be opened.
+#[cfg(target_os = "macos")]
+fn migrate_legacy_config(legacy_cfg: &Path, new_cfg: &Path) {
+    let Ok(raw) = fs::read(legacy_cfg) else {
+        return;
+    };
+    let (Some(legacy_dir), Some(new_dir)) = (legacy_cfg.parent(), new_cfg.parent()) else {
+        return;
+    };
+
+    let legacy_key = legacy_dir.join("secrets.key");
+    let new_key = new_dir.join("secrets.key");
+    if legacy_key.exists() && !new_key.exists() {
+        let Ok(mut key) = fs::read(&legacy_key) else {
+            return;
+        };
+        let copy_res = write_new_private_file(&new_key, &key);
+        zeroize_secret_bytes(&mut key);
+        if matches!(&copy_res, Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists) {
+            return;
+        }
+    }
+
+    if write_new_private_file(new_cfg, &raw).is_err() {
+        return;
+    }
+    scrub_plaintext_credentials(legacy_cfg);
+}
+
+/// Creates a `0600` file atomically via temp file + `hard_link`, creating
+/// missing parent directories first and retrying staging-name collisions so
+/// `AlreadyExists` strictly reports a pre-existing destination file.
+#[cfg(target_os = "macos")]
+fn write_new_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const MAX_STAGING_ATTEMPTS: usize = 32;
+    static NEW_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(dir) = parent {
+        fs::create_dir_all(dir)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+
+    let mut staged = None;
+    for _ in 0..MAX_STAGING_ATTEMPTS {
+        let seq = NEW_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+        let tmp_path = match parent {
+            Some(dir) => dir.join(tmp_name),
+            None => PathBuf::from(tmp_name),
+        };
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)
+        {
+            Ok(file) => {
+                staged = Some((tmp_path, file));
+                break;
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+
+    let Some((tmp_path, mut file)) = staged else {
+        return Err(Error::other(format!(
+            "failed to allocate unique staging file for {}",
+            path.display()
+        )));
+    };
+
+    let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    let link_res = fs::hard_link(&tmp_path, path);
+    let _ = fs::remove_file(&tmp_path);
+    link_res
+}
+
+/// Blanks `oauth_token` / `oauth_session_id` in the superseded config so the
+/// plaintext original does not outlive the migration (CWE-312). Non-secret
+/// settings stay behind as a backup.
+#[cfg(target_os = "macos")]
+fn scrub_plaintext_credentials(path: &Path) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    // `load_from` tolerates a UTF-8 BOM; the scrubber has to as well, otherwise a
+    // BOM-prefixed legacy file silently keeps its plaintext credentials.
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return;
+    };
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    let mut touched = false;
+    for field in ["oauth_token", "oauth_session_id"] {
+        if let Some(slot) = object.get_mut(field) {
+            if !slot.is_null() {
+                *slot = serde_json::Value::Null;
+                touched = true;
+            }
+        }
+    }
+    if touched {
+        if let Ok(bytes) = serde_json::to_vec_pretty(&value) {
+            let _ = write_atomic_private(path, &bytes, false);
+        }
+    }
 }
 
 /// Path of the per-user key that protects credentials at rest on macOS. It sits
@@ -938,6 +1076,92 @@ mod tests {
     // Linux test credentials are stored in one process-wide mock Secret Service,
     // so serialize config tests that write the same credential slots.
     static SECRET_CONFIG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_migration_carries_the_key_and_scrubs_plaintext_credentials() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let base =
+            std::env::temp_dir().join(format!("motly_legacy_mig_{}_{}", std::process::id(), seq));
+        let legacy_dir = base.join("com.MotlySCL.MotlySCL");
+        let new_dir = base.join("org.motlysuana.MotlySCL");
+        fs::create_dir_all(&legacy_dir).unwrap();
+
+        // BOM-prefixed legacy config with plaintext credentials, plus its key.
+        let legacy_cfg = legacy_dir.join("config.json");
+        fs::write(
+            &legacy_cfg,
+            "\u{feff}{\"oauth_token\":\"2-plaintext-token\",\"oauth_session_id\":\"2-session\",\"volume\":0.31}",
+        )
+        .unwrap();
+        let legacy_key = legacy_dir.join("secrets.key");
+        fs::write(&legacy_key, [7u8; 32]).unwrap();
+
+        // Do not pre-create `new_dir`: the first migration must create it on demand.
+        let new_cfg = new_dir.join("config.json");
+        let legacy_bytes = fs::read(&legacy_cfg).unwrap();
+        migrate_legacy_config(&legacy_cfg, &new_cfg);
+        assert!(new_dir.is_dir());
+
+        // The migrated config is a byte-for-byte copy, key carried over and locked
+        // down; the legacy file is scrubbed afterwards.
+        assert_eq!(fs::read(&new_cfg).unwrap(), legacy_bytes);
+        let migrated_key = new_dir.join("secrets.key");
+        assert_eq!(fs::read(&migrated_key).unwrap(), vec![7u8; 32]);
+        assert_eq!(
+            fs::metadata(&migrated_key).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // The legacy file keeps settings but no longer holds credentials.
+        let legacy_raw = fs::read_to_string(&legacy_cfg).unwrap();
+        let legacy_after: serde_json::Value =
+            serde_json::from_str(legacy_raw.trim_start_matches('\u{feff}')).unwrap();
+        assert!(legacy_after["oauth_token"].is_null());
+        assert!(legacy_after["oauth_session_id"].is_null());
+        assert!((legacy_after["volume"].as_f64().unwrap() - 0.31).abs() < 1e-6);
+
+        // An existing destination config is never replaced.
+        let sentinel_cfg = br#"{"volume":0.99}"#;
+        fs::write(&new_cfg, sentinel_cfg).unwrap();
+        migrate_legacy_config(&legacy_cfg, &new_cfg);
+        assert_eq!(fs::read(&new_cfg).unwrap(), sentinel_cfg);
+
+        // An existing destination key is never replaced.
+        fs::write(&migrated_key, [9u8; 32]).unwrap();
+        let other_cfg = new_dir.join("other.json");
+        migrate_legacy_config(&legacy_cfg, &other_cfg);
+        assert_eq!(fs::read(&migrated_key).unwrap(), vec![9u8; 32]);
+
+        // An unreadable legacy key aborts the migration before anything is
+        // written, so the next launch can retry.
+        fs::remove_file(&other_cfg).unwrap();
+        fs::remove_file(&migrated_key).unwrap();
+        fs::set_permissions(&legacy_key, fs::Permissions::from_mode(0o000)).unwrap();
+        let retry_cfg = new_dir.join("retry.json");
+        migrate_legacy_config(&legacy_cfg, &retry_cfg);
+        assert!(!retry_cfg.exists());
+        fs::set_permissions(&legacy_key, fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Pre-existing stale staging files must be retried rather than mistaken
+        // for an already-installed destination key.
+        let collide_dir = base.join("collide_dest");
+        fs::create_dir_all(&collide_dir).unwrap();
+        for n in 0..=10u64 {
+            fs::write(
+                collide_dir.join(format!(".secrets.key.tmp.{}.{}", std::process::id(), n)),
+                b"stale",
+            )
+            .unwrap();
+        }
+        migrate_legacy_config(&legacy_cfg, &collide_dir.join("config.json"));
+        assert_eq!(fs::read(collide_dir.join("secrets.key")).unwrap(), vec![7u8; 32]);
+        assert!(collide_dir.join("config.json").is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn normalize_oauth_token_handles_prefixes_quotes_and_whitespace() {
