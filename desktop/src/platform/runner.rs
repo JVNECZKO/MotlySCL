@@ -656,8 +656,8 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         let ui_thread_id = std::thread::current().id();
         egui_ctx.set_request_repaint_callback(move |info| {
             if !hidden_repaint.load(Ordering::Acquire)
-                && !(std::thread::current().id() == ui_thread_id
-                    && suppress_cb.load(Ordering::Acquire))
+                && (std::thread::current().id() != ui_thread_id
+                    || !suppress_cb.load(Ordering::Acquire))
             {
                 let when = Instant::now() + info.delay;
                 let _ = proxy_repaint.send_event(RunnerEvent::RequestRepaint(when));

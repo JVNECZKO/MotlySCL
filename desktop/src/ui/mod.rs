@@ -836,15 +836,13 @@ impl MotlyApp {
                     self.media.set_playback(snap.is_playing, snap.position_secs);
                 }
             }
-        } else {
-            if let Some(url) = self
-                .current_track()
-                .and_then(|t| t.artwork_url.as_deref())
-                .map(str::to_string)
-            {
-                self.artwork.get_or_request_active_thumb(ctx, &url);
-                self.artwork.get_or_request_hero(ctx, &url);
-            }
+        } else if let Some(url) = self
+            .current_track()
+            .and_then(|t| t.artwork_url.as_deref())
+            .map(str::to_string)
+        {
+            self.artwork.get_or_request_active_thumb(ctx, &url);
+            self.artwork.get_or_request_hero(ctx, &url);
         }
 
         if !self.config.enable_cjk_fonts {
