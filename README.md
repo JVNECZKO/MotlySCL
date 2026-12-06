@@ -6,7 +6,7 @@
 
 **Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows &amp; Linux.**
 
-[English](README.md) · [Tiếng Việt](README.vi.md) · [Security Policy](SECURITY.md) · [Roadmap](#roadmap-to-v20) · [Website](https://motlysuana.org) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API Source](https://github.com/motly-suana/motly-auth-api)
+[English](README.md) · [Tiếng Việt](README.vi.md) · [Security Policy](SECURITY.md) · [Privacy Policy](PRIVACY.md) · [Terms of Use](TERMS.md) · [Roadmap](#roadmap-to-v20) · [Website](https://motlysuana.org) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API Source](https://github.com/motly-suana/motly-auth-api)
 
 <p>
   <a href="https://motlysuana.org"><img src="https://img.shields.io/badge/Website-motlysuana.org-FF5C1A?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Website" /></a>
@@ -45,12 +45,12 @@
 
 ## Benchmarks & Footprint
 
-| | **MotlySCL (`v1.7.9`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
+| | **MotlySCL (`v1.7.10`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **2.0–8 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Open Window / Playback)** | **< 90 MB** (typically `35–85 MB`) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
-| **Download Size** | **11.54 MiB** (`.exe`) · **9.62 MiB** (AppImage) | Browser required | Full runtime installer |
-| **Installed Disk Size** | **11.54 MiB** (`.exe`) / **9.62 MiB** (AppImage) | Browser installation + cache | Runtime + bundled web assets |
+| **Download Size** | **11.55 MiB** (`.exe`) · **9.63 MiB** (AppImage) | Browser required | Full runtime installer |
+| **Installed Disk Size** | **11.55 MiB** (`.exe`) / **9.63 MiB** (AppImage) | Browser installation + cache | Runtime + bundled web assets |
 | **Runs a Web Browser Inside** | **No** (Native Rust OpenGL) | Yes | Yes |
 
 | State | Windows Task Manager Capture |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`2.0–8 MB` · `5.2 MB` capture · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` snapshot · `< 90 MB` open window) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB (under 90 MB open window), 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures). Official <code>v1.7.9</code> artifacts weigh <code>11.54 MiB</code> (<code>12,102,144</code> bytes · <a href="https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1">VirusTotal Report</a>) for Windows MSVC <code>motly-scl.exe</code> and <code>9.62 MiB</code> (<code>10,091,000</code> bytes, Ubuntu 20.04 / <code>GLIBC_2.30+</code> compatible) for Linux <code>MotlySCL-x86_64.AppImage</code> — see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.9">v1.7.9 Release</a> for verified <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.7.9/SHA256SUMS.txt">SHA256SUMS.txt</a>.</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures). Official builds publish verified artifacts and checksums for both Windows MSVC <code>motly-scl.exe</code> and Linux <code>MotlySCL-x86_64.AppImage</code> (Ubuntu 20.04+ / <code>GLIBC_2.30+</code>, bundled <code>libasound.so.2</code> with host PipeWire-ALSA routing) — see <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Latest Release (<code>v1.7.10</code>)</a> &amp; <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.7.10/SHA256SUMS.txt">SHA256SUMS.txt</a> (or the <a href="https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1">v1.7.9 VirusTotal Report</a>).</sub>
 
 ---
 
@@ -119,8 +119,8 @@ Six live Liquid Glass views across MotlySCL `v1.7.9` — **Liked Tracks & Quick 
 
 ## Quick Start
 
-1. Download `motly-scl.exe` (`11.54 MiB`, Windows x64 MSVC — [VirusTotal v1.7.9 Scan](https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1)) or `MotlySCL-x86_64.AppImage` (`9.62 MiB`, Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2`, `libxkbcommon*` & X11/Wayland runtime libs) from the [Latest Release (`v1.7.9`)](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.9/SHA256SUMS.txt).
-2. Run `motly-scl.exe` on Windows, or `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` on Linux. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
+1. Download `motly-scl.exe` (Windows x64 MSVC) or `MotlySCL-x86_64.AppImage` (Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2` + `libxkbcommon*`/X11/Wayland runtime libs & host PipeWire/PulseAudio routing) from the [Latest Release (`v1.7.10`)](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.10/SHA256SUMS.txt) (`v1.7.9` MSVC [VirusTotal Scan](https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1)).
+2. Run `motly-scl.exe` on Windows, or `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` on Linux. Single-instance detection (`flock` + `0o600` Unix socket on Linux, `Local\` mutex + Named Pipe on Windows) ensures launching again cleanly raises the running window without spawning duplicate windows or tray icons. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
 
 Linux AppImages support X11/Wayland, native window decorations and resizing, **MPRIS D-Bus** media controls, **StatusNotifier (`ksni`)** system tray, automatic default audio route switching, and embedded `Noto Sans` for crisp Vietnamese rendering across distributions. On Wayland sessions with XWayland available, MotlySCL defaults to XWayland for reliable window resizing (`MOTLY_FORCE_WAYLAND=1` opts into native Wayland). Credentials on Linux are stored via **Secret Service** (GNOME Keyring / KWallet); if unavailable, settings still persist while credentials stay in-memory only for the session.
 
@@ -138,7 +138,7 @@ Your credentials are saved locally in `%APPDATA%\MotlySCL\MotlySCL\config\config
 
 ## Privacy & Security
 
-MotlySCL is built to be auditable end-to-end across both the desktop client and the optional OAuth gateway — see the full **[Security Policy (`SECURITY.md`)](SECURITY.md)** for our complete trust-boundary and outbound-network inventory and private vulnerability reporting:
+MotlySCL is built to be auditable end-to-end across both the desktop client and the optional OAuth gateway — see **[Privacy Policy (`PRIVACY.md`)](PRIVACY.md)** (also live at [`motlysuana.org/privacy`](https://motlysuana.org/privacy)), **[Terms of Use (`TERMS.md`)](TERMS.md)** ([`motlysuana.org/terms`](https://motlysuana.org/terms)), and **[Security Policy (`SECURITY.md`)](SECURITY.md)** for full data handling, trust boundaries, outbound-network inventory, and private vulnerability reporting:
 
 - **How `motlysuana.org` (Motly Auth API) works — 100% Open Source:**
   - SoundCloud's OAuth 2.1 + PKCE `Authorization Code` flow requires an app `client_secret` during code exchange and token refresh, so a lightweight gateway handles that exchange without ever embedding app secrets in the desktop binary.
@@ -167,7 +167,7 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 - [x] **One-Shot Update Checker (`v1.7.7`):** Non-intrusive release badge in Sidebar & Settings → **About** checking GitHub Releases once at launch (toggleable) or manually via a single 0-byte `HEAD` request (zero background polling, zero auto-download).
 
 ### `v1.9` — Playback Depth, Queue Organization & Visualizer
-- [x] **Crossfade, AutoMix Beat-Sync, WSOLA Speed/Pitch DSP, Wi-Fi Speakers & 13 Modular Toggles (`v1.7.7`–`v1.7.9`):** Equal-power crossfade + lightweight BPM beat-matching (`AutoMix`), `-14 dBFS` RMS volume normalization with soft peak limiter, interactive seekbar A–B section loop, fade-out Sleep Timer, glitch-free WSOLA speed (`0.50x–2.00x`), Catmull-Rom Cubic Hermite live pitch shifting (including Ogg Opus), plus `v1.7.9` **Wi-Fi Speakers (Google Cast & DLNA/UPnP)** with zero-RAM idle/suspend-local casting, **13 independent Performance toggles**, smooth 60 FPS spinner pacing, Track/Artist search sync + clear cleanup, and `ArtworkCache`/background-task memory leak fixes.
+- [x] **Crossfade, AutoMix Beat-Sync, WSOLA Speed/Pitch DSP, Wi-Fi Speakers & 13 Modular Toggles (`v1.7.7`–`v1.7.10`):** Equal-power crossfade + lightweight BPM beat-matching (`AutoMix`), `-14 dBFS` RMS volume normalization with soft peak limiter, interactive seekbar A–B section loop, fade-out Sleep Timer, glitch-free WSOLA speed (`0.50x–2.00x`), Catmull-Rom Cubic Hermite live pitch shifting (including Ogg Opus), `v1.7.9` **Wi-Fi Speakers (Google Cast & DLNA/UPnP)** with 13 independent Performance toggles, plus `v1.7.10` **PipeWire/PulseAudio master-volume compliance** on Fedora/Arch AppImages (bundled `usr/lib/libasound.so.2` with host ALSA `LD_PRELOAD` preference), resilient cross-app audio reconnect & zero idle ALSA poll leaks, WASAPI friendly endpoint names, and cross-platform **single-instance activation**.
 - [ ] **Queue Controls & Playlist Organization:** [x] Recently Played history (`recent_history.json`), `Play Next`, and queue Move Up/Down reordering shipped in `v1.7.7`; [ ] drag-and-drop playlist ordering and pinned sidebar playlists remain planned (online streaming only — no offline downloading).
 - [ ] **Synced Lyrics (`LRCLib`) & Audio Visualizer:** [x] Clickable time-synced `LRCLib` lyrics shipped in Now Playing; [ ] optional low-CPU GPU spectrum/waveform visualizer remains planned.
 
@@ -295,6 +295,7 @@ Thanks to everyone helping push native Rust performance and cross-platform polis
 - **[Motlysuana (`@motly-suana`)](https://github.com/motly-suana)** — Creator & Maintainer (OpenGL engine, HLS/seek pipeline, Windows DPAPI, `motly-auth-api`)
 - **[minh.sys (`@bnhminh1010`)](https://github.com/bnhminh1010)** — Native Linux `x86_64` AppImage port, MPRIS D-Bus, `ksni` tray, Secret Service storage, custom EQ presets & 20-point stability/security fixes ([#1](https://github.com/motly-suana/MotlySCL/pull/1))
 - **[Bui Huy Hoang (`@dusk2608-cyber`)](https://github.com/dusk2608-cyber)** — Discover charts & Radio, 6 themes (OLED Pitch Black), Speed/Pitch Shift DSP, Synced LRCLib Lyrics, Floating Miniplayer, Playlist Importer & Win32 resize controls ([#2](https://github.com/motly-suana/MotlySCL/pull/2))
+- **[`@ra1n08`](https://github.com/ra1n08)** — Reported & isolated Linux Fedora 45 PipeWire master-volume routing, Chrome audio contention recovery, and single-instance duplicate window/tray fixes for `v1.7.10` ([#4](https://github.com/motly-suana/MotlySCL/issues/4))
 
 ---
 
@@ -310,7 +311,7 @@ All product names, logos, and trademarks — including **SoundCloud** and **Soun
 
 MotlySCL (`Copyright (C) 2026 Motlysuana`) is released under the **[GNU General Public License v3.0 (GPLv3)](LICENSE)**.
 
-Core SoundCloud API, authentication, and design foundations adapted from [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) as well as all bundled open-source Rust dependencies (`egui`, `winit`, `rodio`, `symphonia`, `rustls`, `reqwest`, `tokio`, etc.) are attributed with full copyright and license notices in **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)** (generated via `cargo-about`). For security disclosures and threat-model details, see **[Security Policy (`SECURITY.md`)](SECURITY.md)**.
+Core SoundCloud API, authentication, and design foundations adapted from [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) as well as all bundled open-source Rust dependencies (`egui`, `winit`, `rodio`, `symphonia`, `rustls`, `reqwest`, `tokio`, etc.) are attributed with full copyright and license notices in **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)** (generated via `cargo-about`). See also **[Privacy Policy (`PRIVACY.md`)](PRIVACY.md)**, **[Terms of Use (`TERMS.md`)](TERMS.md)**, and **[Security Policy (`SECURITY.md`)](SECURITY.md)**.
 
 ---
 

@@ -1,17 +1,15 @@
-use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use cpal::traits::{DeviceTrait, HostTrait};
 use crossbeam_channel::Sender as CbSender;
 use rodio::mixer::Mixer;
-use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
+use rodio::stream::MixerDeviceSink;
 use rodio::Player;
 
 use crate::api::SoundCloudClient;
@@ -23,6 +21,10 @@ use crate::audio::decode::{create_player_from_reader, is_ogg_opus};
 use crate::audio::eq::{EqParams, Gains};
 use crate::audio::headless::BgAction;
 use crate::audio::loudness::LoudnessParams;
+pub use crate::audio::output::list_output_devices;
+use crate::audio::output::{
+    default_output_signature, open_device_sink_resilient, reconnect_backoff_ms,
+};
 use crate::audio::pitch::TimePitchParams;
 use crate::audio::transition::{
     analyze_head_profile, analyze_tail_profile, equal_power_gains, glide_speed_ratio,
@@ -36,9 +38,7 @@ const STREAM_START_BYTES: u64 = 128 * 1024;
 const STREAM_SEEK_START_BYTES: u64 = 72 * 1024;
 const STREAM_RETRY_STEP_BYTES: u64 = 96 * 1024;
 const SEEK_COALESCE_MS: u64 = 25;
-const DEVICE_RETRY_MIN_MS: u64 = 400;
-const DEVICE_RETRY_MAX_MS: u64 = 16_000;
-const DEVICE_INIT_WAIT_MS: u64 = 1_100;
+const DEVICE_INIT_WAIT_MS: u64 = 2_200;
 const WATCHER_INTERVAL_MS: u64 = 450;
 const WATCHER_IDLE_INTERVAL_MS: u64 = 1_000;
 const AUDIO_IDLE_SUSPEND_SECS: u64 = 20;
@@ -170,30 +170,28 @@ pub fn is_poisoned_preview_cache(
     fallback_duration_secs >= 50.0 && decoded_duration_secs.is_some_and(|d| d > 0.0 && d <= 34.0)
 }
 
-fn system_default_output_name() -> Option<String> {
-    cpal::default_host()
-        .default_output_device()
-        .and_then(|d| d.description().ok())
-        .map(|desc| desc.name().trim().to_string())
-        .filter(|s| !s.is_empty())
+/// Checks whether the currently attached `Player` was built against a superseded `Mixer`.
+pub fn is_player_mixer_stale(
+    has_track: bool,
+    device_ready: bool,
+    device_error: bool,
+    device_suspended: bool,
+    player_mixer_gen: u64,
+    live_mixer_gen: u64,
+) -> bool {
+    has_track
+        && device_ready
+        && !device_error
+        && !device_suspended
+        && live_mixer_gen > 0
+        && player_mixer_gen != live_mixer_gen
 }
 
-/// Lists available OS audio output device names for the Settings device selector.
-pub fn list_output_devices() -> Vec<String> {
-    let host = cpal::default_host();
-    let Ok(devices) = host.output_devices() else {
-        return Vec::new();
-    };
-    let mut names = BTreeSet::new();
-    for dev in devices {
-        if let Ok(desc) = dev.description() {
-            let name = desc.name().trim().to_string();
-            if !name.is_empty() {
-                names.insert(name);
-            }
-        }
-    }
-    names.into_iter().collect()
+/// Returns `true` only when a loaded track is actively playing (not paused/empty),
+/// ensuring idle or paused sessions still suspend audio output after inactivity even if
+/// the output device previously errored (preventing endless 4s CPAL/ALSA reconnect polls).
+pub fn should_keep_audio_awake(has_track: bool, playing: bool) -> bool {
+    has_track && playing
 }
 
 /// A–B segment loop bounds in seconds: `(point_a, optional_point_b)`.
@@ -211,6 +209,8 @@ pub struct AudioEngine {
     rt: tokio::runtime::Handle,
     player: Arc<Mutex<Option<Player>>>,
     mixer: Arc<Mutex<Mixer>>,
+    mixer_gen: Arc<AtomicU64>,
+    player_mixer_gen: Arc<AtomicU64>,
     volume: Arc<Mutex<f32>>,
     speed: Arc<Mutex<f32>>,
     selected_device: Arc<Mutex<Option<String>>>,
@@ -267,68 +267,23 @@ fn drop_sink_detached(sink: Option<MixerDeviceSink>) {
     }
 }
 
-fn open_device_sink_resilient(
-    preferred_name: Option<&str>,
-    reconnect_tx: &Sender<AudioThreadCmd>,
-    error_flag: &Arc<AtomicBool>,
-) -> Result<MixerDeviceSink, String> {
-    let make_cb = || {
-        let sent = Arc::new(AtomicBool::new(false));
-        let tx = reconnect_tx.clone();
-        let err_flag = error_flag.clone();
-        move |_err: cpal::StreamError| {
-            err_flag.store(true, Ordering::Release);
-            if !sent.swap(true, Ordering::AcqRel) {
-                let _ = tx.send(AudioThreadCmd::Reconnect);
-            }
-        }
-    };
-
-    if let Some(target_name) = preferred_name.filter(|s| !s.trim().is_empty()) {
-        let host = cpal::default_host();
-        if let Ok(mut devs) = host.output_devices() {
-            if let Some(dev) = devs.find(|d| {
-                d.description()
-                    .ok()
-                    .is_some_and(|desc| desc.name() == target_name)
-            }) {
-                if let Ok(mut sink) = DeviceSinkBuilder::from_device(dev)
-                    .and_then(|b| b.with_error_callback(make_cb()).open_sink_or_fallback())
-                {
-                    sink.log_on_drop(false);
-                    return Ok(sink);
-                }
-            }
-        }
+fn make_sink_fatal_callback(
+    tx: &Sender<AudioThreadCmd>,
+    err_flag: &Arc<AtomicBool>,
+    ready_flag: &Arc<AtomicBool>,
+    wake_thread: &Arc<(Mutex<()>, Condvar)>,
+) -> impl Fn() + Send + Sync + Clone + 'static {
+    let tx = tx.clone();
+    let err_flag = err_flag.clone();
+    let ready_flag = ready_flag.clone();
+    let wake_thread = wake_thread.clone();
+    move || {
+        err_flag.store(true, Ordering::Release);
+        ready_flag.store(false, Ordering::Release);
+        let _ = tx.send(AudioThreadCmd::Reconnect);
+        let _g = lock_unpoisoned(&wake_thread.0);
+        wake_thread.1.notify_all();
     }
-
-    if let Ok(mut sink) = DeviceSinkBuilder::from_default_device()
-        .and_then(|b| b.with_error_callback(make_cb()).open_sink_or_fallback())
-    {
-        sink.log_on_drop(false);
-        return Ok(sink);
-    }
-
-    let host = cpal::default_host();
-    if let Ok(devs) = host.output_devices() {
-        for dev in devs {
-            let is_null = dev
-                .description()
-                .map(|d| d.driver().is_some_and(|drv| drv == "null"))
-                .unwrap_or(false);
-            if is_null {
-                continue;
-            }
-            if let Ok(mut sink) = DeviceSinkBuilder::from_device(dev)
-                .and_then(|b| b.with_error_callback(make_cb()).open_sink_or_fallback())
-            {
-                sink.log_on_drop(false);
-                return Ok(sink);
-            }
-        }
-    }
-
-    Err("No usable audio output device available".to_string())
 }
 
 impl AudioEngine {
@@ -357,9 +312,12 @@ impl AudioEngine {
             NonZeroU32::new(48_000).unwrap(),
         );
         let shared_mixer = Arc::new(Mutex::new(silent_mixer));
+        let mixer_gen = Arc::new(AtomicU64::new(0));
+        let player_mixer_gen = Arc::new(AtomicU64::new(0));
         let selected_device = Arc::new(Mutex::new(initial_device.clone()));
 
         let mixer_thread = shared_mixer.clone();
+        let mgen_thread = mixer_gen.clone();
         let ready_thread = device_ready.clone();
         let err_thread = device_error.clone();
         let suspended_thread = device_suspended.clone();
@@ -371,85 +329,119 @@ impl AudioEngine {
         let _ = std::thread::Builder::new()
             .name("audio-output".into())
             .spawn(move || {
-                let mut retry_ms = DEVICE_RETRY_MIN_MS;
-                let mut sink: Option<MixerDeviceSink> = loop {
-                    let wanted = lock_unpoisoned(&dev_thread).clone();
-                    match open_device_sink_resilient(wanted.as_deref(), &tx_thread, &err_thread) {
-                        Ok(s) => break Some(s),
-                        Err(_) => {
-                            err_thread.store(true, Ordering::Release);
-                            std::thread::sleep(Duration::from_millis(retry_ms));
-                            retry_ms = (retry_ms * 2).min(DEVICE_RETRY_MAX_MS);
-                        }
-                    }
-                };
-                if let Some(ref s) = sink {
-                    *lock_unpoisoned(&mixer_thread) = s.mixer().clone();
-                }
-                err_thread.store(false, Ordering::Release);
-                ready_thread.store(true, Ordering::Release);
-                reconn_thread.store(true, Ordering::Release);
-
+                let mut sink: Option<MixerDeviceSink> = None;
+                let mut need_open = true;
+                let mut is_reconnect_open = false;
+                let mut fail_streak: u32 = 0;
                 let mut last_reconnect = Instant::now() - Duration::from_secs(10);
 
-                while let Ok(cmd) = cmd_rx.recv() {
-                    let was_suspended = suspended_thread.load(Ordering::Acquire);
-                    let (wanted, is_reconnect) = match cmd {
-                        AudioThreadCmd::Suspend => {
-                            if sink.is_some() {
-                                drop_sink_detached(sink.take());
-                            }
-                            suspended_thread.store(true, Ordering::Release);
-                            ready_thread.store(false, Ordering::Release);
-                            continue;
+                loop {
+                    if sink.is_none() && need_open && !suspended_thread.load(Ordering::Acquire) {
+                        if is_reconnect_open {
+                            std::thread::sleep(Duration::from_millis(80));
                         }
-                        AudioThreadCmd::Reconnect => {
-                            if !was_suspended
-                                && last_reconnect.elapsed() < Duration::from_millis(450)
-                                && !err_thread.load(Ordering::Acquire)
-                                && sink.is_some()
-                            {
-                                continue;
+                        let wanted = lock_unpoisoned(&dev_thread).clone();
+                        let fatal_cb = make_sink_fatal_callback(
+                            &tx_thread,
+                            &err_thread,
+                            &ready_thread,
+                            &wake_thread,
+                        );
+                        match open_device_sink_resilient(wanted.as_deref(), fatal_cb) {
+                            Ok(new_sink) => {
+                                {
+                                    let mut mg = lock_unpoisoned(&mixer_thread);
+                                    *mg = new_sink.mixer().clone();
+                                    mgen_thread.fetch_add(1, Ordering::AcqRel);
+                                }
+                                sink = Some(new_sink);
+                                need_open = false;
+                                is_reconnect_open = false;
+                                fail_streak = 0;
+                                suspended_thread.store(false, Ordering::Release);
+                                err_thread.store(false, Ordering::Release);
+                                ready_thread.store(true, Ordering::Release);
+                                reconn_thread.store(true, Ordering::Release);
+                                let _g = lock_unpoisoned(&wake_thread.0);
+                                wake_thread.1.notify_all();
                             }
-                            last_reconnect = Instant::now();
-                            (lock_unpoisoned(&dev_thread).clone(), true)
+                            Err(_) => {
+                                ready_thread.store(false, Ordering::Release);
+                                err_thread.store(true, Ordering::Release);
+                                need_open = true;
+                                is_reconnect_open = false;
+                                fail_streak = fail_streak.saturating_add(1);
+                            }
                         }
-                        AudioThreadCmd::SwitchDevice(new_dev) => {
-                            *lock_unpoisoned(&dev_thread) = new_dev.clone();
-                            (new_dev, false)
+                    }
+
+                    let first_cmd = if sink.is_some()
+                        || !need_open
+                        || suspended_thread.load(Ordering::Acquire)
+                    {
+                        match cmd_rx.recv() {
+                            Ok(c) => Some(c),
+                            Err(_) => break,
+                        }
+                    } else {
+                        let wait_ms = reconnect_backoff_ms(fail_streak.saturating_sub(1));
+                        match cmd_rx.recv_timeout(Duration::from_millis(wait_ms)) {
+                            Ok(c) => Some(c),
+                            Err(RecvTimeoutError::Timeout) => continue,
+                            Err(RecvTimeoutError::Disconnected) => break,
                         }
                     };
 
-                    // Drop old sink asynchronously first so a hung WASAPI driver can't wedge us.
-                    drop_sink_detached(sink.take());
-                    if is_reconnect && !was_suspended {
-                        std::thread::sleep(Duration::from_millis(120));
+                    let mut commands = Vec::with_capacity(4);
+                    if let Some(c) = first_cmd {
+                        commands.push(c);
+                    }
+                    while let Ok(more) = cmd_rx.try_recv() {
+                        commands.push(more);
                     }
 
-                    let mut opened = None;
-                    for delay in [0u64, 200, 450, 900, 1600] {
-                        if delay > 0 {
-                            std::thread::sleep(Duration::from_millis(delay));
+                    for cmd in commands {
+                        let was_suspended = suspended_thread.load(Ordering::Acquire);
+                        match cmd {
+                            AudioThreadCmd::Suspend => {
+                                if sink.is_some() {
+                                    drop_sink_detached(sink.take());
+                                }
+                                suspended_thread.store(true, Ordering::Release);
+                                ready_thread.store(false, Ordering::Release);
+                                err_thread.store(false, Ordering::Release);
+                                need_open = false;
+                                is_reconnect_open = false;
+                                fail_streak = 0;
+                            }
+                            AudioThreadCmd::Reconnect => {
+                                if !was_suspended
+                                    && last_reconnect.elapsed() < Duration::from_millis(350)
+                                    && !err_thread.load(Ordering::Acquire)
+                                    && sink.is_some()
+                                {
+                                    continue;
+                                }
+                                last_reconnect = Instant::now();
+                                let had_sink = sink.is_some();
+                                drop_sink_detached(sink.take());
+                                ready_thread.store(false, Ordering::Release);
+                                suspended_thread.store(false, Ordering::Release);
+                                need_open = true;
+                                is_reconnect_open = had_sink && !was_suspended;
+                                fail_streak = 0;
+                            }
+                            AudioThreadCmd::SwitchDevice(new_dev) => {
+                                *lock_unpoisoned(&dev_thread) = new_dev;
+                                drop_sink_detached(sink.take());
+                                ready_thread.store(false, Ordering::Release);
+                                suspended_thread.store(false, Ordering::Release);
+                                err_thread.store(false, Ordering::Release);
+                                need_open = true;
+                                is_reconnect_open = false;
+                                fail_streak = 0;
+                            }
                         }
-                        if let Ok(new_sink) =
-                            open_device_sink_resilient(wanted.as_deref(), &tx_thread, &err_thread)
-                        {
-                            opened = Some(new_sink);
-                            break;
-                        }
-                    }
-
-                    if let Some(new_sink) = opened {
-                        *lock_unpoisoned(&mixer_thread) = new_sink.mixer().clone();
-                        sink = Some(new_sink);
-                        suspended_thread.store(false, Ordering::Release);
-                        err_thread.store(false, Ordering::Release);
-                        ready_thread.store(true, Ordering::Release);
-                        reconn_thread.store(true, Ordering::Release);
-                        let _g = lock_unpoisoned(&wake_thread.0);
-                        wake_thread.1.notify_all();
-                    } else {
-                        err_thread.store(true, Ordering::Release);
                     }
                 }
             });
@@ -497,6 +489,8 @@ impl AudioEngine {
             rt,
             player: Arc::new(Mutex::new(None)),
             mixer: shared_mixer,
+            mixer_gen,
+            player_mixer_gen,
             volume: Arc::new(Mutex::new(initial_volume.clamp(0.0, 1.0))),
             speed: Arc::new(Mutex::new(initial_speed.clamp(0.5, 2.0))),
             selected_device,
@@ -621,7 +615,7 @@ impl AudioEngine {
                 let mut last_pos_ms = 0u64;
                 let mut last_progress = Instant::now();
                 let mut stall_cooldown = Instant::now();
-                let mut default_output = system_default_output_name();
+                let mut default_output_sig = default_output_signature();
                 let mut default_output_check = Instant::now();
                 let mut active_playing = false;
                 let mut idle_since: Option<Instant> = None;
@@ -651,15 +645,32 @@ impl AudioEngine {
                         }
                     }
 
-                    if engine.device_reconnected.swap(false, Ordering::Acquire) {
-                        idle_since = None;
-                        engine.reload_on_current_device();
-                    }
-
                     if engine.loading_gen.load(Ordering::Acquire) != 0 {
                         idle_since = None;
                         last_progress = Instant::now();
                         continue;
+                    }
+
+                    let seek_in_flight = lock_unpoisoned(&engine.pending_seek)
+                        .as_ref()
+                        .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(900));
+                    if seek_in_flight {
+                        idle_since = None;
+                        last_progress = Instant::now();
+                        continue;
+                    }
+
+                    let mixer_stale = is_player_mixer_stale(
+                        engine.has_track.load(Ordering::Acquire),
+                        engine.device_ready.load(Ordering::Acquire),
+                        engine.device_error.load(Ordering::Acquire),
+                        engine.device_suspended.load(Ordering::Acquire),
+                        engine.player_mixer_gen.load(Ordering::Acquire),
+                        engine.mixer_gen.load(Ordering::Acquire),
+                    );
+                    if engine.device_reconnected.swap(false, Ordering::Acquire) || mixer_stale {
+                        idle_since = None;
+                        engine.reload_on_current_device();
                     }
 
                     if !engine.has_track.load(Ordering::Relaxed) {
@@ -678,15 +689,6 @@ impl AudioEngine {
                         continue;
                     }
 
-                    let seek_in_flight = lock_unpoisoned(&engine.pending_seek)
-                        .as_ref()
-                        .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(900));
-                    if seek_in_flight {
-                        idle_since = None;
-                        last_progress = Instant::now();
-                        continue;
-                    }
-
                     let snapshot = {
                         let guard = lock_unpoisoned(&engine.player);
                         match guard.as_ref() {
@@ -701,7 +703,8 @@ impl AudioEngine {
                         continue;
                     };
                     active_playing = !is_empty && playing;
-                    if active_playing {
+                    if should_keep_audio_awake(true, playing && (!is_empty || engine.device_error.load(Ordering::Acquire))) {
+                        // Never suspend the audio thread while playback is active or recovering from a device glitch.
                         idle_since = None;
                     } else if !engine.device_suspended.load(Ordering::Acquire)
                         && lock_unpoisoned(&engine.fading_out).is_none()
@@ -713,21 +716,22 @@ impl AudioEngine {
                         }
                     }
 
-                    // Poll default route only while actively playing (5s interval) so paused/tray
+                    // Poll default route only while actively playing (3s interval) so paused/tray
                     // states avoid repeated COM/WASAPI IMMDeviceEnumerator queries.
-                    if active_playing && default_output_check.elapsed() >= Duration::from_secs(5) {
+                    if active_playing && default_output_check.elapsed() >= Duration::from_secs(3) {
                         default_output_check = Instant::now();
-                        let current_default = system_default_output_name();
+                        let current_default = default_output_signature();
                         let using_system_default = lock_unpoisoned(&engine.selected_device)
                             .as_deref()
                             .map(|s| s.trim().is_empty())
                             .unwrap_or(true);
-                        if using_system_default && current_default != default_output {
-                            default_output = current_default;
+                        if using_system_default && current_default != default_output_sig {
+                            default_output_sig = current_default;
                             engine.device_error.store(true, Ordering::Release);
+                            engine.device_ready.store(false, Ordering::Release);
                             let _ = engine.audio_tx.send(AudioThreadCmd::Reconnect);
                         } else {
-                            default_output = current_default;
+                            default_output_sig = current_default;
                         }
                     }
 
@@ -833,7 +837,11 @@ impl AudioEngine {
                         continue;
                     }
 
-                    if now < stall_cooldown || is_stream_waiting() {
+                    if now < stall_cooldown
+                        || is_stream_waiting()
+                        || engine.device_error.load(Ordering::Acquire)
+                        || engine.device_suspended.load(Ordering::Acquire)
+                    {
                         last_progress = now;
                         continue;
                     }
@@ -847,15 +855,23 @@ impl AudioEngine {
             });
     }
 
+    fn checkout_mixer(&self) -> (Mixer, u64) {
+        let guard = lock_unpoisoned(&self.mixer);
+        let mgen = self.mixer_gen.load(Ordering::Acquire);
+        (guard.clone(), mgen)
+    }
+
     async fn ensure_output_ready(&self) {
-        if self.device_error.load(Ordering::Acquire)
+        if !self.device_ready.load(Ordering::Acquire)
+            || self.device_error.load(Ordering::Acquire)
             || self.device_suspended.load(Ordering::Acquire)
         {
             let _ = self.audio_tx.send(AudioThreadCmd::Reconnect);
         }
         let deadline = Instant::now() + Duration::from_millis(DEVICE_INIT_WAIT_MS);
         while (!self.device_ready.load(Ordering::Acquire)
-            || self.device_error.load(Ordering::Acquire))
+            || self.device_error.load(Ordering::Acquire)
+            || self.device_suspended.load(Ordering::Acquire))
             && Instant::now() < deadline
         {
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -880,6 +896,7 @@ impl AudioEngine {
         new_player: Player,
         meta: ActiveSource,
         initial_pos_secs: f64,
+        mixer_gen: u64,
     ) {
         self.suppress_ended();
         self.abort_active_live();
@@ -891,6 +908,7 @@ impl AudioEngine {
             }
             *guard = Some(new_player);
         }
+        self.player_mixer_gen.store(mixer_gen, Ordering::Release);
         let mut active = lock_unpoisoned(&self.active);
         if let Some(old) = active.take() {
             if let Some(part) = old.part_path.as_ref().filter(|p| {
@@ -931,7 +949,7 @@ impl AudioEngine {
         };
 
         if let Some(ref path) = src_snapshot.cached_path {
-            if let Ok((new_player, _, applied_seek)) =
+            if let Ok((new_player, _, applied_seek, mgen)) =
                 self.build_player_from_file_at_offset(path, was_paused, resume_pos)
             {
                 self.suppress_ended();
@@ -945,6 +963,7 @@ impl AudioEngine {
                     old.stop();
                 }
                 *guard = Some(new_player);
+                self.player_mixer_gen.store(mgen, Ordering::Release);
                 return;
             }
         }
@@ -982,7 +1001,7 @@ impl AudioEngine {
         initial_seek_secs: f64,
         volume: f32,
         rate_nudge_bits: Option<Arc<AtomicU32>>,
-    ) -> Result<(Player, Option<f64>, f64), String> {
+    ) -> Result<(Player, Option<f64>, f64, u64), String> {
         let mut file =
             File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
         let byte_len = file.metadata().map(|m| m.len()).unwrap_or(0);
@@ -993,8 +1012,8 @@ impl AudioEngine {
         let opus = is_ogg_opus(&head[..n]);
         let file =
             File::open(path).map_err(|e| format!("Failed to reopen {}: {e}", path.display()))?;
-        let mixer = lock_unpoisoned(&self.mixer).clone();
-        create_player_from_reader(
+        let (mixer, mgen) = self.checkout_mixer();
+        let (player, dur, applied) = create_player_from_reader(
             file,
             byte_len,
             true,
@@ -1007,7 +1026,8 @@ impl AudioEngine {
             self.time_pitch.clone(),
             self.loudness.clone(),
             start_paused,
-        )
+        )?;
+        Ok((player, dur, applied, mgen))
     }
 
     fn build_player_from_file_at_offset(
@@ -1015,7 +1035,7 @@ impl AudioEngine {
         path: &PathBuf,
         start_paused: bool,
         initial_seek_secs: f64,
-    ) -> Result<(Player, Option<f64>, f64), String> {
+    ) -> Result<(Player, Option<f64>, f64, u64), String> {
         let vol = *lock_unpoisoned(&self.volume);
         self.build_player_from_file_with_params(path, start_paused, initial_seek_secs, vol, None)
     }
@@ -1140,13 +1160,13 @@ impl AudioEngine {
                 .and_then(|r| r);
 
                 if engine.load_gen.load(Ordering::Acquire) != generation {
-                    if let Ok((p, _, _)) = res {
+                    if let Ok((p, _, _, _)) = res {
                         p.stop();
                     }
                     return;
                 }
                 match res {
-                    Ok((player, decoded_dur, _)) => {
+                    Ok((player, decoded_dur, _, used_mgen)) => {
                         if is_poisoned_preview_cache(fallback_duration, decoded_dur) {
                             player.stop();
                             let _ = std::fs::remove_file(&cached);
@@ -1173,6 +1193,7 @@ impl AudioEngine {
                                     download_cancel: None,
                                 },
                                 clean_start,
+                                used_mgen,
                             );
                             let _ = engine.event_tx.send(AppEvent::TrackLoadReady {
                                 generation,
@@ -1308,13 +1329,13 @@ impl AudioEngine {
                 .and_then(|r| r);
 
                 if engine.seek_gen.load(Ordering::Acquire) != sgen {
-                    if let Ok((p, _, _)) = built {
+                    if let Ok((p, _, _, _)) = built {
                         p.stop();
                     }
                     return;
                 }
 
-                if let Ok((new_player, _dur, applied_seek)) = built {
+                if let Ok((new_player, _dur, applied_seek, used_mgen)) = built {
                     let generation = engine.load_gen.load(Ordering::Acquire);
                     engine.commit_player(
                         generation,
@@ -1333,6 +1354,7 @@ impl AudioEngine {
                             download_cancel: None,
                         },
                         applied_seek,
+                        used_mgen,
                     );
                     engine.clear_pending_seek(sgen);
                     (engine.repaint_notify)();
@@ -1486,9 +1508,9 @@ impl AudioEngine {
                             let total = live_for_decode.total();
                             let reader = GrowingReader::open(live_for_decode)
                                 .map_err(|e| format!("GrowingReader failed: {e}"))?;
-                            let mixer = lock_unpoisoned(&engine_for_decode.mixer).clone();
+                            let (mixer, used_mgen) = engine_for_decode.checkout_mixer();
                             let vol = *lock_unpoisoned(&engine_for_decode.volume);
-                            create_player_from_reader(
+                            let (player, dur, applied) = create_player_from_reader(
                                 reader,
                                 total,
                                 false,
@@ -1501,7 +1523,8 @@ impl AudioEngine {
                                 engine_for_decode.time_pitch.clone(),
                                 engine_for_decode.loudness.clone(),
                                 start_paused,
-                            )
+                            )?;
+                            Ok((player, dur, applied, used_mgen))
                         })
                         .await
                         .map_err(|e| format!("Live decode task error: {e}"))
@@ -1510,7 +1533,7 @@ impl AudioEngine {
                         if self.load_gen.load(Ordering::Acquire) != generation
                             || live_ref.is_aborted()
                         {
-                            if let Ok((p, _, _)) = built {
+                            if let Ok((p, _, _, _)) = built {
                                 p.stop();
                             }
                             live_ref.abort();
@@ -1521,7 +1544,7 @@ impl AudioEngine {
                         }
 
                         match built {
-                            Ok((player, decoded_dur, _)) => {
+                            Ok((player, decoded_dur, _, used_mgen)) => {
                                 let is_preview = live_ref.is_preview();
                                 if is_preview {
                                     active_quality = StreamQuality::Preview;
@@ -1553,6 +1576,7 @@ impl AudioEngine {
                                         download_cancel: None,
                                     },
                                     origin_secs,
+                                    used_mgen,
                                 );
                                 let _ = self.event_tx.send(AppEvent::TrackLoadReady {
                                     generation,
@@ -1650,7 +1674,7 @@ impl AudioEngine {
                     .and_then(|r| r);
 
                     if self.load_gen.load(Ordering::Acquire) != generation {
-                        if let Ok((p, _, _)) = built {
+                        if let Ok((p, _, _, _)) = built {
                             p.stop();
                         }
                         if !outcome.is_complete_from_zero {
@@ -1660,7 +1684,7 @@ impl AudioEngine {
                     }
 
                     match built {
-                        Ok((player, decoded_dur, _)) => {
+                        Ok((player, decoded_dur, _, used_mgen)) => {
                             let dur = if outcome.quality.is_preview() {
                                 decoded_dur
                                     .or(outcome.resolved_duration_secs)
@@ -1692,6 +1716,7 @@ impl AudioEngine {
                                     download_cancel: None,
                                 },
                                 origin,
+                                used_mgen,
                             );
                             let _ = self.event_tx.send(AppEvent::TrackLoadReady {
                                 generation,
@@ -1842,6 +1867,7 @@ impl AudioEngine {
             self.cast.stop();
         }
         self.stop_local_only();
+        let _ = self.audio_tx.send(AudioThreadCmd::Suspend);
     }
 
     pub fn set_volume(&self, vol: f32) {
@@ -2498,8 +2524,8 @@ impl AudioEngine {
                     let total = live.total();
                     let reader = GrowingReader::open(live)
                         .map_err(|e| format!("Prefetch GrowingReader failed: {e}"))?;
-                    let mixer = lock_unpoisoned(&eng_build.mixer).clone();
-                    create_player_from_reader(
+                    let (mixer, used_mgen) = eng_build.checkout_mixer();
+                    let (p, d, a) = create_player_from_reader(
                         reader,
                         total,
                         false,
@@ -2512,7 +2538,8 @@ impl AudioEngine {
                         eng_build.time_pitch.clone(),
                         eng_build.loudness.clone(),
                         false,
-                    )
+                    )?;
+                    Ok((p, d, a, used_mgen))
                 } else {
                     Err("No cached or streaming prefetch source".to_string())
                 }
@@ -2521,7 +2548,7 @@ impl AudioEngine {
             .map_err(|e| format!("Crossfade player join failed: {e}"))
             .and_then(|r| r);
 
-            let Ok((new_player, decoded_dur, applied_seek)) = built else {
+            let Ok((new_player, decoded_dur, applied_seek, used_mgen)) = built else {
                 if let Some(cancel) = prep.source.download_cancel {
                     cancel.store(true, Ordering::Release);
                 }
@@ -2576,6 +2603,7 @@ impl AudioEngine {
                     new_player.pause();
                 }
                 let old_player = guard.replace(new_player);
+                engine.player_mixer_gen.store(used_mgen, Ordering::Release);
                 let mut old_active = lock_unpoisoned(&engine.active).replace(prep.source);
                 if let Some(old_pl) = old_player {
                     let (part_path, live, download_cancel) = match old_active.take() {
@@ -2795,5 +2823,23 @@ mod tests {
         assert!(!is_poisoned_preview_cache(201.6, None));
         assert!(!is_poisoned_preview_cache(28.0, Some(28.0)));
         assert!(!is_poisoned_preview_cache(201.6, Some(201.6)));
+    }
+
+    #[test]
+    fn player_mixer_staleness_catches_reconnects_after_concurrent_build() {
+        assert!(!is_player_mixer_stale(false, true, false, false, 1, 2));
+        assert!(!is_player_mixer_stale(true, false, false, false, 1, 2));
+        assert!(!is_player_mixer_stale(true, true, true, false, 1, 2));
+        assert!(!is_player_mixer_stale(true, true, false, true, 1, 2));
+        assert!(!is_player_mixer_stale(true, true, false, false, 2, 2));
+        assert!(is_player_mixer_stale(true, true, false, false, 1, 2));
+    }
+
+    #[test]
+    fn idle_suspend_policy_sleeps_when_stopped_or_paused_and_keeps_active_playback() {
+        assert!(!should_keep_audio_awake(false, false));
+        assert!(!should_keep_audio_awake(false, true));
+        assert!(!should_keep_audio_awake(true, false));
+        assert!(should_keep_audio_awake(true, true));
     }
 }

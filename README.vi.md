@@ -6,7 +6,7 @@
 
 **Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows &amp; Linux.**
 
-[English](README.md) · [Tiếng Việt](README.vi.md) · [Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md) · [Lộ trình v2.0](#l%E1%BB%99-tr%C3%ACnh-ph%C3%A1t-tri%E1%BB%83n-t%E1%BB%9Bi-v20) · [Trang chủ](https://motlysuana.org) · [Tải bản phát hành mới nhất](https://github.com/motly-suana/MotlySCL/releases/latest) · [Mã nguồn Auth API](https://github.com/motly-suana/motly-auth-api)
+[English](README.md) · [Tiếng Việt](README.vi.md) · [Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md) · [Quyền riêng tư (`PRIVACY.md`)](PRIVACY.md) · [Điều khoản (`TERMS.md`)](TERMS.md) · [Lộ trình v2.0](#l%E1%BB%99-tr%C3%ACnh-ph%C3%A1t-tri%E1%BB%83n-t%E1%BB%9Bi-v20) · [Trang chủ](https://motlysuana.org) · [Tải bản phát hành mới nhất](https://github.com/motly-suana/MotlySCL/releases/latest) · [Mã nguồn Auth API](https://github.com/motly-suana/motly-auth-api)
 
 <p>
   <a href="https://motlysuana.org"><img src="https://img.shields.io/badge/Website-motlysuana.org-FF5C1A?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Trang chủ" /></a>
@@ -45,12 +45,12 @@
 
 ## Đo đạc hiệu năng & Mức chiếm tài nguyên
 
-| | **MotlySCL (`v1.7.9`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
+| | **MotlySCL (`v1.7.10`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
 | :--- | :--- | :--- | :--- |
 | **RAM (Thu nhỏ xuống Khay hệ thống)** | **2.0–8 MB** (`0%` CPU) | Tiến trình trình duyệt vẫn chạy nền | Runtime Chromium / WebView2 vẫn thường trực |
 | **RAM (Khi mở cửa sổ / Phát nhạc)** | **Dưới 90 MB** (thường `35–85 MB`) | Nguyên tab trình duyệt + JS VM + media stack | Tiến trình trình duyệt nhúng + âm thanh |
-| **Dung lượng tải xuống** | **11.54 MiB** (`.exe`) · **9.62 MiB** (AppImage) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
-| **Dung lượng trên ổ đĩa** | **11.54 MiB** (`.exe`) / **9.62 MiB** (AppImage) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
+| **Dung lượng tải xuống** | **11.55 MiB** (`.exe`) · **9.63 MiB** (AppImage) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
+| **Dung lượng trên ổ đĩa** | **11.55 MiB** (`.exe`) / **9.63 MiB** (AppImage) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
 | **Chạy nhân trình duyệt bên trong** | **Không** (Thuần Native Rust OpenGL) | Có | Có |
 
 | Trạng thái | Ảnh chụp thực tế Windows Task Manager |
@@ -58,7 +58,7 @@
 | **Ẩn xuống Khay hệ thống** (`2.0–8 MB` · ảnh chụp `5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="Mức RAM MotlySCL khi ẩn xuống khay hệ thống: 5.2 MB, 0% CPU" width="686" /> |
 | **Đang phát nhạc** (ảnh chụp `35.2 MB` · `< 90 MB` khi mở cửa sổ) | <img src="docs/ram-playing.png" alt="Mức RAM MotlySCL khi đang phát nhạc: 35.2 MB (dưới 90 MB khi mở cửa sổ), 0% CPU" width="685" /> |
 
-<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>). Bản phát hành chính thức <code>v1.7.9</code> nặng <code>11.54 MiB</code> (<code>12,102,144</code> byte · <a href="https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1">Kết quả VirusTotal</a>) cho Windows MSVC <code>motly-scl.exe</code> và <code>9.62 MiB</code> (<code>10,091,000</code> byte, tương thích Ubuntu 20.04+ / <code>GLIBC_2.30+</code>) cho Linux <code>MotlySCL-x86_64.AppImage</code> — xem <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.9">Release v1.7.9</a> kèm <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.7.9/SHA256SUMS.txt">SHA256SUMS.txt</a>.</sub>
+<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>). Các bản phát hành chính thức công bố đầy đủ mã kiểm chứng cho Windows MSVC <code>motly-scl.exe</code> và Linux <code>MotlySCL-x86_64.AppImage</code> (tương thích Ubuntu 20.04+ / <code>GLIBC_2.30+</code>, tự nhận PipeWire/ALSA trên host) — xem <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Bản mới nhất (<code>v1.7.10</code>)</a> &amp; <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.7.10/SHA256SUMS.txt">SHA256SUMS.txt</a> (hoặc <a href="https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1">báo cáo VirusTotal v1.7.9</a>).</sub>
 
 ---
 
@@ -119,8 +119,8 @@ Tổng hợp 6 góc giao diện thực tế của MotlySCL `v1.7.9` — **Thư v
 
 ## Hướng dẫn sử dụng nhanh
 
-1. Tải tệp `motly-scl.exe` (`11.54 MiB`, Windows x64 MSVC — [Kết quả quét VirusTotal v1.7.9](https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1)) hoặc `MotlySCL-x86_64.AppImage` (`9.62 MiB`, Linux x86_64, hỗ trợ `GLIBC >= 2.30` & đóng gói sẵn `libasound.so.2`, `libxkbcommon*` cùng thư viện runtime X11/Wayland) tại trang [Releases (`v1.7.9`)](https://github.com/motly-suana/MotlySCL/releases/latest) và kiểm tra chéo với [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.9/SHA256SUMS.txt).
-2. Mở `motly-scl.exe` trên Windows, hoặc chạy `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` trên Linux. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe các luồng không DRM theo quyền tài khoản SoundCloud của bạn (**hỗ trợ một phần Go+**: bài Go+ không khóa CENC phát full 256kbps; bài khóa Widevine/PlayReady CENC phát thử 30s chính chủ kèm nhãn `PREVIEW 30S`).
+1. Tải tệp `motly-scl.exe` (Windows x64 MSVC) hoặc `MotlySCL-x86_64.AppImage` (Linux x86_64, hỗ trợ `GLIBC >= 2.30`, đóng gói sẵn `libasound.so.2` + `libxkbcommon*`/X11/Wayland và ưu tiên nạp PipeWire/PulseAudio của host) tại trang [Releases (`v1.7.10`)](https://github.com/motly-suana/MotlySCL/releases/latest) và kiểm tra chéo với [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.10/SHA256SUMS.txt) ([Kết quả quét VirusTotal v1.7.9](https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1)).
+2. Mở `motly-scl.exe` trên Windows, hoặc chạy `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` trên Linux. Cơ chế **single-instance** (`flock` + Unix socket `0o600` trên Linux, `Local\` mutex + Named Pipe trên Windows) bảo đảm mở lại app chỉ kích hoạt cửa sổ đang chạy, không tạo cửa sổ hay icon khay trùng lặp. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe các luồng không DRM theo quyền tài khoản SoundCloud của bạn (**hỗ trợ một phần Go+**: bài Go+ không khóa CENC phát full 256kbps; bài khóa Widevine/PlayReady CENC phát thử 30s chính chủ kèm nhãn `PREVIEW 30S`).
 
 Bản Linux AppImage hỗ trợ X11/Wayland, viền cửa sổ hệ thống thu phóng chuẩn, điều khiển media **MPRIS D-Bus**, khay **StatusNotifier (`ksni`)**, tự động mở lại âm thanh khi đổi thiết bị mặc định, và nhúng sẵn font `Noto Sans` để hiển thị tiếng Việt sắc nét. Trên phiên Wayland có XWayland, MotlySCL mặc định chạy XWayland để resize ổn định (đặt `MOTLY_FORCE_WAYLAND=1` nếu muốn ép dùng Wayland native). Token trên Linux được lưu qua **Secret Service** (GNOME Keyring / KWallet); nếu dịch vụ chưa bật, app vẫn lưu toàn bộ cài đặt bình thường và chỉ giữ phiên đăng nhập trong RAM.
 
@@ -138,7 +138,7 @@ Thông tin đăng nhập được lưu cục bộ tại `%APPDATA%\MotlySCL\Motl
 
 ## Quyền riêng tư & Bảo mật
 
-MotlySCL được thiết kế để cộng đồng có thể kiểm chứng hoàn toàn cả mã nguồn ứng dụng desktop lẫn máy chủ OAuth đi kèm — xem chi tiết đầy đủ mô hình tin cậy, danh sách kết nối mạng và kênh báo cáo lỗ hổng mật tại **[Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md)**:
+MotlySCL được thiết kế để cộng đồng có thể kiểm chứng hoàn toàn cả mã nguồn ứng dụng desktop lẫn máy chủ OAuth đi kèm — xem chi tiết đầy đủ tại **[Chính sách Quyền riêng tư (`PRIVACY.md`)](PRIVACY.md)** (và [`motlysuana.org/privacy`](https://motlysuana.org/privacy)), **[Điều khoản Sử dụng (`TERMS.md`)](TERMS.md)** ([`motlysuana.org/terms`](https://motlysuana.org/terms)) và **[Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md)**:
 
 - **Cơ chế hoạt động của `motlysuana.org` (Motly Auth API) — Mã nguồn mở 100%:**
   - Luồng SoundCloud OAuth 2.1 + PKCE yêu cầu `SC_CLIENT_SECRET` ở phía server để đổi authorization code và làm mới refresh token dùng một lần, nhằm tránh nhúng secret vào file `.exe`.
@@ -167,7 +167,7 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 - [x] **Thông báo cập nhật 1 lần (`v1.7.7`):** Hiện thẻ báo bản mới ở thanh bên & mục **Giới thiệu** bằng đúng 1 yêu cầu `HEAD` 0-byte khi mở app (tùy chọn bật/tắt) hoặc bấm kiểm tra thủ công (không chạy ngầm, không tự tải `.exe`).
 
 ### `v1.9` — Trình phát nâng cao, Sắp xếp Hàng đợi & Visualizer
-- [x] **Crossfade, AutoMix căn nhịp, DSP WSOLA/Pitch, Loa Wi-Fi & 13 Công tắc Hiệu năng (`v1.7.7`–`v1.7.9`):** Chuyển bài mượt đều năng lượng + căn nhịp BPM (`AutoMix`), cân bằng âm lượng `-14 dBFS` chống vỡ tiếng, lặp đoạn A–B, hẹn giờ tắt nhạc êm ái, ghép pha WSOLA (`0.50x–2.00x`), đổi cao độ Cubic Hermite trực tiếp (hỗ trợ cả Ogg Opus), cùng bản `v1.7.9` thêm **Loa Wi-Fi (Google Cast & DLNA/UPnP)** 0 RAM khi rảnh/tạm nghỉ âm thanh trên máy khi đang cast, **13 công tắc hiệu năng độc lập**, xoay spinner 60 FPS mượt, đồng bộ Tìm kiếm Tracks ↔ Artists + nút `X` xả RAM, và vá các điểm giữ bộ nhớ ở `ArtworkCache`/nền.
+- [x] **Crossfade, AutoMix căn nhịp, DSP WSOLA/Pitch, Loa Wi-Fi & 13 Công tắc Hiệu năng (`v1.7.7`–`v1.7.10`):** Chuyển bài mượt đều năng lượng + căn nhịp BPM (`AutoMix`), cân bằng âm lượng `-14 dBFS` chống vỡ tiếng, lặp đoạn A–B, hẹn giờ tắt nhạc êm ái, ghép pha WSOLA (`0.50x–2.00x`), đổi cao độ Cubic Hermite trực tiếp (hỗ trợ cả Ogg Opus), `v1.7.9` thêm **Loa Wi-Fi (Google Cast & DLNA/UPnP)** cùng 13 công tắc hiệu năng độc lập, và `v1.7.10` hoàn thiện **điều khiển âm lượng tổng PipeWire/PulseAudio** trên AppImage Fedora/Arch (đóng gói sẵn `usr/lib/libasound.so.2` kèm ưu tiên `LD_PRELOAD` ALSA của host), tự nối lại luồng audio khi app khác chiếm thiết bị không rò rỉ poll khi rảnh, hiển thị đúng tên thiết bị WASAPI, cùng cơ chế **single-instance đa nền tảng**.
 - [ ] **Quản lý Hàng đợi & Playlist:** [x] Đã có Lịch sử nghe gần đây (`recent_history.json`), *Phát tiếp theo* và đẩy lên/xuống hàng đợi ở `v1.7.7`; [ ] kéo thả sắp xếp playlist và ghim playlist ra sidebar đang phát triển tiếp (chỉ phát trực tuyến, không hỗ trợ tải lưu offline).
 - [ ] **Lời bài hát đồng bộ (`LRCLib`) & Visualizer âm thanh:** [x] Đã có lyric đồng bộ thời gian thực `LRCLib` ở Now Playing; [ ] thanh phổ tần số GPU nhẹ đang phát triển tiếp.
 
@@ -259,6 +259,7 @@ Cảm ơn cộng đồng đã chung tay tối ưu hiệu năng Native Rust và m
 - **[Motlysuana (`@motly-suana`)](https://github.com/motly-suana)** — Tác giả & Duy trì chính (Engine OpenGL, luồng decode/tua HLS, Windows DPAPI, `motly-auth-api`)
 - **[minh.sys (`@bnhminh1010`)](https://github.com/bnhminh1010)** — Cổng Linux `x86_64` AppImage, MPRIS D-Bus, khay `ksni`, Secret Service, preset EQ tự tạo & xử lý 20 lỗi audio/bảo mật ([#1](https://github.com/motly-suana/MotlySCL/pull/1))
 - **[Bui Huy Hoang (`@dusk2608-cyber`)](https://github.com/dusk2608-cyber)** — Khám phá & Radio, 6 Theme (gồm OLED Đen sâu), Speed/Pitch DSP, Lời bài hát đồng bộ LRCLib, Miniplayer nổi, Nhập Playlist & resize cửa sổ Win32 ([#2](https://github.com/motly-suana/MotlySCL/pull/2))
+- **[`@ra1n08`](https://github.com/ra1n08)** — Báo cáo & mô tả chi tiết lỗi định tuyến âm lượng tổng PipeWire trên Fedora 45, xung đột audio Chrome/YouTube và mở trùng cửa sổ/khay hệ thống được xử lý trong `v1.7.10` ([#4](https://github.com/motly-suana/MotlySCL/issues/4))
 
 ---
 
@@ -274,7 +275,7 @@ Mọi nhãn hiệu, logo, tên thương mại và tên sản phẩm — bao gồ
 
 MotlySCL (`Copyright (C) 2026 Motlysuana`) được phát hành theo **[Giấy phép Công cộng GNU phiên bản 3 (GPLv3)](LICENSE)**.
 
-Phần logic API SoundCloud nền tảng, xác thực và thiết kế kế thừa từ [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) cùng toàn bộ thông báo bản quyền và giấy phép của các crate Rust mã nguồn mở đóng gói kèm (`egui`, `winit`, `rodio`, `symphonia`, `rustls`, `reqwest`, `tokio`, v.v.) được tổng hợp đầy đủ tại **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)** (tạo qua `cargo-about`). Để xem chính sách bảo mật và kênh báo cáo lỗ hổng riêng tư, hãy xem **[Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md)**.
+Phần logic API SoundCloud nền tảng, xác thực và thiết kế kế thừa từ [`LazerProOk1/soundcloud_mod`](https://github.com/LazerProOk1/soundcloud_mod) cùng toàn bộ thông báo bản quyền và giấy phép của các crate Rust mã nguồn mở đóng gói kèm (`egui`, `winit`, `rodio`, `symphonia`, `rustls`, `reqwest`, `tokio`, v.v.) được tổng hợp đầy đủ tại **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)** (tạo qua `cargo-about`). Xem thêm **[Quyền riêng tư (`PRIVACY.md`)](PRIVACY.md)**, **[Điều khoản Sử dụng (`TERMS.md`)](TERMS.md)** và **[Chính sách Bảo mật (`SECURITY.md`)](SECURITY.md)**.
 
 ---
 
