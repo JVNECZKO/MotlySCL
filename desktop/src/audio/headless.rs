@@ -66,6 +66,7 @@ struct SharedInner {
     repeat: RepeatMode,
     prefer_hq: bool,
     cache_limit_mb: u64,
+    transitions_enabled: bool,
     active_load_gen: u64,
     is_buffering: bool,
     quality: Option<StreamQuality>,
@@ -156,16 +157,22 @@ impl HeadlessController {
         repeat: RepeatMode,
         prefer_hq: bool,
         cache_limit_mb: u64,
+        transitions_enabled: bool,
         active_load_gen: u64,
         is_buffering: bool,
     ) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.queue.clear();
         g.queue.extend_from_slice(queue);
+        if g.queue.is_empty() || (g.queue.capacity() > 64 && g.queue.capacity() > g.queue.len() * 2)
+        {
+            g.queue.shrink_to_fit();
+        }
         g.queue_index = queue_index;
         g.repeat = repeat;
         g.prefer_hq = prefer_hq;
         g.cache_limit_mb = cache_limit_mb;
+        g.transitions_enabled = transitions_enabled;
         g.active_load_gen = active_load_gen;
         g.is_buffering = is_buffering;
         g.dirty = false;
@@ -291,14 +298,18 @@ fn handle_bg_action(
                             t.duration_ms as f64 / 1000.0,
                         )
                     });
-                    let hint = compute_next_track_hint(
-                        &g.queue,
-                        g.queue_index,
-                        g.repeat,
-                        g.prefer_hq,
-                        g.cache_limit_mb,
-                        client,
-                    );
+                    let hint = if g.transitions_enabled {
+                        compute_next_track_hint(
+                            &g.queue,
+                            g.queue_index,
+                            g.repeat,
+                            g.prefer_hq,
+                            g.cache_limit_mb,
+                            client,
+                        )
+                    } else {
+                        None
+                    };
                     (meta, hint)
                 } else {
                     (None, None)
@@ -351,14 +362,18 @@ fn play_index_locked(
         g.is_buffering = true;
         g.quality = None;
         g.dirty = true;
-        let hint = compute_next_track_hint(
-            &g.queue,
-            Some(idx),
-            g.repeat,
-            g.prefer_hq,
-            g.cache_limit_mb,
-            client,
-        );
+        let hint = if g.transitions_enabled {
+            compute_next_track_hint(
+                &g.queue,
+                Some(idx),
+                g.repeat,
+                g.prefer_hq,
+                g.cache_limit_mb,
+                client,
+            )
+        } else {
+            None
+        };
         (track, g.prefer_hq, g.cache_limit_mb, hint)
     };
 
@@ -376,6 +391,9 @@ fn play_index_locked(
             duration_hint_ms: track.duration_ms,
             prefer_hq,
             cache_limit_mb,
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            artwork_url: track.artwork_url.clone(),
         },
     );
     audio.set_next_track_hint(next_hint);

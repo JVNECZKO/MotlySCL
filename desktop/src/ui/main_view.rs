@@ -135,6 +135,7 @@ pub struct MainViewProps<'a> {
 #[derive(Default)]
 pub struct MainViewAction {
     pub submit_search: Option<String>,
+    pub clear_search: bool,
     pub search_mode_changed: bool,
     pub load_more_search: bool,
     pub refresh_discover: bool,
@@ -210,7 +211,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                     queue_index: props.queue_index,
                     show_lyrics: props.show_lyrics,
                     enable_lyrics: props.config.enable_lyrics,
-                    enable_discover: props.config.enable_discover,
+                    enable_radio: props.config.enable_radio,
                     lyrics: props.lyrics,
                     lyrics_busy: props.lyrics_busy,
                     lyrics_error: props.lyrics_error,
@@ -404,7 +405,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                     props.can_delete_selected_playlist,
                     props.playlists_busy,
                     props.playlists_error,
-                    props.config.enable_miniplayer_and_import,
+                    props.config.enable_playlist_import,
                     props.import_open,
                     props.import_input,
                     props.import_name,
@@ -579,6 +580,7 @@ fn render_top_bar(
         );
         if xresp.clicked() {
             search_query.clear();
+            action.clear_search = true;
             edit.request_focus();
         }
     }

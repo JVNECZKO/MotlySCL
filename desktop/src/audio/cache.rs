@@ -170,6 +170,10 @@ impl LiveDownload {
         self.state.load(Ordering::Acquire) == STATE_RUNNING
     }
 
+    pub fn is_done(&self) -> bool {
+        self.state.load(Ordering::Acquire) == STATE_DONE
+    }
+
     pub fn is_aborted(&self) -> bool {
         self.state.load(Ordering::Acquire) == STATE_ABORTED
     }

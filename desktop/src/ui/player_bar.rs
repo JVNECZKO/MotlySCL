@@ -15,14 +15,15 @@ use crate::audio::PlaybackSnapshot;
 use crate::i18n::{tr, view_artist_profile_tip, Language};
 use crate::models::{RepeatMode, StreamQuality, Track};
 use crate::ui::icons::{
-    paint_heart, paint_lucide, paint_pause, paint_play, paint_repeat_one, LUCIDE_CHEVRON_DOWN,
-    LUCIDE_CHEVRON_UP, LUCIDE_MIC, LUCIDE_PIP, LUCIDE_QUEUE, LUCIDE_REPEAT, LUCIDE_SHUFFLE,
-    LUCIDE_SKIP_BACK, LUCIDE_SKIP_FORWARD, LUCIDE_SLIDERS, LUCIDE_VOLUME_HIGH, LUCIDE_VOLUME_LOW,
-    LUCIDE_VOLUME_MUTE,
+    paint_heart, paint_lucide, paint_pause, paint_play, paint_repeat_one, LUCIDE_CAST,
+    LUCIDE_CHEVRON_DOWN, LUCIDE_CHEVRON_UP, LUCIDE_MIC, LUCIDE_PIP, LUCIDE_QUEUE, LUCIDE_REPEAT,
+    LUCIDE_SHUFFLE, LUCIDE_SKIP_BACK, LUCIDE_SKIP_FORWARD, LUCIDE_SLIDERS, LUCIDE_VOLUME_HIGH,
+    LUCIDE_VOLUME_LOW, LUCIDE_VOLUME_MUTE,
 };
 use crate::ui::theme::{
     anim_bool, bold, ease_out_cubic, format_duration_secs, glass, lerp_color, regular, semibold,
-    shade, spring_scale, with_alpha, GLASS_MODAL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    shade, spring_scale, with_alpha, GLASS_MODAL, GREEN_GO, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 use crate::ui::widgets::{
     paint_artwork_active, paint_liquid_glass_panel, paint_spinner, quality_pill, soft_shadow,
@@ -45,10 +46,13 @@ pub struct PlayerBarProps<'a> {
     pub queue_open: bool,
     pub quick_audio_open: bool,
     pub queue_drawer_open: bool,
+    pub cast_popover_open: bool,
+    pub cast_connected_name: Option<&'a str>,
     pub sleep_timer_active: bool,
     pub show_remaining_time: &'a mut bool,
     pub enable_lyrics: bool,
     pub enable_miniplayer: bool,
+    pub enable_wifi_cast: bool,
     pub drag_seek: &'a mut Option<f64>,
     pub volume: &'a mut f32,
     pub muted_restore: &'a mut Option<f32>,
@@ -74,6 +78,7 @@ pub struct PlayerBarAction {
     pub toggle_miniplayer: bool,
     pub toggle_queue_drawer: bool,
     pub toggle_quick_audio: bool,
+    pub toggle_cast_popover: bool,
     pub time_mode_toggled: bool,
     pub open_artist: Option<u64>,
 }
@@ -843,6 +848,30 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                     |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_SLIDERS, pt, sz, col),
                 ) {
                     action.toggle_quick_audio = true;
+                }
+                cursor_x -= 30.0;
+            }
+
+            if props.enable_wifi_cast && cursor_x - 15.0 >= right_min {
+                let is_connected = props.cast_connected_name.is_some();
+                let cast_active = props.cast_popover_open || is_connected;
+                let cast_tint = if is_connected { GREEN_GO } else { props.accent };
+                let cast_tip = match props.cast_connected_name {
+                    Some(name) => format!("{}: {name}", s.cast_connected_label),
+                    None => s.cast_btn_tip.to_string(),
+                };
+                if transport_icon(
+                    ui,
+                    pos2(cursor_x, cy),
+                    28.0,
+                    15.5,
+                    "motly_bar_cast",
+                    &cast_tip,
+                    cast_active,
+                    cast_tint,
+                    |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_CAST, pt, sz, col),
+                ) {
+                    action.toggle_cast_popover = true;
                 }
                 cursor_x -= 30.0;
             }

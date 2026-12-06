@@ -486,9 +486,10 @@ pub fn paint_equalizer_bars(painter: &Painter, rect: Rect, time: f64, color: Col
 }
 
 pub fn paint_spinner(painter: &Painter, center: Pos2, radius: f32, time: f64, color: Color32) {
-    let start = (time * 5.2) as f32;
+    painter.circle_stroke(center, radius, Stroke::new(2.0_f32, with_alpha(color, 0.16)));
+    let start = (time * 6.0) as f32;
     let sweep = std::f32::consts::PI * 1.35;
-    let steps = 20;
+    let steps = 28;
     let mut pts = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let a = start + sweep * (i as f32 / steps as f32);

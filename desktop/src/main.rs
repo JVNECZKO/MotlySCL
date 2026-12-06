@@ -3,6 +3,7 @@
 mod api;
 mod artwork;
 mod audio;
+mod cast;
 mod config;
 mod history;
 mod i18n;

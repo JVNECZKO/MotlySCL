@@ -28,6 +28,7 @@ use crate::audio::transition::{
     analyze_head_profile, analyze_tail_profile, equal_power_gains, glide_speed_ratio,
     plan_transition, TransitionPlan, MIN_TRACK_SECS_FOR_TRANSITION,
 };
+use crate::cast::{CastConnectionState, CastDevice, CastManager};
 use crate::config::TransitionMode;
 use crate::models::{AppEvent, StreamQuality};
 
@@ -84,6 +85,9 @@ pub struct PlayTrackRequest {
     pub duration_hint_ms: u64,
     pub prefer_hq: bool,
     pub cache_limit_mb: u64,
+    pub title: String,
+    pub artist: String,
+    pub artwork_url: Option<String>,
 }
 
 #[derive(Clone)]
@@ -244,6 +248,7 @@ pub struct AudioEngine {
     window_hidden: Arc<AtomicBool>,
     event_tx: CbSender<AppEvent>,
     repaint_notify: Arc<dyn Fn() + Send + Sync>,
+    cast: Arc<CastManager>,
     pub cache: AudioCache,
 }
 
@@ -453,6 +458,41 @@ impl AudioEngine {
         time_pitch.set_speed(initial_speed);
         time_pitch.set_pitch_semitones(initial_pitch);
 
+        let sleep_timer: Arc<Mutex<Option<SleepTimerState>>> = Arc::new(Mutex::new(None));
+        let bg_tx: Arc<Mutex<Option<CbSender<BgAction>>>> = Arc::new(Mutex::new(None));
+        let load_gen = Arc::new(AtomicU64::new(0));
+        let cast_sleep = sleep_timer.clone();
+        let cast_hidden = window_hidden.clone();
+        let cast_bg = bg_tx.clone();
+        let cast_ev = event_tx.clone();
+        let cast_rep = repaint_notify.clone();
+        let cast = Arc::new(CastManager::new(
+            rt.clone(),
+            load_gen.clone(),
+            event_tx.clone(),
+            repaint_notify.clone(),
+            Arc::new(move || {
+                let end_on_sleep = matches!(
+                    *lock_unpoisoned(&cast_sleep),
+                    Some(SleepTimerState::EndOfTrack)
+                );
+                if end_on_sleep {
+                    *lock_unpoisoned(&cast_sleep) = None;
+                    let _ = cast_ev.send(AppEvent::SleepTimerTriggered);
+                    (cast_rep)();
+                    return;
+                }
+                if cast_hidden.load(Ordering::Acquire) {
+                    if let Some(ref tx) = *lock_unpoisoned(&cast_bg) {
+                        let _ = tx.send(BgAction::AudioEnded);
+                    }
+                } else {
+                    let _ = cast_ev.send(AppEvent::AudioEnded);
+                    (cast_rep)();
+                }
+            }),
+        ));
+
         let engine = Self {
             rt,
             player: Arc::new(Mutex::new(None)),
@@ -463,7 +503,7 @@ impl AudioEngine {
             eq_params,
             time_pitch,
             loudness: Arc::new(LoudnessParams::default()),
-            sleep_timer: Arc::new(Mutex::new(None)),
+            sleep_timer,
             ab_loop: Arc::new(Mutex::new(None)),
             automix_badge: Arc::new(Mutex::new(None)),
             active: Arc::new(Mutex::new(None)),
@@ -477,7 +517,7 @@ impl AudioEngine {
             device_suspended,
             device_reconnected,
             watcher_wake,
-            load_gen: Arc::new(AtomicU64::new(0)),
+            load_gen,
             loading_gen: Arc::new(AtomicU64::new(0)),
             seek_gen: Arc::new(AtomicU64::new(0)),
             transition_mode: Arc::new(AtomicU8::new(TransitionMode::AutoMix.as_u8())),
@@ -490,10 +530,11 @@ impl AudioEngine {
             prefetch: Arc::new(Mutex::new(PrefetchState::Idle)),
             fading_out: Arc::new(Mutex::new(None)),
             audio_tx: cmd_tx,
-            bg_tx: Arc::new(Mutex::new(None)),
+            bg_tx,
             window_hidden,
             event_tx,
             repaint_notify,
+            cast,
             cache: AudioCache::new(cache_dir),
         };
 
@@ -503,6 +544,57 @@ impl AudioEngine {
 
     pub fn attach_headless_tx(&self, tx: CbSender<BgAction>) {
         *lock_unpoisoned(&self.bg_tx) = Some(tx);
+    }
+
+    pub fn is_casting(&self) -> bool {
+        self.cast.is_active()
+    }
+
+    pub fn cast_state(&self) -> CastConnectionState {
+        self.cast.connection_state()
+    }
+
+    /// Connects a Wi-Fi speaker, suspends local CPAL/WASAPI output to save RAM/CPU,
+    /// and optionally hands off the currently loaded track at its playback position.
+    pub fn connect_cast(
+        &self,
+        device: CastDevice,
+        client: SoundCloudClient,
+        current_req: Option<PlayTrackRequest>,
+    ) -> Result<Option<u64>, String> {
+        let resume_pos = if current_req.is_some() {
+            *lock_unpoisoned(&self.position_secs)
+        } else {
+            0.0
+        };
+        let vol = *lock_unpoisoned(&self.volume);
+        self.stop_local_only();
+        let _ = self.audio_tx.send(AudioThreadCmd::Suspend);
+        self.cast.connect(device, vol)?;
+        let gen = current_req.map(|req| {
+            self.cast
+                .load_track(client, self.cache.clone(), req, resume_pos)
+        });
+        Ok(gen)
+    }
+
+    /// Disconnects the active Wi-Fi speaker (dropping sockets & relay server) and optionally
+    /// hands playback back to the local output device at the speaker's current position.
+    pub fn disconnect_cast(
+        &self,
+        resume_client: Option<SoundCloudClient>,
+        resume_req: Option<PlayTrackRequest>,
+    ) -> Option<u64> {
+        let handoff = self.cast.active_playback_for_handoff();
+        self.cast.disconnect();
+        if let (Some((_tid, pos, was_playing)), Some(client), Some(req)) =
+            (handoff, resume_client, resume_req)
+        {
+            if was_playing {
+                return Some(self.play_track_from_offset(client, req, pos));
+            }
+        }
+        None
     }
 
     fn wake_watcher(&self) {
@@ -974,6 +1066,27 @@ impl AudioEngine {
 
     /// Plays a track by ID cleanly from `0.0s` (cached file first, else streaming `.part`).
     pub fn play_track(&self, client: SoundCloudClient, req: PlayTrackRequest) -> u64 {
+        if self.cast.is_active() {
+            self.stop_local_only();
+            if !self.device_suspended.load(Ordering::Acquire) {
+                let _ = self.audio_tx.send(AudioThreadCmd::Suspend);
+            }
+            return self.cast.load_track(client, self.cache.clone(), req, 0.0);
+        }
+        self.play_track_from_offset(client, req, 0.0)
+    }
+
+    fn play_track_from_offset(
+        &self,
+        client: SoundCloudClient,
+        req: PlayTrackRequest,
+        start_secs: f64,
+    ) -> u64 {
+        let clean_start = if start_secs.is_finite() && start_secs > 0.5 {
+            start_secs
+        } else {
+            0.0
+        };
         self.cancel_transitions(false);
         *lock_unpoisoned(&self.ab_loop) = None;
         let generation = self.load_gen.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1005,7 +1118,7 @@ impl AudioEngine {
                 self.remove_part_file_with_retry(part);
             }
         }
-        *lock_unpoisoned(&self.position_secs) = 0.0;
+        *lock_unpoisoned(&self.position_secs) = clean_start;
         self.has_track.store(false, Ordering::Release);
         self.ended_notified.store(false, Ordering::Relaxed);
 
@@ -1020,7 +1133,7 @@ impl AudioEngine {
                 let engine_clone = engine.clone();
                 let path_clone = cached.clone();
                 let res = tokio::task::spawn_blocking(move || {
-                    engine_clone.build_player_from_file_at_offset(&path_clone, false, 0.0)
+                    engine_clone.build_player_from_file_at_offset(&path_clone, false, clean_start)
                 })
                 .await
                 .map_err(|e| format!("Audio decode join failed: {e}"))
@@ -1051,7 +1164,7 @@ impl AudioEngine {
                                     cached_path: Some(cached),
                                     part_path: None,
                                     duration_secs: dur,
-                                    base_offset_secs: 0.0,
+                                    base_offset_secs: clean_start,
                                     last_wall_pos_secs: 0.0,
                                     prefer_hq: req.prefer_hq,
                                     cache_limit_mb: req.cache_limit_mb,
@@ -1059,7 +1172,7 @@ impl AudioEngine {
                                     live: None,
                                     download_cancel: None,
                                 },
-                                0.0,
+                                clean_start,
                             );
                             let _ = engine.event_tx.send(AppEvent::TrackLoadReady {
                                 generation,
@@ -1076,16 +1189,16 @@ impl AudioEngine {
                 }
             }
 
-            // 2. Streaming download from 0.0s with full-track disk caching.
+            // 2. Streaming download from `clean_start` with disk caching.
             engine
                 .stream_from_offset_pipeline(
                     client,
                     req.track_id,
-                    0.0,
+                    clean_start,
                     fallback_duration,
                     req.prefer_hq,
                     req.cache_limit_mb,
-                    false,
+                    clean_start > 0.5,
                     generation,
                 )
                 .await;
@@ -1098,6 +1211,10 @@ impl AudioEngine {
     /// seeks on `spawn_blocking` pre-append (cached) or streams from HLS/Range offset (uncached).
     pub fn seek_async(&self, client: SoundCloudClient, target_secs: f64) {
         if !target_secs.is_finite() {
+            return;
+        }
+        if self.cast.is_active() {
+            self.cast.seek(target_secs);
             return;
         }
         self.cancel_transitions(true);
@@ -1628,6 +1745,10 @@ impl AudioEngine {
     }
 
     pub fn play(&self) {
+        if self.cast.is_active() {
+            self.cast.play();
+            return;
+        }
         if self.device_error.load(Ordering::Acquire)
             || self.device_suspended.load(Ordering::Acquire)
         {
@@ -1644,6 +1765,10 @@ impl AudioEngine {
     }
 
     pub fn pause(&self) {
+        if self.cast.is_active() {
+            self.cast.pause();
+            return;
+        }
         if let Some(ref p) = *lock_unpoisoned(&self.player) {
             p.pause();
         }
@@ -1653,6 +1778,9 @@ impl AudioEngine {
     }
 
     pub fn toggle_pause(&self) -> bool {
+        if self.cast.is_active() {
+            return self.cast.toggle_pause();
+        }
         let now_playing = if let Some(ref p) = *lock_unpoisoned(&self.player) {
             if p.is_paused() {
                 if self.device_error.load(Ordering::Acquire)
@@ -1683,8 +1811,9 @@ impl AudioEngine {
         now_playing
     }
 
-    pub fn stop(&self) {
+    fn stop_local_only(&self) {
         self.cancel_transitions(false);
+        *lock_unpoisoned(&self.next_track_hint) = None;
         *lock_unpoisoned(&self.ab_loop) = None;
         *lock_unpoisoned(&self.sleep_timer) = None;
         self.has_track.store(false, Ordering::Relaxed);
@@ -1707,9 +1836,21 @@ impl AudioEngine {
         *lock_unpoisoned(&self.position_secs) = 0.0;
     }
 
+    pub fn stop(&self) {
+        if self.cast.is_active() {
+            *lock_unpoisoned(&self.sleep_timer) = None;
+            self.cast.stop();
+        }
+        self.stop_local_only();
+    }
+
     pub fn set_volume(&self, vol: f32) {
         let clamped = vol.clamp(0.0, 1.0);
         *lock_unpoisoned(&self.volume) = clamped;
+        if self.cast.is_active() {
+            self.cast.set_volume(clamped);
+            return;
+        }
         let in_gain = f32::from_bits(self.fade_in_gain_bits.load(Ordering::Acquire));
         if let Some(ref p) = *lock_unpoisoned(&self.player) {
             p.set_volume((clamped * in_gain).clamp(0.0, 1.0));
@@ -1727,9 +1868,30 @@ impl AudioEngine {
         if mins == 0 {
             *lock_unpoisoned(&self.sleep_timer) = None;
         } else {
-            let dl = Instant::now() + Duration::from_secs(u64::from(mins) * 60);
+            let dur = Duration::from_secs(u64::from(mins) * 60);
+            let dl = Instant::now() + dur;
             *lock_unpoisoned(&self.sleep_timer) = Some(SleepTimerState::Deadline(dl));
-            self.wake_watcher();
+            if self.cast.is_active() {
+                let eng = self.clone();
+                self.rt.spawn(async move {
+                    tokio::time::sleep(dur).await;
+                    let matched = {
+                        let mut st = lock_unpoisoned(&eng.sleep_timer);
+                        if matches!(*st, Some(SleepTimerState::Deadline(cur)) if cur == dl) {
+                            *st = None;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if matched {
+                        eng.pause();
+                        eng.notify_sleep_timer_paused();
+                    }
+                });
+            } else {
+                self.wake_watcher();
+            }
         }
     }
 
@@ -1826,13 +1988,19 @@ impl AudioEngine {
                 .swap(clean_secs.to_bits(), Ordering::AcqRel),
         );
         if mode == TransitionMode::Off {
+            *lock_unpoisoned(&self.next_track_hint) = None;
             self.cancel_transitions(true);
         } else if prev_mode != mode.as_u8() || (prev_secs - clean_secs).abs() > 0.2 {
             self.clear_prefetch();
         }
     }
 
-    pub fn set_next_track_hint(&self, hint: Option<PrefetchTrackHint>) {
+    pub fn set_next_track_hint(&self, mut hint: Option<PrefetchTrackHint>) {
+        if TransitionMode::from_u8(self.transition_mode.load(Ordering::Acquire))
+            == TransitionMode::Off
+        {
+            hint = None;
+        }
         let matches_existing_prefetch = match (&hint, &*lock_unpoisoned(&self.prefetch)) {
             (Some(h), PrefetchState::Loading { track_id, queue_index, .. })
             | (Some(h), PrefetchState::Failed { track_id, queue_index }) => {
@@ -2561,6 +2729,11 @@ impl AudioEngine {
                 dl.saturating_duration_since(Instant::now()).as_secs(),
             )),
         };
+
+        if let Some(mut cast_snap) = self.cast.snapshot() {
+            cast_snap.sleep_timer = sleep_timer;
+            return cast_snap;
+        }
 
         let has_track = self.has_track.load(Ordering::Relaxed);
         if !has_track {

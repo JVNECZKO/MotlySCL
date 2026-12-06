@@ -122,7 +122,7 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
     });
     ui.add_space(12.0);
 
-    if *props.active_tab == SettingsTab::Equalizer && !props.config.enable_dsp {
+    if *props.active_tab == SettingsTab::Equalizer && !props.config.enable_eq {
         *props.active_tab = SettingsTab::Audio;
     }
 
@@ -131,7 +131,7 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
         ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
         let mut tabs = Vec::with_capacity(7);
         tabs.push((SettingsTab::Audio, s.tab_audio));
-        if props.config.enable_dsp {
+        if props.config.enable_eq {
             tabs.push((SettingsTab::Equalizer, s.tab_equalizer));
         }
         tabs.push((SettingsTab::Appearance, s.tab_appearance));
@@ -169,7 +169,7 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
                     props.accent,
                 ),
                 SettingsTab::Equalizer => {
-                    if props.config.enable_dsp {
+                    if props.config.enable_eq {
                         render_equalizer_tab(
                             ui,
                             &mut action,
@@ -375,6 +375,20 @@ fn render_audio_tab(
                 );
             });
         }
+
+        card_divider(ui);
+        if setting_toggle_row(
+            ui,
+            "audio_wifi_cast",
+            s.perf_wifi_cast_title,
+            s.perf_wifi_cast_sub,
+            &mut config.enable_wifi_cast,
+            accent,
+        ) {
+            action.features_changed = true;
+            action.trim_ram_now = !config.enable_wifi_cast;
+            action.config_changed = true;
+        }
     });
 
     // ── Streaming Quality & Playback Speed ───────────────────────────────────
@@ -390,7 +404,7 @@ fn render_audio_tab(
             action.config_changed = true;
         }
 
-        if config.enable_dsp {
+        if config.enable_speed_pitch {
             card_divider(ui);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -471,7 +485,9 @@ fn render_audio_tab(
             if p_slider.drag_stopped() || (p_slider.changed() && !p_slider.dragged()) {
                 action.config_changed = true;
             }
+        }
 
+        if config.enable_normalization {
             card_divider(ui);
             if setting_toggle_row(
                 ui,
@@ -488,7 +504,7 @@ fn render_audio_tab(
     });
 
     // ── Track Transitions & AutoMix ──────────────────────────────────────────
-    if config.enable_dsp {
+    if config.enable_transitions {
         section_card(ui, s.transition_card_title, s.transition_card_sub, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);

@@ -34,7 +34,7 @@ pub struct NowPlayingProps<'a> {
     pub queue_index: Option<usize>,
     pub show_lyrics: &'a mut bool,
     pub enable_lyrics: bool,
-    pub enable_discover: bool,
+    pub enable_radio: bool,
     pub lyrics: Option<&'a TrackLyrics>,
     pub lyrics_busy: bool,
     pub lyrics_error: Option<&'a str>,
@@ -444,7 +444,7 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                         action.shuffle_queue = true;
                     }
 
-                    if props.enable_discover {
+                    if props.enable_radio {
                         ui.add_space(4.0);
                         if chip_toggle(ui, "Radio", false, props.accent).clicked() {
                             action.start_radio = true;

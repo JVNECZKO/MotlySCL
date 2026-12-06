@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender};
@@ -15,8 +15,18 @@ pub const ARTWORK_LRU_CAPACITY: usize = 28;
 const THUMB_SIZE_PX: u32 = 96;
 const HERO_SIZE_PX: u32 = 320;
 const MAX_CONCURRENT_DOWNLOADS: usize = 3;
+const MAX_INFLIGHT_DOWNLOADS: usize = 18;
 const MAX_FAILED_CACHE: usize = 96;
 const MAX_PALETTE_CACHE: usize = 160;
+
+#[inline]
+fn mode_allows_fetch(mode_u8: u8, is_hero: bool) -> bool {
+    match ArtworkMode::from_u8(mode_u8) {
+        ArtworkMode::Full => true,
+        ArtworkMode::NowPlayingOnly => is_hero,
+        ArtworkMode::Off => false,
+    }
+}
 
 /// Three perceptually distinct cover-art colors extracted via k-means (ported from `soundcloud_mod`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +75,8 @@ pub struct ArtworkCache {
     rt: tokio::runtime::Handle,
     window_hidden: Arc<AtomicBool>,
     mode: ArtworkMode,
+    mode_atomic: Arc<AtomicU8>,
+    fetch_gen: Arc<AtomicU64>,
 }
 
 impl ArtworkCache {
@@ -89,6 +101,8 @@ impl ArtworkCache {
             rt,
             window_hidden,
             mode: ArtworkMode::Full,
+            mode_atomic: Arc::new(AtomicU8::new(ArtworkMode::Full.as_u8())),
+            fetch_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -103,16 +117,20 @@ impl ArtworkCache {
             return;
         }
         self.mode = mode;
+        self.mode_atomic.store(mode.as_u8(), Ordering::Release);
         match mode {
             ArtworkMode::Full => {}
             ArtworkMode::NowPlayingOnly => {
                 self.textures.clear();
                 self.inflight.clear();
+                self.inflight.shrink_to_fit();
             }
             ArtworkMode::Off => {
                 self.release_gpu_textures();
                 self.accents.clear();
                 self.palettes.clear();
+                self.failed.clear();
+                self.failed.shrink_to_fit();
             }
         }
     }
@@ -123,12 +141,16 @@ impl ArtworkCache {
         self.hero_inflight = None;
     }
 
-    /// Drops all decoded thumbnail & hero GPU textures when hiding to System Tray.
+    /// Drops all decoded thumbnail & hero GPU textures (plus any unread decoded images in the
+    /// channel) when hiding to System Tray or switching artwork OFF.
     /// Lightweight 12-byte palettes are preserved so colors resume immediately on show.
     pub fn release_gpu_textures(&mut self) {
+        self.fetch_gen.fetch_add(1, Ordering::AcqRel);
         self.textures.clear();
         self.release_hero();
         self.inflight.clear();
+        self.inflight.shrink_to_fit();
+        while self.rx.try_recv().is_ok() {}
     }
 
     /// Uploads newly decoded images onto GPU textures; evicted LRU entries drop immediately.
@@ -204,7 +226,10 @@ impl ArtworkCache {
         if self.textures.contains(&url) {
             return self.textures.get(&url);
         }
-        if self.failed.contains(&url) || self.inflight.contains(&url) {
+        if self.failed.contains(&url)
+            || self.inflight.contains(&url)
+            || self.inflight.len() >= MAX_INFLIGHT_DOWNLOADS
+        {
             return None;
         }
 
@@ -279,8 +304,19 @@ impl ArtworkCache {
         let http = self.http.clone();
         let sem = self.sem.clone();
         let hidden = self.window_hidden.clone();
+        let mode_atomic = self.mode_atomic.clone();
+        let fetch_gen = self.fetch_gen.clone();
+        let expected_gen = fetch_gen.load(Ordering::Acquire);
 
         self.rt.spawn(async move {
+            let is_stale = || {
+                fetch_gen.load(Ordering::Acquire) != expected_gen
+                    || hidden.load(Ordering::Acquire)
+                    || !mode_allows_fetch(mode_atomic.load(Ordering::Acquire), is_hero)
+            };
+            if is_stale() {
+                return;
+            }
             let Ok(_permit) = sem.acquire().await else {
                 let _ = tx.send(LoadedArtwork {
                     url,
@@ -291,30 +327,47 @@ impl ArtworkCache {
                 });
                 return;
             };
+            if is_stale() {
+                return;
+            }
             let decoded = match http.get(&url).send().await {
-                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                    Ok(bytes) => tokio::task::spawn_blocking(move || {
-                        let dyn_img = image::load_from_memory(&bytes).ok()?;
-                        let resized = if dyn_img.width() == size_px && dyn_img.height() == size_px {
-                            dyn_img.to_rgba8()
-                        } else {
-                            dyn_img
-                                .resize_to_fill(size_px, size_px, FilterType::Triangle)
-                                .to_rgba8()
-                        };
-                        let size = [resized.width() as usize, resized.height() as usize];
-                        let color = ColorImage::from_rgba_unmultiplied(size, resized.as_raw());
-                        let accent = extract_accent_color(&color);
-                        let palette = extract_artwork_palette(&color);
-                        Some((color, accent, palette))
-                    })
-                    .await
-                    .ok()
-                    .flatten(),
-                    Err(_) => None,
-                },
+                Ok(resp) if resp.status().is_success() => {
+                    if is_stale() {
+                        return;
+                    }
+                    match resp.bytes().await {
+                        Ok(bytes) => {
+                            if is_stale() {
+                                return;
+                            }
+                            tokio::task::spawn_blocking(move || {
+                                let dyn_img = image::load_from_memory(&bytes).ok()?;
+                                let resized =
+                                    if dyn_img.width() == size_px && dyn_img.height() == size_px {
+                                        dyn_img.to_rgba8()
+                                    } else {
+                                        dyn_img
+                                            .resize_to_fill(size_px, size_px, FilterType::Triangle)
+                                            .to_rgba8()
+                                    };
+                                let size = [resized.width() as usize, resized.height() as usize];
+                                let color = ColorImage::from_rgba_unmultiplied(size, resized.as_raw());
+                                let accent = extract_accent_color(&color);
+                                let palette = extract_artwork_palette(&color);
+                                Some((color, accent, palette))
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        }
+                        Err(_) => None,
+                    }
+                }
                 _ => None,
             };
+            if is_stale() {
+                return;
+            }
             let (image, accent, palette) = match decoded {
                 Some((img, acc, pal)) => (Some(img), acc, Some(pal)),
                 None => (None, None, None),
@@ -670,5 +723,43 @@ mod tests {
             .get_or_request_active_thumb(&ctx, "https://i1.sndcdn.com/artworks-abc-large.jpg")
             .is_none());
         assert!(cache.hero_inflight.is_none());
+    }
+
+    #[test]
+    fn set_mode_off_and_release_gpu_textures_drain_channel_and_clear_failed() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::new();
+        let hidden = Arc::new(AtomicBool::new(false));
+        let mut cache = ArtworkCache::new(rt.handle().clone(), http, hidden);
+
+        cache.failed.insert("https://example.com/bad.jpg".to_string());
+        cache.inflight.insert("https://example.com/in.jpg".to_string());
+        cache.hero_inflight = Some("https://example.com/hero.jpg".to_string());
+        let _ = cache.tx.send(LoadedArtwork {
+            url: "https://example.com/queued.jpg".to_string(),
+            is_hero: false,
+            image: Some(ColorImage::new([4, 4], vec![Color32::RED; 16])),
+            accent: Some(Color32::RED),
+            palette: None,
+        });
+
+        let gen_before = cache.fetch_gen.load(Ordering::Acquire);
+        cache.release_gpu_textures();
+        assert!(cache.fetch_gen.load(Ordering::Acquire) > gen_before);
+        assert!(cache.inflight.is_empty());
+        assert!(cache.hero_inflight.is_none());
+        assert!(cache.rx.is_empty());
+
+        let _ = cache.tx.send(LoadedArtwork {
+            url: "https://example.com/queued2.jpg".to_string(),
+            is_hero: true,
+            image: Some(ColorImage::new([4, 4], vec![Color32::BLUE; 16])),
+            accent: None,
+            palette: None,
+        });
+        cache.set_mode(ArtworkMode::Off);
+        assert!(cache.rx.is_empty());
+        assert!(cache.failed.is_empty());
+        assert_eq!(cache.mode_atomic.load(Ordering::Acquire), ArtworkMode::Off.as_u8());
     }
 }

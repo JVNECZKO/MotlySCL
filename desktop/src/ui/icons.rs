@@ -49,6 +49,8 @@ pub const LUCIDE_MIC: &str =
     "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8";
 pub const LUCIDE_PIP: &str =
     "M8 4.5v5H3M3 4.5l5 5M21 10V6a2 2 0 0 0-2-2h-7M3 14v4a2 2 0 0 0 2 2h4M12 13h9v7h-9z";
+pub const LUCIDE_CAST: &str =
+    "M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6M2 12a9 9 0 0 1 8 8M2 16a5 5 0 0 1 4 4M2 20h.01";
 
 // ── SVG Path Flattening + 4× Supersampled Coverage Rasterizer ─────────────────
 

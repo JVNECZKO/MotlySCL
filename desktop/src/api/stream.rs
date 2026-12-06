@@ -162,7 +162,12 @@ pub fn build_transcoding_target(
     target
 }
 
-fn transcoding_priority(t: &Transcoding, prefer_hq: bool, prefer_hls_for_seek: bool) -> (u8, u8) {
+fn transcoding_priority_with_mode(
+    t: &Transcoding,
+    prefer_hq: bool,
+    prefer_hls_for_seek: bool,
+    prefer_mp3_for_dlna: bool,
+) -> (u8, u8) {
     let preset = t.preset.as_deref().unwrap_or("");
     let is_hq_flag = t.quality.as_deref() == Some("hq");
     let proto = t
@@ -173,7 +178,22 @@ fn transcoding_priority(t: &Transcoding, prefer_hq: bool, prefer_hls_for_seek: b
     let is_progressive = is_progressive_protocol(proto);
     let is_aes = proto == "encrypted-hls" || t.url.contains("/encrypted-hls");
 
-    let quality_rank = if prefer_hq {
+    let quality_rank = if prefer_mp3_for_dlna {
+        // Legacy DLNA/UPnP renderers handle progressive MP3 / AAC reliably but often reject Ogg Opus.
+        if preset.starts_with("mp3_") {
+            0
+        } else if preset == "aac_256k" && prefer_hq {
+            1
+        } else if preset == "aac_160k" {
+            2
+        } else if preset == "aac_96k" || preset.starts_with("aac_") {
+            3
+        } else if preset.starts_with("opus_") {
+            5
+        } else {
+            4
+        }
+    } else if prefer_hq {
         if preset == "aac_256k" || is_hq_flag {
             0
         } else if preset == "aac_160k" {
@@ -193,7 +213,7 @@ fn transcoding_priority(t: &Transcoding, prefer_hq: bool, prefer_hls_for_seek: b
         1
     } else if preset.starts_with("opus_") {
         2
-    } else if preset == "aac_96k" || preset.starts_with("aac_") {
+    } else if preset.starts_with("aac_") {
         3
     } else if preset == "aac_256k" || is_hq_flag {
         4
@@ -217,6 +237,10 @@ fn transcoding_priority(t: &Transcoding, prefer_hq: bool, prefer_hls_for_seek: b
     (quality_rank, protocol_rank)
 }
 
+fn transcoding_priority(t: &Transcoding, prefer_hq: bool, prefer_hls_for_seek: bool) -> (u8, u8) {
+    transcoding_priority_with_mode(t, prefer_hq, prefer_hls_for_seek, false)
+}
+
 #[cfg(test)]
 /// Filters CENC DRM (`ctr-`/`cbc-`), snipped previews, and `abr_*` master playlists,
 /// while allowing AES-128 `encrypted-hls` and sorting by audio quality.
@@ -235,6 +259,15 @@ fn rank_transcodings_inner(
     transcodings: &[Transcoding],
     prefer_hq: bool,
     prefer_hls_for_seek: bool,
+) -> Vec<&Transcoding> {
+    rank_transcodings_with_mode(transcodings, prefer_hq, prefer_hls_for_seek, false)
+}
+
+fn rank_transcodings_with_mode(
+    transcodings: &[Transcoding],
+    prefer_hq: bool,
+    prefer_hls_for_seek: bool,
+    prefer_mp3_for_dlna: bool,
 ) -> Vec<&Transcoding> {
     let mut candidates: Vec<&Transcoding> = transcodings
         .iter()
@@ -269,7 +302,13 @@ fn rank_transcodings_inner(
             .collect();
     }
 
-    candidates.sort_by_key(|t| transcoding_priority(t, prefer_hq, prefer_hls_for_seek));
+    candidates.sort_by_key(|t| {
+        if prefer_mp3_for_dlna {
+            transcoding_priority_with_mode(t, prefer_hq, prefer_hls_for_seek, true)
+        } else {
+            transcoding_priority(t, prefer_hq, prefer_hls_for_seek)
+        }
+    });
     candidates
 }
 
@@ -1184,6 +1223,47 @@ impl SoundCloudClient {
         duration_hint_secs: f64,
         sink: &dyn StreamSink,
     ) -> Result<OffsetStreamOutcome, String> {
+        self.stream_track_from_offset_impl(
+            track_id,
+            prefer_hq,
+            start_offset_secs,
+            duration_hint_secs,
+            false,
+            sink,
+        )
+        .await
+    }
+
+    /// Streams a track from `0.0s` for Wi-Fi speakers, preferring MP3/AAC over Ogg Opus when
+    /// `prefer_mp3_for_dlna` is enabled for legacy DLNA renderers.
+    pub async fn stream_track_for_cast(
+        &self,
+        track_id: u64,
+        prefer_hq: bool,
+        prefer_mp3_for_dlna: bool,
+        duration_hint_secs: f64,
+        sink: &dyn StreamSink,
+    ) -> Result<OffsetStreamOutcome, String> {
+        self.stream_track_from_offset_impl(
+            track_id,
+            prefer_hq,
+            0.0,
+            duration_hint_secs,
+            prefer_mp3_for_dlna,
+            sink,
+        )
+        .await
+    }
+
+    async fn stream_track_from_offset_impl(
+        &self,
+        track_id: u64,
+        prefer_hq: bool,
+        start_offset_secs: f64,
+        duration_hint_secs: f64,
+        prefer_mp3_for_dlna: bool,
+        sink: &dyn StreamSink,
+    ) -> Result<OffsetStreamOutcome, String> {
         let has_oauth_session =
             !self.has_direct_token().await && self.current_session_id().await.is_some();
         let mut tried_oauth = false;
@@ -1191,7 +1271,7 @@ impl SoundCloudClient {
         // When signed in solely via OAuth gateway (`motlysuana.org` or backup) and the track duration
         // is already known full-length (> 34s), try the authenticated gateway first before anonymous api-v2.
         // If duration is <= 34s (could be an unhydrated 30s Go+ stub), inspect api-v2 first to recover full_duration.
-        if has_oauth_session && duration_hint_secs > 34.0 {
+        if !prefer_mp3_for_dlna && has_oauth_session && duration_hint_secs > 34.0 {
             tried_oauth = true;
             if let Some(outcome) = try_stream_oauth_endpoint(
                 self,
@@ -1255,7 +1335,12 @@ impl SoundCloudClient {
                 || all_locked_or_snipped;
 
             let seeking_mid = start_offset_secs > 0.5;
-            let ranked = rank_transcodings_inner(&transcodings, prefer_hq, seeking_mid);
+            let ranked = rank_transcodings_with_mode(
+                &transcodings,
+                prefer_hq,
+                seeking_mid,
+                prefer_mp3_for_dlna,
+            );
             let auth = track.track_authorization.as_deref();
 
             for t in ranked {
@@ -1359,7 +1444,12 @@ impl SoundCloudClient {
                     .and_then(|m| m.transcodings)
                     .unwrap_or_default();
                 let seeking_mid = start_offset_secs > 0.5;
-                let anon_ranked = rank_transcodings_inner(&anon_list, prefer_hq, seeking_mid);
+                let anon_ranked = rank_transcodings_with_mode(
+                    &anon_list,
+                    prefer_hq,
+                    seeking_mid,
+                    prefer_mp3_for_dlna,
+                );
                 let anon_auth = anon_track.track_authorization.as_deref();
                 for t in anon_ranked {
                     let Ok(media_url) = self

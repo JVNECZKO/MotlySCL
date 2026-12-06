@@ -10,20 +10,24 @@ use egui::{
 
 use crate::audio::eq::PRESETS;
 use crate::audio::SleepTimerStatus;
+use crate::cast::{CastConnectionState, CastDevice};
 use crate::config::{AppConfig, TransitionMode};
 use crate::i18n::{eq_preset_label, sleep_remaining_label, tr, Language};
 use crate::models::Track;
-use crate::ui::icons::{paint_lucide, LUCIDE_SHUFFLE, LUCIDE_TRASH, LUCIDE_X};
+use crate::ui::icons::{
+    paint_lucide, LUCIDE_CAST, LUCIDE_CHECK, LUCIDE_REFRESH, LUCIDE_SHUFFLE, LUCIDE_SPEAKER,
+    LUCIDE_TRASH, LUCIDE_X,
+};
 use crate::ui::player_bar::PLAYER_BAR_HEIGHT;
 use crate::ui::settings_view::setting_toggle_row;
 use crate::ui::theme::{
-    bold, format_duration_secs, glass, regular, semibold, with_alpha, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    bold, format_duration_secs, glass, regular, semibold, with_alpha, GREEN_GO, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::titlebar::TITLEBAR_HEIGHT;
 use crate::ui::widgets::{
-    card_divider, chip_toggle, empty_state, paint_liquid_glass_panel, pill_button, soft_shadow,
-    track_row,
+    card_divider, chip_toggle, empty_state, paint_liquid_glass_panel, paint_spinner, pill_button,
+    soft_shadow, text_elided, track_row,
 };
 
 #[derive(Default)]
@@ -107,7 +111,8 @@ pub fn render_quick_audio_popover(
                     .id_salt("motly_quick_audio_scroll")
                     .max_height((max_h - 68.0).max(160.0))
                     .show(ui, |ui| {
-                        if props.config.enable_dsp {
+                        let mut drew_audio_section = false;
+                        if props.config.enable_transitions {
                             // Transitions
                             ui.label(
                                 egui::RichText::new(s.transition_card_title)
@@ -151,8 +156,13 @@ pub fn render_quick_audio_popover(
                                     }
                                 }
                             });
+                            drew_audio_section = true;
+                        }
 
-                            card_divider(ui);
+                        if props.config.enable_normalization {
+                            if drew_audio_section {
+                                card_divider(ui);
+                            }
                             if setting_toggle_row(
                                 ui,
                                 "qa_norm",
@@ -164,8 +174,13 @@ pub fn render_quick_audio_popover(
                                 act.normalize_changed = Some(props.config.normalize_volume);
                                 act.config_changed = true;
                             }
+                            drew_audio_section = true;
+                        }
 
-                            card_divider(ui);
+                        if props.config.enable_eq {
+                            if drew_audio_section {
+                                card_divider(ui);
+                            }
                             if setting_toggle_row(
                                 ui,
                                 "qa_eq",
@@ -214,8 +229,13 @@ pub fn render_quick_audio_popover(
                                     }
                                 }
                             });
+                            drew_audio_section = true;
+                        }
 
-                            card_divider(ui);
+                        if props.config.enable_speed_pitch {
+                            if drew_audio_section {
+                                card_divider(ui);
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
                                 for &spd in &[0.75f32, 1.0, 1.25, 1.5] {
@@ -229,7 +249,10 @@ pub fn render_quick_audio_popover(
                                     }
                                 }
                             });
+                            drew_audio_section = true;
+                        }
 
+                        if drew_audio_section {
                             card_divider(ui);
                         }
 
@@ -800,4 +823,336 @@ pub fn render_shortcuts_modal(
         });
 
     close
+}
+
+#[derive(Default)]
+pub struct CastPopoverAction {
+    pub close: bool,
+    pub rescan: bool,
+    pub connect_device: Option<CastDevice>,
+    pub disconnect: bool,
+}
+
+pub struct CastPopoverProps<'a> {
+    pub devices: &'a [CastDevice],
+    pub scanning: bool,
+    pub cast_state: &'a CastConnectionState,
+    pub accent: Color32,
+    pub dominant_tint: Color32,
+    pub time: f64,
+    pub lang: Language,
+}
+
+pub fn render_cast_popover(
+    ctx: &egui::Context,
+    props: CastPopoverProps<'_>,
+) -> CastPopoverAction {
+    let mut act = CastPopoverAction::default();
+    let s = tr(props.lang);
+    let screen = ctx.content_rect();
+    let pop_w = (screen.width() - 32.0).clamp(270.0, 360.0);
+    let max_h = (screen.height() - PLAYER_BAR_HEIGHT - TITLEBAR_HEIGHT - 24.0).clamp(240.0, 440.0);
+
+    let mut panel_rect = Rect::NOTHING;
+    Area::new(Id::new("motly_cast_popover"))
+        .order(Order::Foreground)
+        .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -(PLAYER_BAR_HEIGHT + 8.0)))
+        .constrain_to(screen)
+        .show(ctx, |ui| {
+            ui.set_max_width(pop_w);
+            ui.set_max_height(max_h);
+            let frame = egui::Frame::NONE
+                .fill(Color32::TRANSPARENT)
+                .inner_margin(egui::Margin::same(16));
+            let resp = frame.show(ui, |ui| {
+                ui.set_width(pop_w - 32.0);
+                // Header
+                ui.horizontal(|ui| {
+                    let (cr, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    paint_lucide(
+                        ui.ctx(),
+                        ui.painter(),
+                        LUCIDE_CAST,
+                        cr.center(),
+                        16.0,
+                        props.accent,
+                    );
+                    ui.label(
+                        egui::RichText::new(s.cast_popover_title)
+                            .font(bold(15.0))
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                        let xresp = xresp.on_hover_cursor(CursorIcon::PointingHand);
+                        if xresp.hovered() {
+                            ui.painter().circle_filled(xr.center(), 12.0, glass(0.14));
+                        }
+                        paint_lucide(
+                            ui.ctx(),
+                            ui.painter(),
+                            LUCIDE_X,
+                            xr.center(),
+                            14.0,
+                            TEXT_SECONDARY,
+                        );
+                        if xresp.clicked() {
+                            act.close = true;
+                        }
+
+                        let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                        let rresp = rresp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(s.cast_rescan_tip);
+                        if rresp.hovered() {
+                            ui.painter().circle_filled(rr.center(), 12.0, glass(0.14));
+                        }
+                        if props.scanning {
+                            paint_spinner(ui.painter(), rr.center(), 6.5, props.time, props.accent);
+                        } else {
+                            paint_lucide(
+                                ui.ctx(),
+                                ui.painter(),
+                                LUCIDE_REFRESH,
+                                rr.center(),
+                                13.5,
+                                TEXT_SECONDARY,
+                            );
+                        }
+                        if rresp.clicked() && !props.scanning {
+                            act.rescan = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+
+                // Local computer row
+                let local_active = matches!(props.cast_state, CastConnectionState::Disconnected);
+                let (local_rect, local_resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+                let local_resp = local_resp.on_hover_cursor(CursorIcon::PointingHand);
+                let local_fill = if local_active {
+                    with_alpha(GREEN_GO, 0.14)
+                } else if local_resp.hovered() {
+                    glass(0.10)
+                } else {
+                    glass(0.05)
+                };
+                ui.painter()
+                    .rect_filled(local_rect, CornerRadius::same(12), local_fill);
+                if local_active {
+                    ui.painter().rect_stroke(
+                        local_rect,
+                        CornerRadius::same(12),
+                        Stroke::new(1.0_f32, with_alpha(GREEN_GO, 0.45)),
+                        StrokeKind::Inside,
+                    );
+                }
+                let icon_col = if local_active { GREEN_GO } else { TEXT_PRIMARY };
+                paint_lucide(
+                    ui.ctx(),
+                    ui.painter(),
+                    LUCIDE_SPEAKER,
+                    pos2(local_rect.left() + 20.0, local_rect.center().y),
+                    16.0,
+                    icon_col,
+                );
+                let title_g = ui.painter().layout_no_wrap(
+                    s.cast_this_computer.to_string(),
+                    semibold(13.0),
+                    if local_active { GREEN_GO } else { TEXT_PRIMARY },
+                );
+                ui.painter().galley(
+                    pos2(local_rect.left() + 38.0, local_rect.top() + 8.0),
+                    title_g,
+                    if local_active { GREEN_GO } else { TEXT_PRIMARY },
+                );
+                let sub_g = ui.painter().layout_no_wrap(
+                    s.cast_this_computer_sub.to_string(),
+                    regular(11.0),
+                    TEXT_MUTED,
+                );
+                ui.painter().galley(
+                    pos2(local_rect.left() + 38.0, local_rect.top() + 25.0),
+                    sub_g,
+                    TEXT_MUTED,
+                );
+                if local_active {
+                    paint_lucide(
+                        ui.ctx(),
+                        ui.painter(),
+                        LUCIDE_CHECK,
+                        pos2(local_rect.right() - 18.0, local_rect.center().y),
+                        14.0,
+                        GREEN_GO,
+                    );
+                } else if local_resp.clicked() {
+                    act.disconnect = true;
+                }
+
+                card_divider(ui);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(s.cast_speakers_heading)
+                            .font(semibold(12.0))
+                            .color(TEXT_SECONDARY),
+                    );
+                    if props.scanning {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(s.cast_scanning_label)
+                                    .font(regular(11.0))
+                                    .color(props.accent),
+                            );
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+
+                ScrollArea::vertical()
+                    .id_salt("motly_cast_dev_scroll")
+                    .max_height((max_h - 175.0).max(110.0))
+                    .show(ui, |ui| {
+                        if props.devices.is_empty() {
+                            ui.add_space(10.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(if props.scanning {
+                                        s.cast_scanning_label
+                                    } else {
+                                        s.cast_empty_label
+                                    })
+                                    .font(regular(12.0))
+                                    .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(8.0);
+                        } else {
+                            for dev in props.devices {
+                                let is_conn = matches!(
+                                    props.cast_state,
+                                    CastConnectionState::Connected { device }
+                                        if device.protocol == dev.protocol && device.ip == dev.ip && device.port == dev.port
+                                );
+                                let is_connecting = matches!(
+                                    props.cast_state,
+                                    CastConnectionState::Connecting { device_name, protocol }
+                                        if *protocol == dev.protocol && *device_name == dev.name
+                                );
+
+                                let (dr, dresp) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 50.0),
+                                    Sense::click(),
+                                );
+                                let mut dresp = dresp.on_hover_cursor(CursorIcon::PointingHand);
+                                if is_conn {
+                                    dresp = dresp.on_hover_text(s.cast_disconnect_btn);
+                                }
+                                let bg = if is_conn {
+                                    with_alpha(GREEN_GO, 0.14)
+                                } else if is_connecting || dresp.hovered() {
+                                    glass(0.11)
+                                } else {
+                                    glass(0.05)
+                                };
+                                ui.painter().rect_filled(dr, CornerRadius::same(11), bg);
+                                if is_conn {
+                                    ui.painter().rect_stroke(
+                                        dr,
+                                        CornerRadius::same(11),
+                                        Stroke::new(1.0_f32, with_alpha(GREEN_GO, 0.45)),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+
+                                let badge_w = 42.0;
+                                let name_col = if is_conn { GREEN_GO } else { TEXT_PRIMARY };
+                                let max_name_w = (dr.width() - badge_w - 48.0).max(80.0);
+                                text_elided(
+                                    ui,
+                                    pos2(dr.left() + 12.0, dr.top() + 8.0),
+                                    &dev.name,
+                                    semibold(13.0),
+                                    name_col,
+                                    max_name_w,
+                                );
+
+                                let sub_str = if is_connecting {
+                                    s.cast_connecting_label.to_string()
+                                } else if is_conn {
+                                    format!("{} · {}", s.cast_connected_label, dev.ip)
+                                } else if let Some(ref model) = dev.model {
+                                    format!("{model} · {}", dev.ip)
+                                } else {
+                                    dev.ip.to_string()
+                                };
+                                text_elided(
+                                    ui,
+                                    pos2(dr.left() + 12.0, dr.top() + 27.0),
+                                    &sub_str,
+                                    regular(11.0),
+                                    TEXT_MUTED,
+                                    max_name_w,
+                                );
+
+                                let badge_rect = Rect::from_min_size(
+                                    pos2(dr.right() - badge_w - 10.0, dr.center().y - 10.0),
+                                    vec2(badge_w, 20.0),
+                                );
+                                let badge_col = if is_conn { GREEN_GO } else { props.accent };
+                                ui.painter().rect_filled(
+                                    badge_rect,
+                                    CornerRadius::same(6),
+                                    with_alpha(badge_col, 0.16),
+                                );
+                                let bg_text = ui.painter().layout_no_wrap(
+                                    dev.protocol.badge_label().to_string(),
+                                    semibold(9.5),
+                                    badge_col,
+                                );
+                                ui.painter().galley(
+                                    badge_rect.center() - bg_text.size() * 0.5,
+                                    bg_text,
+                                    badge_col,
+                                );
+
+                                if dresp.clicked() {
+                                    if is_conn {
+                                        act.disconnect = true;
+                                    } else {
+                                        act.connect_device = Some(dev.clone());
+                                    }
+                                }
+                                ui.add_space(6.0);
+                            }
+                        }
+
+                        if !local_active {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(s.cast_local_suspended_note)
+                                        .font(regular(11.0))
+                                        .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+            });
+            panel_rect = resp.response.rect;
+        });
+
+    if panel_rect.width() > 10.0 {
+        let bg_layer = egui::LayerId::new(Order::Middle, Id::new("motly_cast_glass_bg"));
+        let p = ctx.layer_painter(bg_layer);
+        paint_liquid_glass_panel(&p, panel_rect, 18, 224, props.dominant_tint, true);
+    }
+    if !act.close && panel_rect.width() > 10.0 && clicked_outside_panel(ctx, panel_rect) {
+        act.close = true;
+    }
+
+    act
 }

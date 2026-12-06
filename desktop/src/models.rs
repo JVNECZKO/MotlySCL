@@ -225,17 +225,27 @@ pub enum AppEvent {
         flow_gen: u64,
     },
     SearchResults {
+        gen: u64,
+        query: String,
         tracks: Vec<Track>,
         has_more: bool,
         append: bool,
     },
-    SearchFailed(String),
+    SearchFailed {
+        gen: u64,
+        error: String,
+    },
     UserSearchResults {
+        gen: u64,
+        query: String,
         users: Vec<UserProfile>,
         has_more: bool,
         append: bool,
     },
-    UserSearchFailed(String),
+    UserSearchFailed {
+        gen: u64,
+        error: String,
+    },
     CookieImported(Option<String>),
     ProfileLoaded {
         gen: u64,
@@ -259,9 +269,11 @@ pub enum AppEvent {
         error: String,
     },
     ProfileLikesPage {
+        gen: u64,
         user_id: u64,
         tracks: Vec<Track>,
         next_href: Option<String>,
+        append: bool,
     },
     FollowToggleResult {
         user_id: u64,
@@ -341,15 +353,18 @@ pub enum AppEvent {
         error: String,
     },
     ImportProgress {
+        import_gen: u64,
         current: usize,
         total: usize,
     },
     ImportCompleted {
         auth_gen: u64,
+        import_gen: u64,
         playlist: Playlist,
     },
     ImportFailed {
         auth_gen: u64,
+        import_gen: u64,
         error: String,
     },
     TrackCrossfaded {
@@ -365,5 +380,18 @@ pub enum AppEvent {
         manual: bool,
         result: Result<Option<crate::updater::UpdateInfo>, String>,
     },
+    CastDevicesDiscovered {
+        scan_gen: u64,
+        devices: Vec<crate::cast::CastDevice>,
+    },
+    CastConnected(crate::cast::CastDevice),
+    CastConnectFailed {
+        device_name: String,
+        error: String,
+    },
+    CastDisconnected {
+        reason: Option<String>,
+    },
+    CastFirewallHint,
     AudioEnded,
 }

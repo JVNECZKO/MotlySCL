@@ -372,7 +372,23 @@ impl MotlyRunner {
         let mut close_cmd = false;
         let mut cancel_close = false;
         let mut actions_requested: Vec<ActionRequested> = Vec::new();
-        for (_, ViewportOutput { commands, .. }) in viewport_output {
+        for (
+            _,
+            ViewportOutput {
+                commands,
+                repaint_delay,
+                ..
+            },
+        ) in viewport_output
+        {
+            if !hidden.load(Ordering::Acquire) && repaint_delay < Duration::MAX {
+                let when = Instant::now() + repaint_delay;
+                match st.next_repaint {
+                    None => st.next_repaint = Some(when),
+                    Some(prev) if when < prev => st.next_repaint = Some(when),
+                    _ => {}
+                }
+            }
             let mut filtered = Vec::with_capacity(commands.len());
             for cmd in commands {
                 match cmd {

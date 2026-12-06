@@ -8,7 +8,7 @@
 //! - Persisted `imported_playlists.json` uses atomic private writes (`0o600` on Unix).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -587,11 +587,15 @@ pub fn parse_text_or_csv_lines(raw: &str) -> Vec<ImportedSeed> {
 pub async fn match_seeds_on_soundcloud(
     client: &SoundCloudClient,
     extracted: ExtractedPlaylist,
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(usize, usize),
 ) -> Playlist {
     let max_tracks = extracted.seeds.len().min(MAX_IMPORT_TRACKS);
     let mut matched: Vec<Track> = Vec::with_capacity(max_tracks);
     for (idx, seed) in extracted.seeds.into_iter().take(max_tracks).enumerate() {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
         on_progress(idx + 1, max_tracks);
         let query = if seed.artist.is_empty() {
             seed.title.clone()
@@ -599,6 +603,9 @@ pub async fn match_seeds_on_soundcloud(
             format!("{} {}", seed.artist, seed.title)
         };
         if let Ok((results, _)) = client.search_tracks(&query, 3, 0).await {
+            if cancel.load(Ordering::Acquire) {
+                break;
+            }
             if let Some(best) = results.into_iter().next() {
                 matched.push(best);
             }

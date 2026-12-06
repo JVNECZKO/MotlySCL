@@ -1,16 +1,33 @@
 //! Modular Performance & Feature Toggles Settings tab:
-//! - Preserves ALL features enabled by default (`Full Experience`).
-//! - Gives low-RAM / battery-conscious users a 1-click **Ultra-Lite Mode** or granular
-//!   per-module switches that take effect immediately, release RAM/GPU buffers, and remain OFF
-//!   permanently across restarts until explicitly re-enabled.
+//! - Preserves ALL 13 features enabled by default (`Full Experience`).
+//! - Gives low-RAM / battery-conscious users a 1-click **Ultra-Lite Mode** or 13 granular
+//!   per-feature switches organized across Graphics/Fonts, Audio Processing, and Optional Modules.
+//! - Toggling any switch takes effect immediately ("tắt là tắt, không chạy ngầm"),
+//!   cancels background tasks, releases RAM/GPU buffers, and persists across restarts.
 
 use egui::{pos2, vec2, Color32, CornerRadius, Sense, Ui};
 
 use crate::config::{AppConfig, ArtworkMode};
 use crate::i18n::{perf_custom_status_label, tr};
 use crate::ui::settings_view::{section_card, setting_toggle_row, SettingsAction};
-use crate::ui::theme::{semibold, with_alpha, GREEN_GO, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::ui::theme::{regular, semibold, with_alpha, GREEN_GO, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::ui::widgets::{card_divider, chip_toggle, pill_button};
+
+fn feature_switch_row(
+    ui: &mut Ui,
+    action: &mut SettingsAction,
+    id_salt: &str,
+    title: &str,
+    subtitle: &str,
+    value: &mut bool,
+    accent: Color32,
+) {
+    if setting_toggle_row(ui, id_salt, title, subtitle, value, accent) {
+        action.features_changed = true;
+        action.trim_ram_now = !*value;
+        action.config_changed = true;
+    }
+}
 
 pub fn render_performance_tab(
     ui: &mut Ui,
@@ -71,20 +88,17 @@ pub fn render_performance_tab(
         });
     });
 
-    // ── Card 2: Direct RAM & GPU Memory Savers ───────────────────────────────
+    // ── Card 2: Graphics, Artwork & Font Memory ──────────────────────────────
     section_card(ui, s.perf_visual_card_title, s.perf_visual_card_sub, |ui| {
-        if setting_toggle_row(
+        feature_switch_row(
             ui,
+            action,
             "perf_backdrop_effects",
             s.perf_backdrop_title,
             s.perf_backdrop_sub,
             &mut config.enable_backdrop_effects,
             accent,
-        ) {
-            action.features_changed = true;
-            action.trim_ram_now = !config.enable_backdrop_effects;
-            action.config_changed = true;
-        }
+        );
 
         card_divider(ui);
 
@@ -97,7 +111,7 @@ pub fn render_performance_tab(
         ui.add(
             egui::Label::new(
                 egui::RichText::new(s.perf_artwork_sub)
-                    .font(crate::ui::theme::regular(12.0))
+                    .font(regular(12.0))
                     .color(TEXT_SECONDARY),
             )
             .wrap(),
@@ -119,77 +133,136 @@ pub fn render_performance_tab(
 
         card_divider(ui);
 
-        if setting_toggle_row(
+        feature_switch_row(
             ui,
+            action,
             "perf_cjk_fonts",
             s.perf_cjk_title,
             s.perf_cjk_sub,
             &mut config.enable_cjk_fonts,
             accent,
-        ) {
-            action.features_changed = true;
-            action.trim_ram_now = !config.enable_cjk_fonts;
-            action.config_changed = true;
-        }
+        );
     });
 
-    // ── Card 3: Optional Feature Modules (Hide UI & Free Buffers) ───────────
-    section_card(ui, s.perf_modules_card_title, s.perf_modules_card_sub, |ui| {
-        if setting_toggle_row(
+    // ── Card 3: Audio Processing Modules (Fully Independent) ─────────────────
+    section_card(ui, s.perf_audio_card_title, s.perf_audio_card_sub, |ui| {
+        feature_switch_row(
             ui,
+            action,
+            "perf_eq",
+            s.perf_eq_title,
+            s.perf_eq_sub,
+            &mut config.enable_eq,
+            accent,
+        );
+
+        card_divider(ui);
+
+        feature_switch_row(
+            ui,
+            action,
+            "perf_speed_pitch",
+            s.perf_speed_pitch_title,
+            s.perf_speed_pitch_sub,
+            &mut config.enable_speed_pitch,
+            accent,
+        );
+
+        card_divider(ui);
+
+        feature_switch_row(
+            ui,
+            action,
+            "perf_transitions",
+            s.perf_transitions_title,
+            s.perf_transitions_sub,
+            &mut config.enable_transitions,
+            accent,
+        );
+
+        card_divider(ui);
+
+        feature_switch_row(
+            ui,
+            action,
+            "perf_normalization",
+            s.perf_norm_title,
+            s.perf_norm_sub,
+            &mut config.enable_normalization,
+            accent,
+        );
+    });
+
+    // ── Card 4: Optional App Modules (Hide UI, Stop Tasks & Free Buffers) ────
+    section_card(ui, s.perf_modules_card_title, s.perf_modules_card_sub, |ui| {
+        feature_switch_row(
+            ui,
+            action,
             "perf_discover",
             s.perf_discover_title,
             s.perf_discover_sub,
             &mut config.enable_discover,
             accent,
-        ) {
-            action.features_changed = true;
-            action.trim_ram_now = !config.enable_discover;
-            action.config_changed = true;
-        }
+        );
 
         card_divider(ui);
 
-        if setting_toggle_row(
+        feature_switch_row(
             ui,
+            action,
+            "perf_radio",
+            s.perf_radio_title,
+            s.perf_radio_sub,
+            &mut config.enable_radio,
+            accent,
+        );
+
+        card_divider(ui);
+
+        feature_switch_row(
+            ui,
+            action,
             "perf_lyrics",
             s.perf_lyrics_title,
             s.perf_lyrics_sub,
             &mut config.enable_lyrics,
             accent,
-        ) {
-            action.features_changed = true;
-            action.trim_ram_now = !config.enable_lyrics;
-            action.config_changed = true;
-        }
+        );
 
         card_divider(ui);
 
-        if setting_toggle_row(
+        feature_switch_row(
             ui,
-            "perf_dsp",
-            s.perf_dsp_title,
-            s.perf_dsp_sub,
-            &mut config.enable_dsp,
+            action,
+            "perf_miniplayer",
+            s.perf_miniplayer_title,
+            s.perf_miniplayer_sub,
+            &mut config.enable_miniplayer,
             accent,
-        ) {
-            action.features_changed = true;
-            action.trim_ram_now = !config.enable_dsp;
-            action.config_changed = true;
-        }
+        );
 
         card_divider(ui);
 
-        if setting_toggle_row(
+        feature_switch_row(
             ui,
-            "perf_mini_import",
-            s.perf_extras_title,
-            s.perf_extras_sub,
-            &mut config.enable_miniplayer_and_import,
+            action,
+            "perf_playlist_import",
+            s.perf_import_title,
+            s.perf_import_sub,
+            &mut config.enable_playlist_import,
             accent,
-        ) {
-            action.features_changed = true;
-            action.config_changed = true;
-        }
+        );
+
+        card_divider(ui);
+
+        feature_switch_row(
+            ui,
+            action,
+            "perf_wifi_cast",
+            s.perf_wifi_cast_title,
+            s.perf_wifi_cast_sub,
+            &mut config.enable_wifi_cast,
+            accent,
+        );
     });
 }

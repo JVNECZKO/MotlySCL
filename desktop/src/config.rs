@@ -67,6 +67,22 @@ pub enum ArtworkMode {
 impl ArtworkMode {
     pub const ALL: [Self; 3] = [Self::Full, Self::NowPlayingOnly, Self::Off];
 
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Full => 0,
+            Self::NowPlayingOnly => 1,
+            Self::Off => 2,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::NowPlayingOnly,
+            2 => Self::Off,
+            _ => Self::Full,
+        }
+    }
+
     pub fn label(self, lang: Language) -> &'static str {
         match (lang, self) {
             (Language::English, Self::Full) => "Full (All Lists)",
@@ -339,13 +355,42 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub enable_cjk_fonts: bool,
     #[serde(default = "default_true")]
+    pub enable_eq: bool,
+    #[serde(default = "default_true")]
+    pub enable_speed_pitch: bool,
+    #[serde(default = "default_true")]
+    pub enable_transitions: bool,
+    #[serde(default = "default_true")]
+    pub enable_normalization: bool,
+    #[serde(default = "default_true")]
     pub enable_discover: bool,
+    #[serde(default = "default_true")]
+    pub enable_radio: bool,
     #[serde(default = "default_true")]
     pub enable_lyrics: bool,
     #[serde(default = "default_true")]
-    pub enable_dsp: bool,
+    pub enable_miniplayer: bool,
     #[serde(default = "default_true")]
-    pub enable_miniplayer_and_import: bool,
+    pub enable_playlist_import: bool,
+    #[serde(default = "default_true")]
+    pub enable_wifi_cast: bool,
+}
+
+pub const PERF_FEATURE_COUNT: usize = 13;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LegacyFeatureFlags {
+    enable_dsp: Option<bool>,
+    enable_miniplayer_and_import: Option<bool>,
+    enable_discover: Option<bool>,
+    enable_eq: Option<bool>,
+    enable_speed_pitch: Option<bool>,
+    enable_transitions: Option<bool>,
+    enable_normalization: Option<bool>,
+    enable_radio: Option<bool>,
+    enable_miniplayer: Option<bool>,
+    enable_playlist_import: Option<bool>,
 }
 
 impl AppConfig {
@@ -353,20 +398,32 @@ impl AppConfig {
         self.enable_backdrop_effects = false;
         self.artwork_mode = ArtworkMode::NowPlayingOnly;
         self.enable_cjk_fonts = false;
+        self.enable_eq = false;
+        self.enable_speed_pitch = false;
+        self.enable_transitions = false;
+        self.enable_normalization = false;
         self.enable_discover = false;
+        self.enable_radio = false;
         self.enable_lyrics = false;
-        self.enable_dsp = false;
-        self.enable_miniplayer_and_import = false;
+        self.enable_miniplayer = false;
+        self.enable_playlist_import = false;
+        self.enable_wifi_cast = false;
     }
 
     pub fn restore_all_features(&mut self) {
         self.enable_backdrop_effects = true;
         self.artwork_mode = ArtworkMode::Full;
         self.enable_cjk_fonts = true;
+        self.enable_eq = true;
+        self.enable_speed_pitch = true;
+        self.enable_transitions = true;
+        self.enable_normalization = true;
         self.enable_discover = true;
+        self.enable_radio = true;
         self.enable_lyrics = true;
-        self.enable_dsp = true;
-        self.enable_miniplayer_and_import = true;
+        self.enable_miniplayer = true;
+        self.enable_playlist_import = true;
+        self.enable_wifi_cast = true;
     }
 
     pub fn disabled_feature_count(&self) -> usize {
@@ -374,10 +431,16 @@ impl AppConfig {
             !self.enable_backdrop_effects,
             self.artwork_mode != ArtworkMode::Full,
             !self.enable_cjk_fonts,
+            !self.enable_eq,
+            !self.enable_speed_pitch,
+            !self.enable_transitions,
+            !self.enable_normalization,
             !self.enable_discover,
+            !self.enable_radio,
             !self.enable_lyrics,
-            !self.enable_dsp,
-            !self.enable_miniplayer_and_import,
+            !self.enable_miniplayer,
+            !self.enable_playlist_import,
+            !self.enable_wifi_cast,
         ]
         .into_iter()
         .filter(|&off| off)
@@ -385,7 +448,7 @@ impl AppConfig {
     }
 
     pub fn is_ultra_lite(&self) -> bool {
-        self.disabled_feature_count() == 7
+        self.disabled_feature_count() == PERF_FEATURE_COUNT
     }
 }
 
@@ -424,10 +487,16 @@ impl Default for AppConfig {
             enable_backdrop_effects: true,
             artwork_mode: ArtworkMode::Full,
             enable_cjk_fonts: true,
+            enable_eq: true,
+            enable_speed_pitch: true,
+            enable_transitions: true,
+            enable_normalization: true,
             enable_discover: true,
+            enable_radio: true,
             enable_lyrics: true,
-            enable_dsp: true,
-            enable_miniplayer_and_import: true,
+            enable_miniplayer: true,
+            enable_playlist_import: true,
+            enable_wifi_cast: true,
         }
     }
 }
@@ -591,6 +660,38 @@ fn protect_optional_secret(
 }
 
 impl AppConfig {
+    pub fn parse_from_str(raw: &str) -> Result<Self, serde_json::Error> {
+        let mut cfg = serde_json::from_str::<Self>(raw)?;
+        if let Ok(legacy) = serde_json::from_str::<LegacyFeatureFlags>(raw) {
+            if legacy.enable_dsp == Some(false) {
+                if legacy.enable_eq.is_none() {
+                    cfg.enable_eq = false;
+                }
+                if legacy.enable_speed_pitch.is_none() {
+                    cfg.enable_speed_pitch = false;
+                }
+                if legacy.enable_transitions.is_none() {
+                    cfg.enable_transitions = false;
+                }
+                if legacy.enable_normalization.is_none() {
+                    cfg.enable_normalization = false;
+                }
+            }
+            if legacy.enable_discover == Some(false) && legacy.enable_radio.is_none() {
+                cfg.enable_radio = false;
+            }
+            if legacy.enable_miniplayer_and_import == Some(false) {
+                if legacy.enable_miniplayer.is_none() {
+                    cfg.enable_miniplayer = false;
+                }
+                if legacy.enable_playlist_import.is_none() {
+                    cfg.enable_playlist_import = false;
+                }
+            }
+        }
+        Ok(cfg)
+    }
+
     pub fn load_from(path: &Path) -> Self {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
@@ -598,7 +699,7 @@ impl AppConfig {
         // Strip a UTF-8 BOM: Notepad/manual edits add one and it made the
         // whole config parse-fail back to defaults.
         let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-        match serde_json::from_str::<Self>(raw) {
+        match Self::parse_from_str(raw) {
             Ok(cfg) => Self::hydrate(cfg, path),
             Err(_) => {
                 // Keep the damaged file for manual recovery; parsing it to
@@ -1078,10 +1179,16 @@ mod tests {
         assert!(recovered.enable_backdrop_effects);
         assert_eq!(recovered.artwork_mode, ArtworkMode::Full);
         assert!(recovered.enable_cjk_fonts);
+        assert!(recovered.enable_eq);
+        assert!(recovered.enable_speed_pitch);
+        assert!(recovered.enable_transitions);
+        assert!(recovered.enable_normalization);
         assert!(recovered.enable_discover);
+        assert!(recovered.enable_radio);
         assert!(recovered.enable_lyrics);
-        assert!(recovered.enable_dsp);
-        assert!(recovered.enable_miniplayer_and_import);
+        assert!(recovered.enable_miniplayer);
+        assert!(recovered.enable_playlist_import);
+        assert!(recovered.enable_wifi_cast);
         assert_eq!(recovered.disabled_feature_count(), 0);
 
         let _ = fs::remove_dir_all(&dir);
@@ -1101,19 +1208,61 @@ mod tests {
         cfg.apply_ultra_lite();
         cfg.artwork_mode = ArtworkMode::Off;
         assert!(cfg.is_ultra_lite());
+        assert_eq!(cfg.disabled_feature_count(), PERF_FEATURE_COUNT);
         cfg.save_to(&path).expect("save_to must succeed");
 
         let reloaded = AppConfig::load_from(&path);
         assert!(!reloaded.enable_backdrop_effects);
         assert_eq!(reloaded.artwork_mode, ArtworkMode::Off);
         assert!(!reloaded.enable_cjk_fonts);
+        assert!(!reloaded.enable_eq);
+        assert!(!reloaded.enable_speed_pitch);
+        assert!(!reloaded.enable_transitions);
+        assert!(!reloaded.enable_normalization);
         assert!(!reloaded.enable_discover);
+        assert!(!reloaded.enable_radio);
         assert!(!reloaded.enable_lyrics);
-        assert!(!reloaded.enable_dsp);
-        assert!(!reloaded.enable_miniplayer_and_import);
+        assert!(!reloaded.enable_miniplayer);
+        assert!(!reloaded.enable_playlist_import);
+        assert!(!reloaded.enable_wifi_cast);
         assert!(reloaded.is_ultra_lite());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_bundled_feature_flags_migrate_to_granular_flags() {
+        let json = r#"{
+            "enable_dsp": false,
+            "enable_discover": false,
+            "enable_miniplayer_and_import": false,
+            "enable_transitions": true
+        }"#;
+        let cfg = AppConfig::parse_from_str(json).expect("legacy JSON must parse");
+        assert!(!cfg.enable_eq);
+        assert!(!cfg.enable_speed_pitch);
+        assert!(cfg.enable_transitions, "explicit granular flag overrides legacy enable_dsp");
+        assert!(!cfg.enable_normalization);
+        assert!(!cfg.enable_discover);
+        assert!(!cfg.enable_radio);
+        assert!(!cfg.enable_miniplayer);
+        assert!(!cfg.enable_playlist_import);
+        assert!(cfg.enable_lyrics);
+    }
+
+    #[test]
+    fn granular_audio_toggles_allow_eq_off_with_automix_on() {
+        let cfg = AppConfig {
+            enable_eq: false,
+            enable_transitions: true,
+            ..AppConfig::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        let parsed = AppConfig::parse_from_str(&json).unwrap();
+        assert!(!parsed.enable_eq);
+        assert!(parsed.enable_transitions);
+        assert_eq!(parsed.disabled_feature_count(), 1);
+        assert!(!parsed.is_ultra_lite());
     }
 
     #[test]
