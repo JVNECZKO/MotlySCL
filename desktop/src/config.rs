@@ -374,9 +374,15 @@ pub struct AppConfig {
     pub enable_playlist_import: bool,
     #[serde(default = "default_true")]
     pub enable_wifi_cast: bool,
+    #[serde(default = "default_true")]
+    pub enable_discord_rpc: bool,
+
+    // Discord Rich Presence
+    #[serde(default)]
+    pub discord_client_id: Option<String>,
 }
 
-pub const PERF_FEATURE_COUNT: usize = 13;
+pub const PERF_FEATURE_COUNT: usize = 14;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -408,6 +414,7 @@ impl AppConfig {
         self.enable_miniplayer = false;
         self.enable_playlist_import = false;
         self.enable_wifi_cast = false;
+        self.enable_discord_rpc = false;
     }
 
     pub fn restore_all_features(&mut self) {
@@ -424,6 +431,7 @@ impl AppConfig {
         self.enable_miniplayer = true;
         self.enable_playlist_import = true;
         self.enable_wifi_cast = true;
+        self.enable_discord_rpc = true;
     }
 
     pub fn disabled_feature_count(&self) -> usize {
@@ -441,6 +449,7 @@ impl AppConfig {
             !self.enable_miniplayer,
             !self.enable_playlist_import,
             !self.enable_wifi_cast,
+            !self.enable_discord_rpc,
         ]
         .into_iter()
         .filter(|&off| off)
@@ -497,7 +506,18 @@ impl Default for AppConfig {
             enable_miniplayer: true,
             enable_playlist_import: true,
             enable_wifi_cast: true,
+            enable_discord_rpc: true,
+            discord_client_id: None,
         }
+    }
+}
+
+pub fn normalize_discord_client_id(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if crate::presence::discord::is_valid_client_id(t) {
+        Some(t.to_string())
+    } else {
+        None
     }
 }
 
@@ -908,6 +928,10 @@ impl AppConfig {
             .oauth_api_host
             .as_deref()
             .and_then(normalize_oauth_api_host);
+        cfg.discord_client_id = cfg
+            .discord_client_id
+            .as_deref()
+            .and_then(normalize_discord_client_id);
         cfg.volume = if cfg.volume.is_finite() {
             cfg.volume.clamp(0.0, 1.0)
         } else {
@@ -1459,6 +1483,7 @@ mod tests {
         assert!(recovered.enable_miniplayer);
         assert!(recovered.enable_playlist_import);
         assert!(recovered.enable_wifi_cast);
+        assert!(recovered.enable_discord_rpc);
         assert_eq!(recovered.disabled_feature_count(), 0);
 
         let _ = fs::remove_dir_all(&dir);
@@ -1495,7 +1520,18 @@ mod tests {
         assert!(!reloaded.enable_miniplayer);
         assert!(!reloaded.enable_playlist_import);
         assert!(!reloaded.enable_wifi_cast);
+        assert!(!reloaded.enable_discord_rpc);
         assert!(reloaded.is_ultra_lite());
+
+        let id_22 = "1234567890123456789012";
+        assert_eq!(normalize_discord_client_id(id_22).as_deref(), Some(id_22));
+        let rpc_cfg = AppConfig {
+            discord_client_id: Some("1579086432742678710".to_string()),
+            ..AppConfig::default()
+        };
+        rpc_cfg.save_to(&path).expect("save discord id");
+        let loaded_rpc = AppConfig::load_from(&path);
+        assert_eq!(loaded_rpc.discord_client_id.as_deref(), Some("1579086432742678710"));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -19,6 +19,7 @@ use crate::i18n::{
     tr, transition_duration_label, Language,
 };
 use crate::models::{LoginBrowserTab, SettingsTab, User};
+use crate::presence::discord::DEFAULT_DISCORD_APP_ID;
 use crate::ui::icons::{paint_brand_mark, paint_lucide, LUCIDE_REFRESH, LUCIDE_SPEAKER};
 use crate::ui::login_view::{render_account_login_card, LoginViewProps};
 use crate::ui::performance_view::render_performance_tab;
@@ -46,6 +47,7 @@ pub struct SettingsViewProps<'a> {
     pub oauth_waiting_url: Option<&'a str>,
     pub oauth_waiting_host: Option<&'a str>,
     pub has_session_auth: bool,
+    pub discord_id_input: &'a mut String,
     pub cfg_path: &'a str,
     pub cache_path: &'a str,
     pub crash_log_path: &'a str,
@@ -88,6 +90,8 @@ pub struct SettingsAction {
     pub trim_ram_now: bool,
     pub ultra_lite_toast: bool,
     pub features_restored_toast: bool,
+    pub save_discord_id: bool,
+    pub reset_discord_id: bool,
 }
 
 pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> SettingsAction {
@@ -207,6 +211,7 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
                     props.oauth_waiting_url,
                     props.oauth_waiting_host,
                     props.has_session_auth,
+                    props.discord_id_input,
                     props.accent,
                     props.time,
                 ),
@@ -1131,6 +1136,109 @@ fn render_storage_tab(
     });
 }
 
+fn framed_text_input(
+    ui: &mut Ui,
+    id_salt: &str,
+    buf: &mut String,
+    hint: &str,
+    password: bool,
+    width: f32,
+    accent: Color32,
+) -> egui::Response {
+    let (rect, click) = ui.allocate_exact_size(vec2(width.max(140.0), 34.0), Sense::click());
+    let click = click.on_hover_cursor(CursorIcon::Text);
+    let tid = Id::new(id_salt);
+    let focused = ui.ctx().memory(|m| m.has_focus(tid));
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(8),
+        glass(if focused { 0.11 } else { 0.065 }),
+    );
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(
+            1.0_f32,
+            if focused {
+                with_alpha(accent, 0.72)
+            } else {
+                glass(0.10)
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let inner = rect.shrink2(vec2(10.0, 5.0));
+    let edit = ui.put(
+        inner,
+        egui::TextEdit::singleline(buf)
+            .id(tid)
+            .frame(false)
+            .password(password)
+            .font(regular(13.0))
+            .hint_text(
+                egui::RichText::new(hint)
+                    .font(regular(13.0))
+                    .color(TEXT_MUTED),
+            ),
+    );
+    if click.clicked() {
+        edit.request_focus();
+    }
+    edit
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_discord_card(
+    ui: &mut Ui,
+    action: &mut SettingsAction,
+    config: &mut AppConfig,
+    discord_id_input: &mut String,
+    accent: Color32,
+) {
+    let s = tr(config.language);
+    section_card(ui, s.discord_card_title, s.discord_card_sub, |ui| {
+        if setting_toggle_row(
+            ui,
+            "settings_discord_rpc",
+            s.discord_enable_title,
+            s.discord_enable_sub,
+            &mut config.enable_discord_rpc,
+            accent,
+        ) {
+            action.features_changed = true;
+            action.config_changed = true;
+        }
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new(s.discord_appid_label)
+                .font(regular(12.0))
+                .color(TEXT_MUTED),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let box_w = (ui.available_width() - 180.0).max(160.0);
+            let edit = framed_text_input(
+                ui,
+                "discord_client_id_input",
+                discord_id_input,
+                DEFAULT_DISCORD_APP_ID,
+                false,
+                box_w,
+                accent,
+            );
+            let submitted = pill_button(ui, s.discord_save_id_btn, true, accent).clicked()
+                || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if submitted {
+                action.save_discord_id = true;
+            }
+            if pill_button(ui, s.discord_reset_id_btn, false, accent).clicked() {
+                action.reset_discord_id = true;
+            }
+        });
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_account_tab(
     ui: &mut Ui,
@@ -1145,6 +1253,7 @@ fn render_account_tab(
     oauth_waiting_url: Option<&str>,
     oauth_waiting_host: Option<&str>,
     has_session_auth: bool,
+    discord_id_input: &mut String,
     accent: Color32,
     time: f64,
 ) {
@@ -1170,6 +1279,8 @@ fn render_account_tab(
             time,
         },
     );
+
+    render_discord_card(ui, action, config, discord_id_input, accent);
 
     section_card(ui, s.tray_card_title, s.tray_card_sub, |ui| {
         if setting_toggle_row(

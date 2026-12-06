@@ -266,5 +266,17 @@ pub fn render_performance_tab(
             &mut config.enable_wifi_cast,
             accent,
         );
+
+        card_divider(ui);
+
+        feature_switch_row(
+            ui,
+            action,
+            "perf_discord_rpc",
+            s.perf_discord_title,
+            s.perf_discord_sub,
+            &mut config.enable_discord_rpc,
+            accent,
+        );
     });
 }
