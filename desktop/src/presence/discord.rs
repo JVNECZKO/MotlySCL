@@ -38,6 +38,31 @@ pub struct PresenceSnapshot {
     pub position_secs: f64,
     pub is_preview: bool,
     pub artwork_off: bool,
+    pub captured_at: Option<std::time::Instant>,
+}
+
+impl PresenceSnapshot {
+    pub fn projected_position_secs(&self, now: std::time::Instant) -> f64 {
+        let base = self.position_secs.max(0.0);
+        let projected = match (self.is_playing, self.captured_at) {
+            (true, Some(at)) => base + now.saturating_duration_since(at).as_secs_f64(),
+            _ => base,
+        };
+        if let Some(track) = self.track.as_ref() {
+            let dur = track.duration_ms as f64 / 1000.0;
+            if dur > 0.0 {
+                return projected.clamp(0.0, dur);
+            }
+        }
+        projected
+    }
+
+    pub fn materialized_at(&self, now: std::time::Instant) -> Self {
+        let mut out = self.clone();
+        out.position_secs = self.projected_position_secs(now);
+        out.captured_at = Some(now);
+        out
+    }
 }
 
 #[derive(Debug)]
@@ -112,10 +137,14 @@ fn sanitize_text(raw: &str, max_bytes: usize) -> Option<String> {
 
 fn sanitize_http_url(raw: Option<&str>, max_bytes: usize) -> Option<String> {
     let url = raw?.trim();
-    if url.len() > max_bytes || !(url.starts_with("https://") || url.starts_with("http://")) {
+    if url.len() > max_bytes || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
-    if url.chars().any(char::is_whitespace) {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() {
         return None;
     }
     Some(url.to_string())
@@ -222,12 +251,12 @@ pub fn build_set_activity_payload(
 }
 
 /// Logical equality check comparing the projected playback position at `now` so
-/// seeking backward/forward to a previously visited timestamp still refreshes Discord.
+/// seeking backward/forward refreshes Discord without false-positive periodic ticks.
 fn snapshot_equivalent(
     prev: &PresenceSnapshot,
-    prev_at: tokio::time::Instant,
+    prev_at: std::time::Instant,
     next: &PresenceSnapshot,
-    now: tokio::time::Instant,
+    now: std::time::Instant,
 ) -> bool {
     if prev.track != next.track
         || prev.is_playing != next.is_playing
@@ -236,12 +265,13 @@ fn snapshot_equivalent(
     {
         return false;
     }
-    let projected = if prev.is_playing {
+    let prev_projected = if prev.is_playing {
         prev.position_secs + now.saturating_duration_since(prev_at).as_secs_f64()
     } else {
         prev.position_secs
     };
-    (projected - next.position_secs).abs() < 2.0
+    let next_pos = next.projected_position_secs(now);
+    (prev_projected - next_pos).abs() < 2.0
 }
 
 fn encode_frame(opcode: u32, payload: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -411,28 +441,32 @@ async fn close_ipc_writer<W: AsyncWrite + Unpin>(
     let _ = tokio::time::timeout(SHUTDOWN_IO_TIMEOUT, writer.shutdown()).await;
 }
 
+fn apply_worker_cmd(
+    cmd: DiscordCmd,
+    latest_snapshot: &mut PresenceSnapshot,
+    new_client_id: &mut Option<String>,
+) -> Option<Option<oneshot::Sender<()>>> {
+    match cmd {
+        DiscordCmd::Update(next) => {
+            *latest_snapshot = next;
+            None
+        }
+        DiscordCmd::SetClientId(id) => {
+            *new_client_id = Some(id);
+            None
+        }
+        DiscordCmd::Shutdown(ack) => Some(ack),
+    }
+}
+
 fn drain_coalesced(
     rx: &mut mpsc::Receiver<DiscordCmd>,
     latest_snapshot: &mut PresenceSnapshot,
-    last_sent_at: tokio::time::Instant,
-    snapshot_dirty: &mut bool,
     new_client_id: &mut Option<String>,
 ) -> Option<Option<oneshot::Sender<()>>> {
-    let now = tokio::time::Instant::now();
     while let Ok(cmd) = rx.try_recv() {
-        match cmd {
-            DiscordCmd::Update(next) => {
-                if !snapshot_equivalent(latest_snapshot, last_sent_at, &next, now) {
-                    *snapshot_dirty = true;
-                }
-                *latest_snapshot = next;
-            }
-            DiscordCmd::SetClientId(id) => {
-                *new_client_id = Some(id);
-            }
-            DiscordCmd::Shutdown(ack) => {
-                return Some(ack);
-            }
+        if let Some(ack) = apply_worker_cmd(cmd, latest_snapshot, new_client_id) {
+            return Some(ack);
         }
     }
     None
@@ -448,7 +482,7 @@ async fn run_connected_session(
     let pid = std::process::id();
     let (mut reader, mut writer) = tokio::io::split(stream);
     let mut activity_active = false;
-    let mut last_sent_at = tokio::time::Instant::now();
+    let mut last_sent: Option<(PresenceSnapshot, std::time::Instant)> = None;
     let mut paused_deadline = if snapshot.track.is_some() && !snapshot.is_playing {
         Some(tokio::time::Instant::now() + PAUSE_IDLE_CLEAR_AFTER)
     } else {
@@ -456,15 +490,17 @@ async fn run_connected_session(
     };
 
     if snapshot.track.is_some() {
+        let now = std::time::Instant::now();
+        let live = snapshot.materialized_at(now);
         *nonce = nonce.wrapping_add(1);
-        let payload = build_set_activity_payload(snapshot, current_unix_secs(), pid, *nonce);
+        let payload = build_set_activity_payload(&live, current_unix_secs(), pid, *nonce);
         if write_frame(&mut writer, OP_FRAME, &payload, IPC_IO_TIMEOUT)
             .await
             .is_err()
         {
             return SessionOutcome::Disconnected;
         }
-        last_sent_at = tokio::time::Instant::now();
+        last_sent = Some((live, now));
         activity_active = true;
     }
 
@@ -484,28 +520,10 @@ async fn run_connected_session(
                     return SessionOutcome::Shutdown(None);
                 };
 
-                let mut dirty = false;
                 let mut pending_id = None;
-                let mut shutdown_ack = None;
-                let now = tokio::time::Instant::now();
-                match cmd {
-                    DiscordCmd::Update(next) => {
-                        if !snapshot_equivalent(snapshot, last_sent_at, &next, now) {
-                            dirty = true;
-                        }
-                        *snapshot = next;
-                    }
-                    DiscordCmd::SetClientId(id) => pending_id = Some(id),
-                    DiscordCmd::Shutdown(ack) => shutdown_ack = Some(ack),
-                }
+                let mut shutdown_ack = apply_worker_cmd(cmd, snapshot, &mut pending_id);
                 if shutdown_ack.is_none() {
-                    shutdown_ack = drain_coalesced(
-                        rx,
-                        snapshot,
-                        last_sent_at,
-                        &mut dirty,
-                        &mut pending_id,
-                    );
+                    shutdown_ack = drain_coalesced(rx, snapshot, &mut pending_id);
                 }
 
                 if let Some(ack) = shutdown_ack {
@@ -521,6 +539,12 @@ async fn run_connected_session(
                     }
                 }
 
+                let now = std::time::Instant::now();
+                let dirty = match &last_sent {
+                    Some((prev, prev_at)) => !snapshot_equivalent(prev, *prev_at, snapshot, now),
+                    None => snapshot.track.is_some(),
+                };
+
                 if dirty {
                     paused_deadline = if snapshot.track.is_some() && !snapshot.is_playing {
                         Some(tokio::time::Instant::now() + PAUSE_IDLE_CLEAR_AFTER)
@@ -529,16 +553,21 @@ async fn run_connected_session(
                     };
 
                     if snapshot.track.is_some() || activity_active {
+                        let live = snapshot.materialized_at(now);
                         *nonce = nonce.wrapping_add(1);
-                        let payload = build_set_activity_payload(snapshot, current_unix_secs(), pid, *nonce);
+                        let payload = build_set_activity_payload(&live, current_unix_secs(), pid, *nonce);
                         if write_frame(&mut writer, OP_FRAME, &payload, IPC_IO_TIMEOUT)
                             .await
                             .is_err()
                         {
                             return SessionOutcome::Disconnected;
                         }
-                        last_sent_at = tokio::time::Instant::now();
-                        activity_active = snapshot.track.is_some();
+                        activity_active = live.track.is_some();
+                        last_sent = if activity_active {
+                            Some((live, now))
+                        } else {
+                            None
+                        };
                         if !activity_active {
                             // Disconnect gracefully when playback is fully cleared to release socket FD.
                             close_ipc_writer(&mut writer, pid, false).await;
@@ -594,52 +623,54 @@ pub async fn run_discord_worker(
     let mut snapshot = initial_snapshot;
     let mut backoff_idx = 0usize;
     let mut nonce = 0u64;
-    let mut dormant_after_idle = snapshot.track.is_none() || !snapshot.is_playing;
 
     loop {
-        if dormant_after_idle {
-            let Some(cmd) = rx.recv().await else {
-                break;
-            };
-            let mut dirty = false;
-            let mut pending_id = None;
-            let mut shutdown_ack = match cmd {
-                DiscordCmd::Update(next) => {
-                    snapshot = next;
-                    None
-                }
-                DiscordCmd::SetClientId(id) => {
-                    pending_id = Some(id);
-                    None
-                }
-                DiscordCmd::Shutdown(ack) => Some(ack),
-            };
-            if shutdown_ack.is_none() {
-                shutdown_ack = drain_coalesced(
-                    &mut rx,
-                    &mut snapshot,
-                    tokio::time::Instant::now(),
-                    &mut dirty,
-                    &mut pending_id,
-                );
-            }
-            if let Some(ack) = shutdown_ack {
-                if let Some(tx) = ack {
-                    let _ = tx.send(());
-                }
-                break;
-            }
-            if let Some(next_id) = pending_id {
-                app_id = next_id;
-            }
-            if snapshot.track.is_some() && snapshot.is_playing {
-                dormant_after_idle = false;
-                backoff_idx = 0;
-            }
-            continue;
+        if snapshot.track.is_none() || !snapshot.is_playing {
+            break;
         }
 
-        if let Some(stream) = connect_and_handshake(&app_id).await {
+        let stream_opt = 'connect: loop {
+            let connect_id = app_id.clone();
+            let connect_fut = connect_and_handshake(&connect_id);
+            tokio::pin!(connect_fut);
+
+            loop {
+                tokio::select! {
+                    biased;
+                    cmd = rx.recv() => {
+                        let Some(cmd) = cmd else {
+                            return;
+                        };
+                        let mut pending_id = None;
+                        let mut shutdown_ack = apply_worker_cmd(cmd, &mut snapshot, &mut pending_id);
+                        if shutdown_ack.is_none() {
+                            shutdown_ack = drain_coalesced(&mut rx, &mut snapshot, &mut pending_id);
+                        }
+                        if let Some(ack) = shutdown_ack {
+                            if let Some(tx) = ack {
+                                let _ = tx.send(());
+                            }
+                            return;
+                        }
+                        if let Some(next_id) = pending_id {
+                            if next_id != app_id {
+                                app_id = next_id;
+                                backoff_idx = 0;
+                                continue 'connect;
+                            }
+                        }
+                        if snapshot.track.is_none() || !snapshot.is_playing {
+                            return;
+                        }
+                    }
+                    stream = &mut connect_fut => {
+                        break 'connect stream;
+                    }
+                }
+            }
+        };
+
+        if let Some(stream) = stream_opt {
             backoff_idx = 0;
             match run_connected_session(stream, &mut rx, &mut app_id, &mut snapshot, &mut nonce)
                 .await
@@ -651,8 +682,7 @@ pub async fn run_discord_worker(
                     break;
                 }
                 SessionOutcome::IdleDisconnected => {
-                    dormant_after_idle = true;
-                    continue;
+                    break;
                 }
                 SessionOutcome::ReconnectImmediate => {
                     backoff_idx = 0;
@@ -661,16 +691,14 @@ pub async fn run_discord_worker(
                 SessionOutcome::Disconnected => {
                     // Fall through to smart backoff if still actively playing.
                     if snapshot.track.is_none() || !snapshot.is_playing {
-                        dormant_after_idle = true;
-                        continue;
+                        break;
                     }
                 }
             }
         }
 
         if snapshot.track.is_none() || !snapshot.is_playing {
-            dormant_after_idle = true;
-            continue;
+            break;
         }
 
         let wait_secs = RECONNECT_BACKOFF_SECS[backoff_idx.min(RECONNECT_BACKOFF_SECS.len() - 1)];
@@ -685,27 +713,10 @@ pub async fn run_discord_worker(
                     let Some(cmd) = cmd else {
                         return;
                     };
-                    let mut dirty = false;
                     let mut pending_id = None;
-                    let mut shutdown_ack = match cmd {
-                        DiscordCmd::Update(next) => {
-                            snapshot = next;
-                            None
-                        }
-                        DiscordCmd::SetClientId(id) => {
-                            pending_id = Some(id);
-                            None
-                        }
-                        DiscordCmd::Shutdown(ack) => Some(ack),
-                    };
+                    let mut shutdown_ack = apply_worker_cmd(cmd, &mut snapshot, &mut pending_id);
                     if shutdown_ack.is_none() {
-                        shutdown_ack = drain_coalesced(
-                            &mut rx,
-                            &mut snapshot,
-                            tokio::time::Instant::now(),
-                            &mut dirty,
-                            &mut pending_id,
-                        );
+                        shutdown_ack = drain_coalesced(&mut rx, &mut snapshot, &mut pending_id);
                     }
                     if let Some(ack) = shutdown_ack {
                         if let Some(tx) = ack {
@@ -721,8 +732,7 @@ pub async fn run_discord_worker(
                         }
                     }
                     if snapshot.track.is_none() || !snapshot.is_playing {
-                        dormant_after_idle = true;
-                        break;
+                        return;
                     }
                 }
                 _ = &mut sleep => {
@@ -787,6 +797,7 @@ mod tests {
             position_secs: 43.7,
             is_preview: false,
             artwork_off: false,
+            captured_at: None,
         };
         let payload = build_set_activity_payload(&snap, 1_700_000_100, 4242, 7);
         assert_eq!(payload["cmd"], "SET_ACTIVITY");
@@ -820,6 +831,7 @@ mod tests {
             position_secs: 30.0,
             is_preview: false,
             artwork_off: true,
+            captured_at: None,
         };
         let payload = build_set_activity_payload(&snap, 1_700_000_100, 11, 2);
         let act = &payload["args"]["activity"];
@@ -850,7 +862,7 @@ mod tests {
 
     #[test]
     fn snapshot_equivalent_detects_seek_back_to_start_after_playback() {
-        let t0 = tokio::time::Instant::now();
+        let t0 = std::time::Instant::now();
         let t_60s = t0 + Duration::from_secs(60);
         let prev = PresenceSnapshot {
             track: Some(sample_track()),
@@ -858,14 +870,82 @@ mod tests {
             position_secs: 0.0,
             is_preview: false,
             artwork_off: false,
+            captured_at: Some(t0),
         };
         let normal_advance = PresenceSnapshot {
             position_secs: 60.5,
+            captured_at: Some(t_60s),
             ..prev.clone()
         };
         assert!(snapshot_equivalent(&prev, t0, &normal_advance, t_60s));
 
         // Seeking back to 0.0s after 60s of playback must NOT be treated as equivalent.
-        assert!(!snapshot_equivalent(&prev, t0, &prev, t_60s));
+        let seeked_back = PresenceSnapshot {
+            position_secs: 0.0,
+            captured_at: Some(t_60s),
+            ..prev.clone()
+        };
+        assert!(!snapshot_equivalent(&prev, t0, &seeked_back, t_60s));
+    }
+
+    #[test]
+    fn snapshot_equivalent_ignores_repeated_periodic_updates_without_double_counting() {
+        let t0 = std::time::Instant::now();
+        let t_30s = t0 + Duration::from_secs(30);
+        let t_35s = t0 + Duration::from_secs(35);
+        let sent = PresenceSnapshot {
+            track: Some(sample_track()),
+            is_playing: true,
+            position_secs: 0.0,
+            is_preview: false,
+            artwork_off: false,
+            captured_at: Some(t0),
+        };
+        let u_30s = PresenceSnapshot {
+            position_secs: 30.2,
+            captured_at: Some(t_30s),
+            ..sent.clone()
+        };
+        let u_35s = PresenceSnapshot {
+            position_secs: 35.1,
+            captured_at: Some(t_35s),
+            ..sent.clone()
+        };
+        assert!(snapshot_equivalent(&sent, t0, &u_30s, t_30s));
+        assert!(snapshot_equivalent(&sent, t0, &u_35s, t_35s));
+    }
+
+    #[test]
+    fn projected_position_advances_for_late_reconnect_and_clamps() {
+        let t0 = std::time::Instant::now();
+        let playing = PresenceSnapshot {
+            track: Some(sample_track()), // duration_ms = 243_000 -> 243s
+            is_playing: true,
+            position_secs: 10.0,
+            is_preview: false,
+            artwork_off: false,
+            captured_at: Some(t0),
+        };
+        assert!((playing.projected_position_secs(t0 + Duration::from_secs(90)) - 100.0).abs() < 1e-6);
+        assert!((playing.projected_position_secs(t0 + Duration::from_secs(400)) - 243.0).abs() < 1e-6);
+
+        let paused = PresenceSnapshot {
+            is_playing: false,
+            ..playing
+        };
+        assert!((paused.projected_position_secs(t0 + Duration::from_secs(90)) - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sanitize_http_url_rejects_control_chars_and_empty_host() {
+        assert_eq!(sanitize_http_url(Some("https://"), 256), None);
+        assert_eq!(sanitize_http_url(Some("https:///path"), 256), None);
+        assert_eq!(sanitize_http_url(Some("https://foo\nbar"), 256), None);
+        assert_eq!(sanitize_http_url(Some("https://foo\x00bar"), 256), None);
+        assert_eq!(sanitize_http_url(Some("javascript:alert(1)"), 256), None);
+        assert_eq!(
+            sanitize_http_url(Some("  https://i1.sndcdn.com/artworks-1-t500x500.jpg  "), 256),
+            Some("https://i1.sndcdn.com/artworks-1-t500x500.jpg".to_string())
+        );
     }
 }
