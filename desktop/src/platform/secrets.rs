@@ -1,15 +1,35 @@
 //! Per-user encryption helpers for sensitive credentials persisted in `config.json`.
 //!
-//! On Windows, secrets are protected with Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`
-//! with `CRYPTPROTECT_UI_FORBIDDEN`) bound to the current Windows user account and encoded as
-//! `dpapi:v1:<base64>`.
+//! Credentials never touch `config.json` in plaintext. Each platform stores the
+//! secret in the OS credential store and keeps only an opaque slot reference in
+//! the JSON file:
+//!
+//! * Windows: DPAPI (`CryptProtectData` / `CryptUnprotectData` with
+//!   `CRYPTPROTECT_UI_FORBIDDEN`) bound to the current account, encoded as
+//!   `dpapi:v1:<base64>`.
+//! * Linux: Secret Service / libsecret keyring, encoded as
+//!   `secret-service:v1:<slot>`.
+//! * macOS: a ChaCha20-Poly1305 envelope (`local:v1:<base64>`) whose random key
+//!   lives in `secrets.key` (mode `0600`) next to `config.json`.
+//!
+//! The login Keychain is intentionally *not* used on macOS: every read and write
+//! of a Keychain item owned by an ad-hoc/unsigned build raises a system
+//! authorization dialog, and the app re-saves credentials on every config write,
+//! so the Keychain produced an endless stream of prompts. The local keystore
+//! keeps secrets out of `config.json` without any user interaction.
 
 pub const DPAPI_PREFIX: &str = "dpapi:v1:";
 const SECRET_SERVICE_PREFIX: &str = "secret-service:v1:";
+/// macOS: ChaCha20-Poly1305 envelope whose key lives in a `0600` file inside the
+/// app's config directory. Deliberately *not* the login Keychain — see the module
+/// docs in `platform/secrets.rs`.
+const LOCAL_PREFIX: &str = "local:v1:";
 
-/// Returns `true` when `value` already carries a Windows DPAPI envelope prefix.
+/// Returns `true` when `value` already carries a platform credential-store prefix.
 pub fn is_protected_secret(value: &str) -> bool {
-    value.starts_with(DPAPI_PREFIX) || value.starts_with(SECRET_SERVICE_PREFIX)
+    value.starts_with(DPAPI_PREFIX)
+        || value.starts_with(SECRET_SERVICE_PREFIX)
+        || value.starts_with(LOCAL_PREFIX)
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -181,9 +201,7 @@ mod imp {
             return unprotect_dpapi(b64);
         }
         if stored.starts_with(super::SECRET_SERVICE_PREFIX) {
-            return Err(
-                "Linux Secret Service secret cannot be decrypted on Windows".to_string(),
-            );
+            return Err("Linux Secret Service secret cannot be decrypted on Windows".to_string());
         }
         Ok(stored.to_string())
     }
@@ -328,7 +346,150 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::fs;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
+    use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
+    use ring::rand::{SecureRandom, SystemRandom};
+
+    use super::{decode_base64, encode_base64, DPAPI_PREFIX, LOCAL_PREFIX, SECRET_SERVICE_PREFIX};
+
+    const KEY_LEN: usize = 32;
+
+    /// `secrets.key` next to `config.json`; `MOTLY_SECRETS_KEY_PATH` overrides it
+    /// (used by tests and by portable installs that relocate the config directory).
+    fn key_path() -> PathBuf {
+        if let Some(custom) = std::env::var_os("MOTLY_SECRETS_KEY_PATH") {
+            return PathBuf::from(custom);
+        }
+        crate::config::secret_key_path()
+    }
+
+    fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create secrets directory: {e}"))?;
+            }
+        }
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true).mode(0o600);
+        let mut file = opts
+            .open(path)
+            .map_err(|e| format!("Failed to create {}: {e}", path.display()))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed to flush {}: {e}", path.display()))
+    }
+
+    fn load_key() -> Result<[u8; KEY_LEN], String> {
+        let path = key_path();
+        let bytes = fs::read(&path)
+            .map_err(|e| format!("Credential key {} is unavailable: {e}", path.display()))?;
+        if bytes.len() != KEY_LEN {
+            return Err(format!(
+                "Credential key {} is corrupt ({} bytes)",
+                path.display(),
+                bytes.len()
+            ));
+        }
+        let mut key = [0u8; KEY_LEN];
+        key.copy_from_slice(&bytes);
+        Ok(key)
+    }
+
+    fn load_or_create_key() -> Result<[u8; KEY_LEN], String> {
+        match load_key() {
+            Ok(key) => Ok(key),
+            Err(_) => {
+                let mut key = [0u8; KEY_LEN];
+                SystemRandom::new()
+                    .fill(&mut key)
+                    .map_err(|_| "System RNG is unavailable".to_string())?;
+                write_private(&key_path(), &key)?;
+                Ok(key)
+            }
+        }
+    }
+
+    fn sealing_key(key: &[u8]) -> Result<LessSafeKey, String> {
+        let unbound = UnboundKey::new(&CHACHA20_POLY1305, key)
+            .map_err(|_| "Invalid credential key length".to_string())?;
+        Ok(LessSafeKey::new(unbound))
+    }
+
+    /// Produces `nonce || ciphertext || tag`.
+    fn seal(key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        SystemRandom::new()
+            .fill(&mut nonce_bytes)
+            .map_err(|_| "System RNG is unavailable".to_string())?;
+        let mut out = plaintext.to_vec();
+        sealing_key(key)?
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce_bytes),
+                Aad::empty(),
+                &mut out,
+            )
+            .map_err(|_| "Could not encrypt credential".to_string())?;
+        let mut blob = Vec::with_capacity(NONCE_LEN + out.len());
+        blob.extend_from_slice(&nonce_bytes);
+        blob.extend_from_slice(&out);
+        Ok(blob)
+    }
+
+    fn open(key: &[u8], blob: &[u8]) -> Result<Vec<u8>, String> {
+        if blob.len() <= NONCE_LEN {
+            return Err("Encrypted credential is truncated".to_string());
+        }
+        let (nonce_bytes, ciphertext) = blob.split_at(NONCE_LEN);
+        let mut nonce = [0u8; NONCE_LEN];
+        nonce.copy_from_slice(nonce_bytes);
+        let mut buf = ciphertext.to_vec();
+        let plain = sealing_key(key)?
+            .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut buf)
+            .map_err(|_| "Could not decrypt credential (wrong key or tampered data)".to_string())?;
+        Ok(plain.to_vec())
+    }
+
+    pub fn protect_secret(_slot: &str, plaintext: &str) -> Result<String, String> {
+        if plaintext.is_empty() || super::is_protected_secret(plaintext) {
+            return Ok(plaintext.to_string());
+        }
+        let key = load_or_create_key()?;
+        let blob = seal(&key, plaintext.as_bytes())?;
+        Ok(format!("{LOCAL_PREFIX}{}", encode_base64(&blob)))
+    }
+
+    pub fn unprotect_secret(stored: &str) -> Result<String, String> {
+        if let Some(b64) = stored.strip_prefix(LOCAL_PREFIX) {
+            let blob = decode_base64(b64)?;
+            let key = load_key()?;
+            let plain = open(&key, &blob)?;
+            return String::from_utf8(plain)
+                .map_err(|e| format!("Decrypted credential is not valid UTF-8: {e}"));
+        }
+        if stored.starts_with(DPAPI_PREFIX) {
+            return Err("Windows DPAPI secret cannot be decrypted on macOS".to_string());
+        }
+        if stored.starts_with(SECRET_SERVICE_PREFIX) {
+            return Err("Linux Secret Service secret cannot be decrypted on macOS".to_string());
+        }
+        Ok(stored.to_string())
+    }
+
+    /// Nothing to purge outside `config.json`; the envelope disappears when the
+    /// config is rewritten without it.
+    pub fn delete_secret(_slot: &str) {}
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 mod imp {
     use super::is_protected_secret;
 
@@ -348,21 +509,23 @@ mod imp {
     pub fn delete_secret(_slot: &str) {}
 }
 
-/// Deletes any stored credential slot on the platform keyring (no-op on DPAPI-only targets).
+/// Deletes any stored credential slot on the platform credential store
+/// (no-op on DPAPI-only targets, where the ciphertext lives in the config file).
 #[allow(dead_code)]
 pub fn delete_secret(slot: &str) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     imp::delete_secret(slot);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = slot;
 }
 
-/// Encrypts `plaintext` for local persistence (`dpapi:v1:<base64>` on Windows).
+/// Encrypts `plaintext` for local persistence (`dpapi:v1:<base64>` on Windows,
+/// `secret-service:v1:<slot>` on Linux, `local:v1:<base64>` on macOS).
 pub fn protect_secret(slot: &str, plaintext: &str) -> Result<String, String> {
     imp::protect_secret(slot, plaintext)
 }
 
-/// Decrypts a persisted secret (`dpapi:v1:<base64>` on Windows) or returns legacy plaintext as-is.
+/// Decrypts a persisted secret or returns legacy plaintext as-is.
 pub fn unprotect_secret(stored: &str) -> Result<String, String> {
     imp::unprotect_secret(stored)
 }
@@ -399,12 +562,55 @@ mod tests {
     #[test]
     fn detects_dpapi_prefix_and_handles_legacy_plaintext() {
         assert!(is_protected_secret("dpapi:v1:AAAA"));
+        assert!(is_protected_secret("secret-service:v1:oauth_token"));
+        assert!(is_protected_secret("local:v1:AAAAAAAAAAAAAAAAAAAAAA=="));
         assert!(!is_protected_secret("2-raw-token"));
         assert_eq!(
             unprotect_secret("2-legacy-token").as_deref(),
             Ok("2-legacy-token")
         );
         assert!(unprotect_secret("dpapi:v1:not-valid-cipher!!!").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_local_keystore_roundtrip_without_os_prompts() {
+        let dir = std::env::temp_dir().join(format!("motly_key_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // SAFETY: single-threaded test process for this variable.
+        unsafe { std::env::set_var("MOTLY_SECRETS_KEY_PATH", dir.join("secrets.key")) };
+
+        let envelope = protect_secret("oauth_token", "2-secret-token").unwrap();
+        assert!(envelope.starts_with("local:v1:"));
+        assert!(!envelope.contains("2-secret-token"));
+        assert_eq!(unprotect_secret(&envelope).unwrap(), "2-secret-token");
+
+        // The key file must exist and be private.
+        let key_path = dir.join("secrets.key");
+        let meta = std::fs::metadata(&key_path).expect("key file must exist");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+
+        // A second envelope must use a fresh nonce, but still decrypt.
+        let again = protect_secret("oauth_token", "2-secret-token").unwrap();
+        assert_ne!(envelope, again);
+        assert_eq!(unprotect_secret(&again).unwrap(), "2-secret-token");
+
+        // Tampering must be rejected by the AEAD tag.
+        let mut bytes = envelope.into_bytes();
+        let last = bytes.len() - 2;
+        bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
+        assert!(unprotect_secret(&String::from_utf8(bytes).unwrap()).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        unsafe { std::env::remove_var("MOTLY_SECRETS_KEY_PATH") };
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_rejects_foreign_platform_envelopes() {
+        assert!(unprotect_secret("secret-service:v1:oauth_token").is_err());
+        assert!(unprotect_secret("dpapi:v1:AAAA").is_err());
     }
 
     #[cfg(target_os = "linux")]

@@ -25,6 +25,35 @@ impl Language {
     }
 }
 
+/// Rewrites a hard-coded shortcut hint for the current platform.
+///
+/// macOS uses ⌘ as the primary modifier, and the floating miniplayer moved to
+/// ⇧⌘M there because ⌘M is the standard `Window ▸ Minimize` item.
+pub fn keys(text: &str) -> String {
+    if !cfg!(target_os = "macos") {
+        return text.to_string();
+    }
+    text.replace("Ctrl + Left / Right", "⌘← / ⌘→")
+        .replace("Ctrl + Right", "⌘→")
+        .replace("Ctrl + Left", "⌘←")
+        .replace("Ctrl + M", "⇧⌘M")
+        .replace("Ctrl + V", "⌘V")
+        .replace("Ctrl + F", "⌘F")
+        .replace("Ctrl + + / - / 0", "⌘+ / ⌘- / ⌘0")
+        .replace("Ctrl + /", "⌘/")
+        .replace("Ctrl +", "⌘")
+}
+
+/// macOS calls the system tray a "menu bar", and users there expect the UI to
+/// say so. `cfg!` inside a `const fn` keeps the tables below as plain statics.
+const fn tray_word(other: &'static str, macos: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        macos
+    } else {
+        other
+    }
+}
+
 pub struct Strings {
     // Sidebar & Navigation
     pub nav_search: &'static str,
@@ -548,10 +577,19 @@ static ENGLISH_STRINGS: Strings = Strings {
     cache_sub: "Tracks stream through disk cache so RAM stays flat without buffering full audio files.",
     clear_cache_btn: "Clear Cache",
     cache_limit_title: "Maximum Disk Cache Limit (LRU)",
-    tray_card_title: "System Tray & Window Behavior",
+    tray_card_title: tray_word(
+        "System Tray & Window Behavior",
+        "Menu Bar & Window Behavior",
+    ),
     tray_card_sub: "Keep music playing in the background at near-zero CPU when closing the window.",
-    close_to_tray_title: "Minimize to System Tray on Close",
-    close_to_tray_sub: "Clicking the close button hides MotlySCL to the system tray instead of exiting.",
+    close_to_tray_title: tray_word(
+        "Minimize to System Tray on Close",
+        "Minimize to Menu Bar on Close",
+    ),
+    close_to_tray_sub: tray_word(
+        "Clicking the close button hides MotlySCL to the system tray instead of exiting.",
+        "Clicking the close button hides MotlySCL into the menu bar instead of exiting.",
+    ),
     about_desc: "Ultra-lightweight pure Native Rust SoundCloud client for Windows.",
     about_engine: "Engine: winit + glutin + egui_glow (OpenGL) + rodio/symphonia + rustls (zero Electron, zero WebView2).",
     about_config_prefix: "Config file:",
@@ -895,10 +933,19 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     cache_sub: "Bài hát phát qua bộ nhớ đệm đĩa giúp RAM luôn gọn nhẹ, không ôm toàn bộ tệp âm thanh.",
     clear_cache_btn: "Xóa bộ đệm",
     cache_limit_title: "Giới hạn bộ nhớ đệm tối đa (LRU)",
-    tray_card_title: "Khay hệ thống & Hành vi cửa sổ",
+    tray_card_title: tray_word(
+        "Khay hệ thống & Hành vi cửa sổ",
+        "Thanh menu & Hành vi cửa sổ",
+    ),
     tray_card_sub: "Giữ nhạc phát nền ở mức ~0% CPU khi bấm đóng cửa sổ.",
-    close_to_tray_title: "Thu nhỏ xuống khay hệ thống khi bấm Đóng",
-    close_to_tray_sub: "Bấm nút đóng sẽ ẩn MotlySCL xuống khay hệ thống thay vì thoát hẳn ứng dụng.",
+    close_to_tray_title: tray_word(
+        "Thu nhỏ xuống khay hệ thống khi bấm Đóng",
+        "Thu nhỏ xuống thanh menu khi bấm Đóng",
+    ),
+    close_to_tray_sub: tray_word(
+        "Bấm nút đóng sẽ ẩn MotlySCL xuống khay hệ thống thay vì thoát hẳn ứng dụng.",
+        "Bấm nút đóng sẽ ẩn MotlySCL xuống thanh menu thay vì thoát hẳn ứng dụng.",
+    ),
     about_desc: "Trình nghe nhạc SoundCloud thuần Native Rust siêu nhẹ cho Windows.",
     about_engine: "Nhân xử lý: winit + glutin + egui_glow (OpenGL) + rodio/symphonia + rustls (không Electron, không WebView2).",
     about_config_prefix: "Tệp cấu hình:",

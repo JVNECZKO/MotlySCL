@@ -803,6 +803,7 @@ fn render_equalizer_tab(
         let col_w = (avail_w / 10.0).max(32.0);
         let total_eq_w = (col_w * 10.0).max(avail_w);
         let slider_h = 128.0;
+        #[allow(clippy::needless_range_loop)]
         let mut paint_bands = |ui: &mut Ui| {
             let (sliders_rect, _) =
                 ui.allocate_exact_size(vec2(total_eq_w, slider_h + 38.0), Sense::hover());

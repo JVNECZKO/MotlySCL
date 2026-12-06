@@ -52,6 +52,38 @@ souvlaki = "0.8"
 tray-icon = { version = "0.25.1", default-features = false, features = ["ksni"] }
 keyring = { version = "2.3", default-features = false, features = ["linux-secret-service"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Status bar (menu bar extra) item — NSStatusItem via tray-icon.
+tray-icon = { version = "0.25.1", default-features = false }
+# Now Playing / Control Center integration + hardware media keys.
+souvlaki = "0.8"
+# Credentials are sealed with ChaCha20-Poly1305 before touching config.json.
+# `ring` is already compiled for rustls, so this adds no extra build cost.
+ring = "0.17"
+# Native AppKit glue: app menu, About panel, activation policy, Dock behavior.
+objc2 = { version = "0.6", features = ["exception"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "NSString",
+  "NSProcessInfo",
+  "NSBundle",
+  "NSGeometry",
+  "NSThread",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "objc2-core-foundation",
+  "NSApplication",
+  "NSAppearance",
+  "NSMenu",
+  "NSMenuItem",
+  "NSEvent",
+  "NSResponder",
+  "NSWindow",
+  "NSRunningApplication",
+] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 glutin = { version = "0.32", default-features = false, features = ["wgl"] }
 glutin-winit = { version = "0.5", default-features = false, features = ["wgl"] }

@@ -540,7 +540,7 @@ fn render_top_bar(
             ),
     );
 
-    if field_resp.clicked() || ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::F)) {
+    if field_resp.clicked() || ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
         edit.request_focus();
     }
     if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -762,7 +762,7 @@ fn render_search_tab(
                 paint_spinner(ui.painter(), r.center(), 11.0, time, accent);
             });
         } else {
-            empty_state(ui, s.search_empty_title, s.search_empty_sub);
+            empty_state(ui, s.search_empty_title, &crate::i18n::keys(s.search_empty_sub));
         }
         return;
     }

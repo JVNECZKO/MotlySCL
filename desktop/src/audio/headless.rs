@@ -296,6 +296,7 @@ fn handle_bg_action(
                             t.title.clone(),
                             t.artist.clone(),
                             t.duration_ms as f64 / 1000.0,
+                            t.artwork_url.clone(),
                         )
                     });
                     let hint = if g.transitions_enabled {
@@ -315,8 +316,8 @@ fn handle_bg_action(
                     (None, None)
                 }
             };
-            if let Some((title, artist, dur_secs)) = meta_opt {
-                media.set_metadata(&title, &artist, dur_secs);
+            if let Some((title, artist, dur_secs, cover_url)) = meta_opt {
+                media.set_metadata(&title, &artist, dur_secs, cover_url.as_deref());
                 media.set_playback(true, 0.0);
             }
             audio.set_next_track_hint(next_hint);
@@ -381,6 +382,7 @@ fn play_index_locked(
         &track.title,
         &track.artist,
         track.duration_ms as f64 / 1000.0,
+        track.artwork_url.as_deref(),
     );
     media.set_playback(true, 0.0);
 

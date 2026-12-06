@@ -82,6 +82,10 @@ fn select_linux_window_backend() {}
 
 fn main() -> Result<(), String> {
     select_linux_window_backend();
+    // macOS: claim the display name and Dark Aqua chrome before AppKit builds
+    // its default menu so the menu bar reads "MotlySCL" instead of "motly-scl".
+    #[cfg(target_os = "macos")]
+    platform::macos_app::install();
 
     let (cfg_path, cache_dir) = config::resolve_app_paths();
     let log_path = cfg_path

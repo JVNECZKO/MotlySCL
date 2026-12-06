@@ -597,7 +597,14 @@ pub fn resolve_app_paths() -> (PathBuf, PathBuf) {
         }
     }
 
-    if let Some(proj) = ProjectDirs::from("com", "MotlySCL", "MotlySCL") {
+    // CoreFoundation–style bundle identifiers per platform: macOS keeps its
+    // files under `~/Library/Application Support/org.motlysuana.MotlySCL`.
+    #[cfg(target_os = "macos")]
+    let dirs = ProjectDirs::from("org", "motlysuana", "MotlySCL");
+    #[cfg(not(target_os = "macos"))]
+    let dirs = ProjectDirs::from("com", "MotlySCL", "MotlySCL");
+
+    if let Some(proj) = dirs {
         let cfg = proj.config_dir().join("config.json");
         let cache = proj.cache_dir().join("audio");
         return (cfg, cache);
@@ -607,6 +614,16 @@ pub fn resolve_app_paths() -> (PathBuf, PathBuf) {
         PathBuf::from("config.json"),
         std::env::temp_dir().join("MotlySCL").join("audio"),
     )
+}
+
+/// Path of the per-user key that protects credentials at rest on macOS. It sits
+/// next to `config.json` and is created with mode `0600` on first use.
+#[cfg(target_os = "macos")]
+pub fn secret_key_path() -> PathBuf {
+    let (cfg, _) = resolve_app_paths();
+    cfg.parent()
+        .map(|dir| dir.join("secrets.key"))
+        .unwrap_or_else(|| PathBuf::from("secrets.key"))
 }
 
 fn unprotect_optional_secret<F>(
@@ -629,7 +646,11 @@ where
         normalize(&plain)
     } else {
         let normalized = normalize(trimmed)?;
-        if cfg!(any(target_os = "windows", target_os = "linux")) {
+        if cfg!(any(
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "macos"
+        )) {
             *needs_migration = true;
         }
         Some(normalized)
