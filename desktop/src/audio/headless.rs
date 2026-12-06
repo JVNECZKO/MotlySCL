@@ -19,6 +19,7 @@ use crate::audio::engine::{AudioEngine, PlayTrackRequest, PrefetchTrackHint};
 use crate::audio::media_keys::{MediaAction, MediaController};
 use crate::models::{AppEvent, RepeatMode, StreamQuality, Track};
 use crate::platform::TraySyncFn;
+use crate::presence::PresenceController;
 
 #[derive(Debug, Clone)]
 pub enum BgAction {
@@ -71,6 +72,8 @@ struct SharedInner {
     active_load_gen: u64,
     is_buffering: bool,
     quality: Option<StreamQuality>,
+    is_preview: bool,
+    artwork_off: bool,
     dirty: bool,
 }
 
@@ -121,6 +124,7 @@ impl HeadlessController {
         client: SoundCloudClient,
         audio: AudioEngine,
         media: MediaController,
+        presence: PresenceController,
         event_tx: Sender<AppEvent>,
         window_hidden: Arc<AtomicBool>,
         wake_ui: Arc<dyn Fn() + Send + Sync>,
@@ -141,6 +145,7 @@ impl HeadlessController {
                         &client,
                         &audio,
                         &media,
+                        &presence,
                         &event_tx,
                         &window_hidden,
                         &wake_ui,
@@ -164,6 +169,8 @@ impl HeadlessController {
         transitions_enabled: bool,
         active_load_gen: u64,
         is_buffering: bool,
+        is_preview: bool,
+        artwork_off: bool,
     ) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.queue.clear();
@@ -179,6 +186,8 @@ impl HeadlessController {
         g.transitions_enabled = transitions_enabled;
         g.active_load_gen = active_load_gen;
         g.is_buffering = is_buffering;
+        g.is_preview = is_preview;
+        g.artwork_off = artwork_off;
         g.dirty = false;
     }
 
@@ -205,6 +214,12 @@ fn current_tray_meta(state: &Arc<Mutex<SharedInner>>) -> Option<(String, String)
         .map(|t| (t.title.clone(), t.artist.clone()))
 }
 
+fn current_presence_state(state: &Arc<Mutex<SharedInner>>) -> (Option<Track>, bool, bool) {
+    let g = state.lock().unwrap_or_else(|e| e.into_inner());
+    let track = g.queue_index.and_then(|i| g.queue.get(i)).cloned();
+    (track, g.is_preview, g.artwork_off)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_bg_action(
     action: BgAction,
@@ -213,6 +228,7 @@ fn handle_bg_action(
     client: &SoundCloudClient,
     audio: &AudioEngine,
     media: &MediaController,
+    presence: &PresenceController,
     _event_tx: &Sender<AppEvent>,
     _window_hidden: &Arc<AtomicBool>,
     _wake_ui: &Arc<dyn Fn() + Send + Sync>,
@@ -224,12 +240,16 @@ fn handle_bg_action(
             let snap = audio.snapshot();
             media.set_playback(true, snap.position_secs);
             sync_tray(current_tray_meta(state), true);
+            let (track, is_preview, artwork_off) = current_presence_state(state);
+            presence.update_playback(track.as_ref(), true, snap.position_secs, is_preview, artwork_off);
         }
         BgAction::Pause => {
             audio.pause();
             let snap = audio.snapshot();
             media.set_playback(false, snap.position_secs);
             sync_tray(current_tray_meta(state), false);
+            let (track, is_preview, artwork_off) = current_presence_state(state);
+            presence.update_playback(track.as_ref(), false, snap.position_secs, is_preview, artwork_off);
         }
         BgAction::Toggle => {
             let snap = audio.snapshot();
@@ -237,20 +257,32 @@ fn handle_bg_action(
                 let now_playing = audio.toggle_pause();
                 media.set_playback(now_playing, snap.position_secs);
                 sync_tray(current_tray_meta(state), now_playing);
+                let (track, is_preview, artwork_off) = current_presence_state(state);
+                presence.update_playback(
+                    track.as_ref(),
+                    now_playing,
+                    snap.position_secs,
+                    is_preview,
+                    artwork_off,
+                );
             } else {
-                play_index_locked(state, 0, client, audio, media, sync_tray);
+                play_index_locked(state, 0, client, audio, media, presence, sync_tray);
             }
         }
         BgAction::SeekTo(secs) => {
             audio.seek_async(client.clone(), secs);
             let snap = audio.snapshot();
             media.set_playback(snap.is_playing, secs);
+            let (track, is_preview, artwork_off) = current_presence_state(state);
+            presence.update_playback(track.as_ref(), snap.is_playing, secs, is_preview, artwork_off);
         }
         BgAction::SeekRelative(delta) => {
             let snap = audio.snapshot();
             let target = (snap.position_secs + delta).max(0.0);
             audio.seek_async(client.clone(), target);
             media.set_playback(snap.is_playing, target);
+            let (track, is_preview, artwork_off) = current_presence_state(state);
+            presence.update_playback(track.as_ref(), snap.is_playing, target, is_preview, artwork_off);
         }
         BgAction::Next => {
             let next_idx = {
@@ -265,12 +297,14 @@ fn handle_bg_action(
                 }
             };
             if let Some(idx) = next_idx {
-                play_index_locked(state, idx, client, audio, media, sync_tray);
+                play_index_locked(state, idx, client, audio, media, presence, sync_tray);
             } else {
                 let snap = audio.snapshot();
                 if !snap.is_playing {
                     media.set_playback(false, snap.position_secs);
                     sync_tray(current_tray_meta(state), false);
+                    let artwork_off = state.lock().unwrap_or_else(|e| e.into_inner()).artwork_off;
+                    presence.update_playback(None, false, 0.0, false, artwork_off);
                 }
             }
         }
@@ -290,12 +324,14 @@ fn handle_bg_action(
                 }
             };
             if let Some(idx) = next_idx {
-                play_index_locked(state, idx, client, audio, media, sync_tray);
+                play_index_locked(state, idx, client, audio, media, presence, sync_tray);
             } else {
                 let snap = audio.snapshot();
                 if !snap.is_playing {
                     media.set_playback(false, snap.position_secs);
                     sync_tray(current_tray_meta(state), false);
+                    let artwork_off = state.lock().unwrap_or_else(|e| e.into_inner()).artwork_off;
+                    presence.update_playback(None, false, 0.0, false, artwork_off);
                 }
             }
         }
@@ -305,7 +341,7 @@ fn handle_bg_action(
             generation,
             quality,
         } => {
-            let (meta_opt, next_hint) = {
+            let (meta_opt, next_hint, presence_track, artwork_off) = {
                 let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
                 let resolved_idx = if g.queue.get(queue_index).is_some_and(|t| t.id == track_id) {
                     Some(queue_index)
@@ -317,8 +353,10 @@ fn handle_bg_action(
                     g.active_load_gen = generation;
                     g.is_buffering = false;
                     g.quality = Some(quality);
+                    g.is_preview = quality.is_preview();
                     g.dirty = true;
-                    let meta = g.queue.get(idx).map(|t| {
+                    let tr_opt = g.queue.get(idx).cloned();
+                    let meta = tr_opt.as_ref().map(|t| {
                         (
                             t.title.clone(),
                             t.artist.clone(),
@@ -338,15 +376,18 @@ fn handle_bg_action(
                     } else {
                         None
                     };
-                    (meta, hint)
+                    (meta, hint, tr_opt, g.artwork_off)
                 } else {
-                    (None, None)
+                    (None, None, None, g.artwork_off)
                 }
             };
             if let Some((title, artist, dur_secs, cover_url)) = meta_opt {
                 media.set_metadata(&title, &artist, dur_secs, cover_url.as_deref());
                 media.set_playback(true, 0.0);
                 sync_tray(Some((title, artist)), true);
+            }
+            if let Some(tr) = presence_track {
+                presence.update_playback(Some(&tr), true, 0.0, quality.is_preview(), artwork_off);
             }
             audio.set_next_track_hint(next_hint);
         }
@@ -355,6 +396,14 @@ fn handle_bg_action(
             if snap.position_secs > 3.0 {
                 audio.seek_async(client.clone(), 0.0);
                 media.set_playback(snap.is_playing, 0.0);
+                let (track, is_preview, artwork_off) = current_presence_state(state);
+                presence.update_playback(
+                    track.as_ref(),
+                    snap.is_playing,
+                    0.0,
+                    is_preview,
+                    artwork_off,
+                );
                 return;
             }
             let prev_idx = {
@@ -369,7 +418,7 @@ fn handle_bg_action(
                 }
             };
             if let Some(idx) = prev_idx {
-                play_index_locked(state, idx, client, audio, media, sync_tray);
+                play_index_locked(state, idx, client, audio, media, presence, sync_tray);
             }
         }
     }
@@ -381,9 +430,10 @@ fn play_index_locked(
     client: &SoundCloudClient,
     audio: &AudioEngine,
     media: &MediaController,
+    presence: &PresenceController,
     sync_tray: &TraySyncFn,
 ) {
-    let (track, prefer_hq, cache_limit_mb, next_hint) = {
+    let (track, prefer_hq, cache_limit_mb, next_hint, artwork_off) = {
         let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(track) = g.queue.get(idx).cloned() else {
             return;
@@ -391,6 +441,7 @@ fn play_index_locked(
         g.queue_index = Some(idx);
         g.is_buffering = true;
         g.quality = None;
+        g.is_preview = false;
         g.dirty = true;
         let hint = if g.transitions_enabled {
             compute_next_track_hint(
@@ -404,7 +455,7 @@ fn play_index_locked(
         } else {
             None
         };
-        (track, g.prefer_hq, g.cache_limit_mb, hint)
+        (track, g.prefer_hq, g.cache_limit_mb, hint, g.artwork_off)
     };
 
     media.set_metadata(
@@ -415,6 +466,7 @@ fn play_index_locked(
     );
     media.set_playback(true, 0.0);
     sync_tray(Some((track.title.clone(), track.artist.clone())), true);
+    presence.update_playback(Some(&track), true, 0.0, false, artwork_off);
 
     let gen = audio.play_track(
         client.clone(),

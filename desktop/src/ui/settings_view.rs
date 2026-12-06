@@ -19,14 +19,16 @@ use crate::i18n::{
     tr, transition_duration_label, Language,
 };
 use crate::models::{LoginBrowserTab, SettingsTab, User};
+use crate::presence::discord::DEFAULT_DISCORD_APP_ID;
 use crate::ui::icons::{paint_brand_mark, paint_lucide, LUCIDE_REFRESH, LUCIDE_SPEAKER};
 use crate::ui::login_view::{render_account_login_card, LoginViewProps};
 use crate::ui::performance_view::render_performance_tab;
 use crate::ui::theme::{
-    bold, glass, regular, semibold, with_alpha, ACCENT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    bold, glass, regular, semibold, with_alpha, ACCENT, ERROR_RED, GREEN_GO, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::ui::widgets::{
-    card_divider, chip_toggle, liquid_glass_card_frame, pill_button, toggle_switch,
+    card_divider, chip_toggle, liquid_glass_card_frame, paint_spinner, pill_button, toggle_switch,
 };
 use crate::updater::UpdateInfo;
 
@@ -46,6 +48,14 @@ pub struct SettingsViewProps<'a> {
     pub oauth_waiting_url: Option<&'a str>,
     pub oauth_waiting_host: Option<&'a str>,
     pub has_session_auth: bool,
+    pub discord_id_input: &'a mut String,
+    pub lastfm_auth_busy: bool,
+    pub lastfm_waiting_url: Option<&'a str>,
+    pub lastfm_error: Option<&'a str>,
+    pub listenbrainz_token_input: &'a mut String,
+    pub listenbrainz_busy: bool,
+    pub listenbrainz_status: Option<(bool, &'a str)>,
+    pub show_listenbrainz_token: &'a mut bool,
     pub cfg_path: &'a str,
     pub cache_path: &'a str,
     pub crash_log_path: &'a str,
@@ -88,6 +98,13 @@ pub struct SettingsAction {
     pub trim_ram_now: bool,
     pub ultra_lite_toast: bool,
     pub features_restored_toast: bool,
+    pub save_discord_id: bool,
+    pub reset_discord_id: bool,
+    pub start_lastfm_oauth: bool,
+    pub cancel_lastfm_oauth: bool,
+    pub disconnect_lastfm: bool,
+    pub save_listenbrainz_token: Option<String>,
+    pub disconnect_listenbrainz: bool,
 }
 
 pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> SettingsAction {
@@ -207,6 +224,14 @@ pub fn render_settings_view(ui: &mut Ui, props: SettingsViewProps<'_>) -> Settin
                     props.oauth_waiting_url,
                     props.oauth_waiting_host,
                     props.has_session_auth,
+                    props.discord_id_input,
+                    props.lastfm_auth_busy,
+                    props.lastfm_waiting_url,
+                    props.lastfm_error,
+                    props.listenbrainz_token_input,
+                    props.listenbrainz_busy,
+                    props.listenbrainz_status,
+                    props.show_listenbrainz_token,
                     props.accent,
                     props.time,
                 ),
@@ -1131,6 +1156,319 @@ fn render_storage_tab(
     });
 }
 
+fn framed_text_input(
+    ui: &mut Ui,
+    id_salt: &str,
+    buf: &mut String,
+    hint: &str,
+    password: bool,
+    width: f32,
+    accent: Color32,
+) -> egui::Response {
+    let (rect, click) = ui.allocate_exact_size(vec2(width.max(140.0), 34.0), Sense::click());
+    let click = click.on_hover_cursor(CursorIcon::Text);
+    let tid = Id::new(id_salt);
+    let focused = ui.ctx().memory(|m| m.has_focus(tid));
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(8),
+        glass(if focused { 0.11 } else { 0.065 }),
+    );
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(
+            1.0_f32,
+            if focused {
+                with_alpha(accent, 0.72)
+            } else {
+                glass(0.10)
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let inner = rect.shrink2(vec2(10.0, 5.0));
+    let edit = ui.put(
+        inner,
+        egui::TextEdit::singleline(buf)
+            .id(tid)
+            .frame(false)
+            .password(password)
+            .font(regular(13.0))
+            .hint_text(
+                egui::RichText::new(hint)
+                    .font(regular(13.0))
+                    .color(TEXT_MUTED),
+            ),
+    );
+    if click.clicked() {
+        edit.request_focus();
+    }
+    edit
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_discord_card(
+    ui: &mut Ui,
+    action: &mut SettingsAction,
+    config: &mut AppConfig,
+    discord_id_input: &mut String,
+    accent: Color32,
+) {
+    let s = tr(config.language);
+    section_card(ui, s.discord_card_title, s.discord_card_sub, |ui| {
+        if setting_toggle_row(
+            ui,
+            "settings_discord_rpc",
+            s.discord_enable_title,
+            s.discord_enable_sub,
+            &mut config.enable_discord_rpc,
+            accent,
+        ) {
+            action.features_changed = true;
+            action.config_changed = true;
+        }
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new(s.discord_appid_label)
+                .font(regular(12.0))
+                .color(TEXT_MUTED),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let box_w = (ui.available_width() - 180.0).max(160.0);
+            let edit = framed_text_input(
+                ui,
+                "discord_client_id_input",
+                discord_id_input,
+                DEFAULT_DISCORD_APP_ID,
+                false,
+                box_w,
+                accent,
+            );
+            let submitted = pill_button(ui, s.discord_save_id_btn, true, accent).clicked()
+                || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if submitted {
+                action.save_discord_id = true;
+            }
+            if pill_button(ui, s.discord_reset_id_btn, false, accent).clicked() {
+                action.reset_discord_id = true;
+            }
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_scrobbling_card(
+    ui: &mut Ui,
+    action: &mut SettingsAction,
+    config: &mut AppConfig,
+    lastfm_auth_busy: bool,
+    lastfm_waiting_url: Option<&str>,
+    lastfm_error: Option<&str>,
+    listenbrainz_token_input: &mut String,
+    listenbrainz_busy: bool,
+    listenbrainz_status: Option<(bool, &str)>,
+    show_listenbrainz_token: &mut bool,
+    accent: Color32,
+    time: f64,
+) {
+    let s = tr(config.language);
+    section_card(ui, s.scrobble_card_title, s.scrobble_card_sub, |ui| {
+        if setting_toggle_row(
+            ui,
+            "settings_enable_scrobbling",
+            s.scrobble_master_title,
+            s.scrobble_master_sub,
+            &mut config.enable_scrobbling,
+            accent,
+        ) {
+            action.features_changed = true;
+            action.config_changed = true;
+        }
+
+        card_divider(ui);
+
+        // Last.fm section
+        ui.label(
+            egui::RichText::new(s.lastfm_heading)
+                .font(semibold(13.5))
+                .color(TEXT_PRIMARY),
+        );
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(s.lastfm_desc)
+                    .font(regular(12.0))
+                    .color(TEXT_SECONDARY),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+
+        let lastfm_linked = config
+            .lastfm_session_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty());
+        if lastfm_linked {
+            let who = config
+                .lastfm_username
+                .as_deref()
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or("Last.fm");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                ui.label(
+                    egui::RichText::new(format!("{} @{who}", s.lastfm_connected_prefix))
+                        .font(semibold(12.5))
+                        .color(GREEN_GO),
+                );
+                if pill_button(ui, s.lastfm_disconnect_btn, false, accent).clicked() {
+                    action.disconnect_lastfm = true;
+                }
+            });
+            ui.add_space(6.0);
+            if setting_toggle_row(
+                ui,
+                "lastfm_enabled_toggle",
+                s.lastfm_enable_title,
+                s.lastfm_enable_sub,
+                &mut config.lastfm_enabled,
+                accent,
+            ) {
+                action.config_changed = true;
+            }
+        } else if let Some(auth_url) = lastfm_waiting_url {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                let (sr, _) = ui.allocate_exact_size(egui::Vec2::splat(22.0), Sense::hover());
+                paint_spinner(ui.painter(), sr.center(), 8.5, time, accent);
+                ui.label(
+                    egui::RichText::new(s.waiting_browser_allow)
+                        .font(semibold(12.5))
+                        .color(TEXT_PRIMARY),
+                );
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                if pill_button(ui, s.open_link_btn, true, accent).clicked() {
+                    action.open_external_url = Some(auth_url.to_string());
+                }
+                if pill_button(ui, s.copy_link_btn, false, accent).clicked() {
+                    action.copy_text = Some(auth_url.to_string());
+                }
+                if pill_button(ui, s.cancel_btn, false, accent).clicked() {
+                    action.cancel_lastfm_oauth = true;
+                }
+            });
+        } else {
+            let lbl = if lastfm_auth_busy {
+                s.lastfm_connecting_btn
+            } else {
+                s.lastfm_connect_btn
+            };
+            if pill_button(ui, lbl, true, accent).clicked() && !lastfm_auth_busy {
+                action.start_lastfm_oauth = true;
+            }
+        }
+        if let Some(err) = lastfm_error {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(err).font(regular(12.0)).color(ERROR_RED));
+        }
+
+        card_divider(ui);
+
+        // ListenBrainz section
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            ui.label(
+                egui::RichText::new(s.listenbrainz_heading)
+                    .font(semibold(13.5))
+                    .color(TEXT_PRIMARY),
+            );
+            if pill_button(ui, s.listenbrainz_get_token_btn, false, accent).clicked() {
+                action.open_external_url = Some("https://listenbrainz.org/settings/".to_string());
+            }
+        });
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(s.listenbrainz_desc)
+                    .font(regular(12.0))
+                    .color(TEXT_SECONDARY),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let box_w = (ui.available_width() - 250.0).max(160.0);
+            let edit = framed_text_input(
+                ui,
+                "listenbrainz_token_input",
+                listenbrainz_token_input,
+                s.listenbrainz_token_hint,
+                !*show_listenbrainz_token,
+                box_w,
+                accent,
+            );
+            let vis_lbl = if *show_listenbrainz_token {
+                s.hide_token_btn
+            } else {
+                s.show_token_btn
+            };
+            if pill_button(ui, vis_lbl, false, accent).clicked() {
+                *show_listenbrainz_token = !*show_listenbrainz_token;
+            }
+            let save_lbl = if listenbrainz_busy {
+                s.listenbrainz_validating_btn
+            } else {
+                s.listenbrainz_save_btn
+            };
+            let submit = pill_button(ui, save_lbl, true, accent).clicked()
+                || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if submit && !listenbrainz_busy {
+                action.save_listenbrainz_token = Some(listenbrainz_token_input.clone());
+            }
+            if config.listenbrainz_token.is_some()
+                && pill_button(ui, s.listenbrainz_disconnect_btn, false, accent).clicked()
+            {
+                action.disconnect_listenbrainz = true;
+            }
+        });
+
+        if let Some((ok, msg)) = listenbrainz_status {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(msg)
+                    .font(regular(12.0))
+                    .color(if ok { GREEN_GO } else { ERROR_RED }),
+            );
+        }
+
+        if config
+            .listenbrainz_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty())
+        {
+            ui.add_space(6.0);
+            if setting_toggle_row(
+                ui,
+                "listenbrainz_enabled_toggle",
+                s.listenbrainz_enable_title,
+                s.listenbrainz_enable_sub,
+                &mut config.listenbrainz_enabled,
+                accent,
+            ) {
+                action.config_changed = true;
+            }
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_account_tab(
     ui: &mut Ui,
@@ -1145,6 +1483,14 @@ fn render_account_tab(
     oauth_waiting_url: Option<&str>,
     oauth_waiting_host: Option<&str>,
     has_session_auth: bool,
+    discord_id_input: &mut String,
+    lastfm_auth_busy: bool,
+    lastfm_waiting_url: Option<&str>,
+    lastfm_error: Option<&str>,
+    listenbrainz_token_input: &mut String,
+    listenbrainz_busy: bool,
+    listenbrainz_status: Option<(bool, &str)>,
+    show_listenbrainz_token: &mut bool,
     accent: Color32,
     time: f64,
 ) {
@@ -1169,6 +1515,23 @@ fn render_account_tab(
             accent,
             time,
         },
+    );
+
+    render_discord_card(ui, action, config, discord_id_input, accent);
+
+    render_scrobbling_card(
+        ui,
+        action,
+        config,
+        lastfm_auth_busy,
+        lastfm_waiting_url,
+        lastfm_error,
+        listenbrainz_token_input,
+        listenbrainz_busy,
+        listenbrainz_status,
+        show_listenbrainz_token,
+        accent,
+        time,
     );
 
     section_card(ui, s.tray_card_title, s.tray_card_sub, |ui| {

@@ -393,5 +393,24 @@ pub enum AppEvent {
         reason: Option<String>,
     },
     CastFirewallHint,
+    LastFmAuthStarted {
+        auth_gen: u64,
+        authorize_url: String,
+        host: String,
+    },
+    LastFmAuthVerified {
+        auth_gen: u64,
+        username: String,
+        session_key: String,
+    },
+    LastFmAuthFailed {
+        auth_gen: u64,
+        error: String,
+    },
+    ListenBrainzValidated {
+        valid: bool,
+        username: Option<String>,
+        error: Option<String>,
+    },
     AudioEnded,
 }

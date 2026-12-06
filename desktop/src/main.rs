@@ -9,6 +9,7 @@ mod history;
 mod i18n;
 mod models;
 mod platform;
+mod presence;
 mod ui;
 mod updater;
 
