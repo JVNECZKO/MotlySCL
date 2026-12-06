@@ -7,9 +7,9 @@
 
 use std::time::Duration;
 
-const LATEST_RELEASE_URL: &str = "https://github.com/motly-suana/MotlySCL/releases/latest";
-const TAG_URL_PREFIX: &str = "https://github.com/motly-suana/MotlySCL/releases/tag/";
-const ALLOWED_PATH_PREFIX: &str = "/motly-suana/MotlySCL/releases/tag/";
+const LATEST_RELEASE_URL: &str = "https://github.com/JVNECZKO/MotlySCL/releases/latest";
+const TAG_URL_PREFIX: &str = "https://github.com/JVNECZKO/MotlySCL/releases/tag/";
+const ALLOWED_PATH_PREFIX: &str = "/JVNECZKO/MotlySCL/releases/tag/";
 
 /// Verified metadata for a newer GitHub Release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
 }
 
 /// Extracts and validates a canonical `vX.Y.Z` release tag from a `Location` header
-/// against `https://github.com/motly-suana/MotlySCL/releases/tag/<tag>`.
+/// against `https://github.com/JVNECZKO/MotlySCL/releases/tag/<tag>`.
 pub fn extract_release_tag_from_location(location: &str) -> Option<String> {
     let trimmed = location.trim();
     if trimmed.is_empty() || trimmed.starts_with("//") {
@@ -165,48 +165,48 @@ mod tests {
     fn location_extractor_enforces_strict_github_origin_and_semver_tag() {
         assert_eq!(
             extract_release_tag_from_location(
-                "https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0"
+                "https://github.com/JVNECZKO/MotlySCL/releases/tag/v1.8.0"
             )
             .as_deref(),
             Some("v1.8.0")
         );
         assert_eq!(
-            extract_release_tag_from_location("/motly-suana/MotlySCL/releases/tag/v1.9.2")
+            extract_release_tag_from_location("/JVNECZKO/MotlySCL/releases/tag/v1.9.2")
                 .as_deref(),
             Some("v1.9.2")
         );
 
         let upd = build_update_if_newer(
             "1.7.6",
-            "https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0",
+            "https://github.com/JVNECZKO/MotlySCL/releases/tag/v1.8.0",
         )
         .expect("newer release should produce UpdateInfo");
         assert_eq!(upd.tag, "v1.8.0");
         assert_eq!(upd.version, "1.8.0");
         assert_eq!(
             upd.release_url,
-            "https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0"
+            "https://github.com/JVNECZKO/MotlySCL/releases/tag/v1.8.0"
         );
         assert_eq!(
             build_update_if_newer(
                 "1.8.0",
-                "https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0"
+                "https://github.com/JVNECZKO/MotlySCL/releases/tag/v1.8.0"
             ),
             None
         );
 
         // Reject SSRF, protocol-relative, other repos, ports, queries, fragments, pre-releases
         for bad in [
-            "http://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0",
-            "//github.com/motly-suana/MotlySCL/releases/tag/v1.8.0",
-            "https://evil.com/motly-suana/MotlySCL/releases/tag/v1.8.0",
+            "http://github.com/JVNECZKO/MotlySCL/releases/tag/v1.8.0",
+            "//github.com/JVNECZKO/MotlySCL/releases/tag/v1.8.0",
+            "https://evil.com/JVNECZKO/MotlySCL/releases/tag/v1.8.0",
             "https://github.com/other/MotlySCL/releases/tag/v1.8.0",
-            "https://github.com:8443/motly-suana/MotlySCL/releases/tag/v1.8.0",
-            "https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0?x=1",
-            "https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0#hash",
-            "https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0/extra",
-            "https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0-rc.1",
-            "https://github.com/motly-suana/MotlySCL/releases",
+            "https://github.com:8443/JVNECZKO/MotlySCL/releases/tag/v1.8.0",
+            "https://github.com/JVNECZKO/MotlySCL/releases/tag/v1.8.0?x=1",
+            "https://github.com/JVNECZKO/MotlySCL/releases/tag/v1.8.0#hash",
+            "https://github.com/JVNECZKO/MotlySCL/releases/tag/v1.8.0/extra",
+            "https://github.com/JVNECZKO/MotlySCL/releases/tag/v1.8.0-rc.1",
+            "https://github.com/JVNECZKO/MotlySCL/releases",
         ] {
             assert_eq!(
                 extract_release_tag_from_location(bad),

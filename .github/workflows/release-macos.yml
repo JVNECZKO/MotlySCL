@@ -1,0 +1,65 @@
+name: Release macOS App
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag — plain semver such as v1.7.8 (the in-app updater rejects pre-release tags)."
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    name: Build, ad-hoc Sign & Publish Universal macOS App
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable (Apple Silicon + Intel)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Build universal .app, .zip and .dmg
+        run: ./scripts/build-macos.sh --universal --dmg
+
+      - name: Verify bundle
+        run: |
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" dist/MotlySCL.app/Contents/Info.plist
+          lipo -archs dist/MotlySCL.app/Contents/MacOS/MotlySCL
+          codesign --verify --deep --strict dist/MotlySCL.app
+          hdiutil verify dist/MotlySCL-*-macos.dmg
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          tag="${{ inputs.tag }}"
+          if [ -z "$tag" ]; then tag="${GITHUB_REF_NAME}"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.meta.outputs.tag }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.dmg dist/*.zip dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$tag" dist/*.dmg dist/*.zip dist/SHA256SUMS.txt \
+              --title "MotlySCL $tag (macOS)" --generate-notes
+          fi

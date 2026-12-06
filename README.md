@@ -4,8 +4,15 @@
 
 # MotlySCL
 
-**Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows &amp; Linux.**
+**Ultra-lightweight pure Native Rust SoundCloud desktop client for Windows, Linux &amp; macOS.**
 
+**This repository is the macOS fork of MotlySCL** (upstream: [motly-suana/MotlySCL](https://github.com/motly-suana/MotlySCL)).
+The macOS port lives upstream too; this fork additionally publishes a signed **universal `.app`**
+(`.dmg` / `.zip`) with the macOS squircle icon and points the in-app update checker at its own releases.
+
+[macOS builds](https://github.com/JVNECZKO/MotlySCL/releases/latest) · [Build on macOS](#build-on-macos-universal-app)
+
+<hr>
 [English](README.md) · [Tiếng Việt](README.vi.md) · [Security Policy](SECURITY.md) · [Privacy Policy](PRIVACY.md) · [Terms of Use](TERMS.md) · [Roadmap](#roadmap-to-v20) · [Website](https://motlysuana.org) · [Download Release](https://github.com/motly-suana/MotlySCL/releases/latest) · [Auth API Source](https://github.com/motly-suana/motly-auth-api)
 
 <p>
@@ -257,6 +264,14 @@ Outputs:
 | `dist/MotlySCL-<version>-macos.zip` | Zipped bundle |
 | `dist/MotlySCL-<version>-macos.dmg` | Drag-to-Applications image (`--dmg`) |
 | `dist/SHA256SUMS.txt` | Checksums |
+
+Release builds are **ad-hoc signed**, not notarized with an Apple Developer ID, so a downloaded
+`.dmg` is quarantined and macOS refuses the first launch ("Apple could not verify…"). Use
+**System Settings → Privacy & Security → Open Anyway**, or clear the flag once:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/MotlySCL.app
+```
 
 Manual build without the script:
 
