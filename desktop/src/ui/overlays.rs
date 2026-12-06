@@ -793,6 +793,7 @@ pub fn render_shortcuts_modal(
             };
 
             for (key, desc) in rows {
+                let key_label = crate::i18n::keys(key);
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(*desc)
@@ -801,7 +802,7 @@ pub fn render_shortcuts_modal(
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let key_box = ui.painter().layout_no_wrap(
-                            (*key).to_string(),
+                            key_label.clone(),
                             semibold(11.0),
                             accent,
                         );

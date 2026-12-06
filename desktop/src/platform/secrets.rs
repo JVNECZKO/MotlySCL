@@ -1,15 +1,35 @@
 //! Per-user encryption helpers for sensitive credentials persisted in `config.json`.
 //!
-//! On Windows, secrets are protected with Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`
-//! with `CRYPTPROTECT_UI_FORBIDDEN`) bound to the current Windows user account and encoded as
-//! `dpapi:v1:<base64>`.
+//! Credentials never touch `config.json` in plaintext. Each platform stores the
+//! secret in the OS credential store and keeps only an opaque slot reference in
+//! the JSON file:
+//!
+//! * Windows: DPAPI (`CryptProtectData` / `CryptUnprotectData` with
+//!   `CRYPTPROTECT_UI_FORBIDDEN`) bound to the current account, encoded as
+//!   `dpapi:v1:<base64>`.
+//! * Linux: Secret Service / libsecret keyring, encoded as
+//!   `secret-service:v1:<slot>`.
+//! * macOS: a ChaCha20-Poly1305 envelope (`local:v1:<base64>`) whose random key
+//!   lives in `secrets.key` (mode `0600`) next to `config.json`.
+//!
+//! The login Keychain is intentionally *not* used on macOS: every read and write
+//! of a Keychain item owned by an ad-hoc/unsigned build raises a system
+//! authorization dialog, and the app re-saves credentials on every config write,
+//! so the Keychain produced an endless stream of prompts. The local keystore
+//! keeps secrets out of `config.json` without any user interaction.
 
 pub const DPAPI_PREFIX: &str = "dpapi:v1:";
 const SECRET_SERVICE_PREFIX: &str = "secret-service:v1:";
+/// macOS: ChaCha20-Poly1305 envelope whose key lives in a `0600` file inside the
+/// app's config directory. Deliberately *not* the login Keychain — see the module
+/// docs in `platform/secrets.rs`.
+const LOCAL_PREFIX: &str = "local:v1:";
 
-/// Returns `true` when `value` already carries a Windows DPAPI envelope prefix.
+/// Returns `true` when `value` already carries a platform credential-store prefix.
 pub fn is_protected_secret(value: &str) -> bool {
-    value.starts_with(DPAPI_PREFIX) || value.starts_with(SECRET_SERVICE_PREFIX)
+    value.starts_with(DPAPI_PREFIX)
+        || value.starts_with(SECRET_SERVICE_PREFIX)
+        || value.starts_with(LOCAL_PREFIX)
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -181,9 +201,10 @@ mod imp {
             return unprotect_dpapi(b64);
         }
         if stored.starts_with(super::SECRET_SERVICE_PREFIX) {
-            return Err(
-                "Linux Secret Service secret cannot be decrypted on Windows".to_string(),
-            );
+            return Err("Linux Secret Service secret cannot be decrypted on Windows".to_string());
+        }
+        if stored.starts_with(super::LOCAL_PREFIX) {
+            return Err("macOS local keystore secret cannot be decrypted on Windows".to_string());
         }
         Ok(stored.to_string())
     }
@@ -307,6 +328,9 @@ mod imp {
         if stored.starts_with(super::DPAPI_PREFIX) {
             return Err("Windows DPAPI secret cannot be decrypted on Linux".to_string());
         }
+        if stored.starts_with(super::LOCAL_PREFIX) {
+            return Err("macOS local keystore secret cannot be decrypted on Linux".to_string());
+        }
         Ok(stored.to_string())
     }
 
@@ -328,7 +352,247 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::fs;
+    use std::io::{ErrorKind, Write};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{compiler_fence, AtomicU64, Ordering};
+
+    use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
+    use ring::rand::{SecureRandom, SystemRandom};
+
+    use super::{decode_base64, encode_base64, DPAPI_PREFIX, LOCAL_PREFIX, SECRET_SERVICE_PREFIX};
+
+    const KEY_LEN: usize = 32;
+
+    fn zeroize_bytes(bytes: &mut [u8]) {
+        for byte in bytes {
+            unsafe {
+                std::ptr::write_volatile(byte, 0);
+            }
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+
+    /// `secrets.key` beside the active `config.json`; `MOTLY_SECRETS_KEY_PATH` overrides it.
+    fn resolve_key_path(cfg_dir: Option<&Path>) -> PathBuf {
+        if let Some(custom) = std::env::var_os("MOTLY_SECRETS_KEY_PATH").filter(|v| !v.is_empty()) {
+            return PathBuf::from(custom);
+        }
+        if let Some(dir) = cfg_dir.filter(|p| !p.as_os_str().is_empty()) {
+            return dir.join("secrets.key");
+        }
+        crate::config::secret_key_path()
+    }
+
+    enum LoadKeyOutcome {
+        Loaded([u8; KEY_LEN]),
+        NotFound,
+    }
+
+    fn try_load_key(path: &Path) -> Result<LoadKeyOutcome, String> {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(LoadKeyOutcome::NotFound),
+            Err(err) => {
+                return Err(format!(
+                    "Credential key {} cannot be inspected: {err}",
+                    path.display()
+                ))
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(format!(
+                "Credential key {} must be a regular non-symlink file",
+                path.display()
+            ));
+        }
+        match fs::read(path) {
+            Ok(mut bytes) => {
+                if bytes.len() != KEY_LEN {
+                    let len = bytes.len();
+                    zeroize_bytes(&mut bytes);
+                    return Err(format!(
+                        "Credential key {} is corrupt ({len} bytes)",
+                        path.display()
+                    ));
+                }
+                let mut key = [0u8; KEY_LEN];
+                key.copy_from_slice(&bytes);
+                zeroize_bytes(&mut bytes);
+                Ok(LoadKeyOutcome::Loaded(key))
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(LoadKeyOutcome::NotFound),
+            Err(err) => Err(format!("Credential key {} cannot be read: {err}", path.display())),
+        }
+    }
+
+    fn load_key(path: &Path) -> Result<[u8; KEY_LEN], String> {
+        match try_load_key(path)? {
+            LoadKeyOutcome::Loaded(key) => Ok(key),
+            LoadKeyOutcome::NotFound => {
+                Err(format!("Credential key {} is unavailable", path.display()))
+            }
+        }
+    }
+
+    fn load_or_create_key(path: &Path) -> Result<[u8; KEY_LEN], String> {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+        match try_load_key(path)? {
+            LoadKeyOutcome::Loaded(key) => Ok(key),
+            LoadKeyOutcome::NotFound => {
+                let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+                if let Some(dir) = parent {
+                    fs::create_dir_all(dir)
+                        .map_err(|e| format!("Failed to create secrets directory: {e}"))?;
+                }
+                let mut key = [0u8; KEY_LEN];
+                if SystemRandom::new().fill(&mut key).is_err() {
+                    zeroize_bytes(&mut key);
+                    return Err("System RNG is unavailable".to_string());
+                }
+                let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let tmp_name = format!(".secrets.key.tmp.{}.{}", std::process::id(), seq);
+                let tmp_path = match parent {
+                    Some(dir) => dir.join(tmp_name),
+                    None => PathBuf::from(tmp_name),
+                };
+                let mut opts = fs::OpenOptions::new();
+                opts.write(true).create_new(true).mode(0o600);
+                let mut file = match opts.open(&tmp_path) {
+                    Ok(f) => f,
+                    Err(err) => {
+                        zeroize_bytes(&mut key);
+                        return Err(format!("Failed to stage {}: {err}", tmp_path.display()));
+                    }
+                };
+                let write_res = file.write_all(&key).and_then(|()| file.sync_all());
+                drop(file);
+                if let Err(err) = write_res {
+                    let _ = fs::remove_file(&tmp_path);
+                    zeroize_bytes(&mut key);
+                    return Err(format!("Failed to write {}: {err}", tmp_path.display()));
+                }
+                let link_res = fs::hard_link(&tmp_path, path);
+                let _ = fs::remove_file(&tmp_path);
+                match link_res {
+                    Ok(()) => Ok(key),
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                        zeroize_bytes(&mut key);
+                        load_key(path)
+                    }
+                    Err(err) => {
+                        zeroize_bytes(&mut key);
+                        Err(format!("Failed to publish {}: {err}", path.display()))
+                    }
+                }
+            }
+        }
+    }
+
+    fn sealing_key(key: &[u8]) -> Result<LessSafeKey, String> {
+        let unbound = UnboundKey::new(&CHACHA20_POLY1305, key)
+            .map_err(|_| "Invalid credential key length".to_string())?;
+        Ok(LessSafeKey::new(unbound))
+    }
+
+    /// Produces `nonce || ciphertext || tag`.
+    fn seal(key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        SystemRandom::new()
+            .fill(&mut nonce_bytes)
+            .map_err(|_| "System RNG is unavailable".to_string())?;
+        let mut out = plaintext.to_vec();
+        if sealing_key(key)?
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce_bytes),
+                Aad::empty(),
+                &mut out,
+            )
+            .is_err()
+        {
+            zeroize_bytes(&mut out);
+            return Err("Could not encrypt credential".to_string());
+        }
+        let mut blob = Vec::with_capacity(NONCE_LEN + out.len());
+        blob.extend_from_slice(&nonce_bytes);
+        blob.extend_from_slice(&out);
+        Ok(blob)
+    }
+
+    fn open(key: &[u8], blob: &[u8]) -> Result<Vec<u8>, String> {
+        if blob.len() <= NONCE_LEN {
+            return Err("Encrypted credential is truncated".to_string());
+        }
+        let (nonce_bytes, ciphertext) = blob.split_at(NONCE_LEN);
+        let mut nonce = [0u8; NONCE_LEN];
+        nonce.copy_from_slice(nonce_bytes);
+        let mut buf = ciphertext.to_vec();
+        let res = sealing_key(key)?
+            .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut buf)
+            .map(|plain| plain.to_vec())
+            .map_err(|_| "Could not decrypt credential (wrong key or tampered data)".to_string());
+        zeroize_bytes(&mut buf);
+        res
+    }
+
+    pub fn protect_secret_at(
+        _slot: &str,
+        plaintext: &str,
+        cfg_dir: Option<&Path>,
+    ) -> Result<String, String> {
+        if plaintext.is_empty() || super::is_protected_secret(plaintext) {
+            return Ok(plaintext.to_string());
+        }
+        let key_path = resolve_key_path(cfg_dir);
+        let mut key = load_or_create_key(&key_path)?;
+        let blob_res = seal(&key, plaintext.as_bytes());
+        zeroize_bytes(&mut key);
+        let blob = blob_res?;
+        Ok(format!("{LOCAL_PREFIX}{}", encode_base64(&blob)))
+    }
+
+    pub fn unprotect_secret_at(stored: &str, cfg_dir: Option<&Path>) -> Result<String, String> {
+        if let Some(b64) = stored.strip_prefix(LOCAL_PREFIX) {
+            let blob = decode_base64(b64)?;
+            let key_path = resolve_key_path(cfg_dir);
+            let mut key = load_key(&key_path)?;
+            let plain_res = open(&key, &blob);
+            zeroize_bytes(&mut key);
+            let mut plain = plain_res?;
+            let text = std::str::from_utf8(&plain)
+                .map(str::to_string)
+                .map_err(|e| format!("Decrypted credential is not valid UTF-8: {e}"));
+            zeroize_bytes(&mut plain);
+            return text;
+        }
+        if stored.starts_with(DPAPI_PREFIX) {
+            return Err("Windows DPAPI secret cannot be decrypted on macOS".to_string());
+        }
+        if stored.starts_with(SECRET_SERVICE_PREFIX) {
+            return Err("Linux Secret Service secret cannot be decrypted on macOS".to_string());
+        }
+        Ok(stored.to_string())
+    }
+
+    pub fn protect_secret(slot: &str, plaintext: &str) -> Result<String, String> {
+        protect_secret_at(slot, plaintext, None)
+    }
+
+    pub fn unprotect_secret(stored: &str) -> Result<String, String> {
+        unprotect_secret_at(stored, None)
+    }
+
+    /// Nothing to purge outside `config.json`; the envelope disappears when the
+    /// config is rewritten without it.
+    pub fn delete_secret(_slot: &str) {}
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 mod imp {
     use super::is_protected_secret;
 
@@ -348,23 +612,60 @@ mod imp {
     pub fn delete_secret(_slot: &str) {}
 }
 
-/// Deletes any stored credential slot on the platform keyring (no-op on DPAPI-only targets).
+/// Deletes any stored credential slot on the platform credential store
+/// (no-op on DPAPI-only targets, where the ciphertext lives in the config file).
 #[allow(dead_code)]
 pub fn delete_secret(slot: &str) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     imp::delete_secret(slot);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = slot;
 }
 
-/// Encrypts `plaintext` for local persistence (`dpapi:v1:<base64>` on Windows).
+/// Encrypts `plaintext` for local persistence (`dpapi:v1:<base64>` on Windows,
+/// `secret-service:v1:<slot>` on Linux, `local:v1:<base64>` on macOS).
+#[allow(dead_code)]
 pub fn protect_secret(slot: &str, plaintext: &str) -> Result<String, String> {
     imp::protect_secret(slot, plaintext)
 }
 
-/// Decrypts a persisted secret (`dpapi:v1:<base64>` on Windows) or returns legacy plaintext as-is.
+/// Encrypts `plaintext` using a keystore rooted beside `cfg_dir` when applicable (macOS).
+pub fn protect_secret_at(
+    slot: &str,
+    plaintext: &str,
+    cfg_dir: Option<&std::path::Path>,
+) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::protect_secret_at(slot, plaintext, cfg_dir)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = cfg_dir;
+        imp::protect_secret(slot, plaintext)
+    }
+}
+
+/// Decrypts a persisted secret or returns legacy plaintext as-is.
+#[allow(dead_code)]
 pub fn unprotect_secret(stored: &str) -> Result<String, String> {
     imp::unprotect_secret(stored)
+}
+
+/// Decrypts a persisted secret using a keystore rooted beside `cfg_dir` when applicable (macOS).
+pub fn unprotect_secret_at(
+    stored: &str,
+    cfg_dir: Option<&std::path::Path>,
+) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::unprotect_secret_at(stored, cfg_dir)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = cfg_dir;
+        imp::unprotect_secret(stored)
+    }
 }
 
 #[cfg(test)]
@@ -399,12 +700,76 @@ mod tests {
     #[test]
     fn detects_dpapi_prefix_and_handles_legacy_plaintext() {
         assert!(is_protected_secret("dpapi:v1:AAAA"));
+        assert!(is_protected_secret("secret-service:v1:oauth_token"));
+        assert!(is_protected_secret("local:v1:AAAAAAAAAAAAAAAAAAAAAA=="));
         assert!(!is_protected_secret("2-raw-token"));
         assert_eq!(
             unprotect_secret("2-legacy-token").as_deref(),
             Ok("2-legacy-token")
         );
         assert!(unprotect_secret("dpapi:v1:not-valid-cipher!!!").is_err());
+    }
+
+    #[test]
+    fn rejects_foreign_platform_envelopes() {
+        assert!(unprotect_secret("dpapi:v1:not-valid-cipher!!!").is_err());
+        #[cfg(not(target_os = "linux"))]
+        assert!(unprotect_secret("secret-service:v1:oauth_token").is_err());
+        #[cfg(not(target_os = "windows"))]
+        assert!(unprotect_secret("dpapi:v1:AAAA").is_err());
+        #[cfg(not(target_os = "macos"))]
+        assert!(unprotect_secret("local:v1:AAAA").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_local_keystore_roundtrip_without_os_prompts() {
+        let dir = std::env::temp_dir().join(format!("motly_key_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let envelope = protect_secret_at("oauth_token", "2-secret-token", Some(&dir)).unwrap();
+        assert!(envelope.starts_with("local:v1:"));
+        assert!(!envelope.contains("2-secret-token"));
+        assert_eq!(
+            unprotect_secret_at(&envelope, Some(&dir)).unwrap(),
+            "2-secret-token"
+        );
+
+        // The key file must exist and be private.
+        let key_path = dir.join("secrets.key");
+        let meta = std::fs::metadata(&key_path).expect("key file must exist");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let original_key = std::fs::read(&key_path).unwrap();
+
+        // A second envelope must use a fresh nonce, reuse the same key, and decrypt cleanly.
+        let again = protect_secret_at("oauth_token", "2-secret-token", Some(&dir)).unwrap();
+        assert_ne!(envelope, again);
+        assert_eq!(std::fs::read(&key_path).unwrap(), original_key);
+        assert_eq!(
+            unprotect_secret_at(&again, Some(&dir)).unwrap(),
+            "2-secret-token"
+        );
+
+        // Tampering must be rejected by the AEAD tag.
+        let mut bytes = envelope.into_bytes();
+        let last = bytes.len() - 2;
+        bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
+        assert!(unprotect_secret_at(&String::from_utf8(bytes).unwrap(), Some(&dir)).is_err());
+
+        // Corrupting key length must fail without overwriting the key file.
+        std::fs::write(&key_path, b"short").unwrap();
+        assert!(protect_secret_at("oauth_token", "2-secret-token", Some(&dir)).is_err());
+        assert_eq!(std::fs::read(&key_path).unwrap(), b"short");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_rejects_foreign_platform_envelopes() {
+        assert!(unprotect_secret("secret-service:v1:oauth_token").is_err());
+        assert!(unprotect_secret("dpapi:v1:AAAA").is_err());
     }
 
     #[cfg(target_os = "linux")]

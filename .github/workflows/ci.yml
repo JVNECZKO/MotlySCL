@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   check:
@@ -35,6 +36,12 @@ jobs:
       - name: Run unit tests
         run: cargo test --locked
 
+      - name: Run Clippy for Linux host
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Check demo-capture feature
+        run: cargo check --locked --features demo-capture
+
       - name: Run Clippy for Windows target
         run: cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 
@@ -43,3 +50,52 @@ jobs:
 
       - name: Check Linux target compilation
         run: cargo check --locked --target x86_64-unknown-linux-gnu
+
+  macos:
+    name: macOS Build, Test & Package
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: desktop
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable (Apple Silicon + Intel targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Run Clippy for Apple Silicon & Intel
+        run: |
+          cargo clippy --locked --target aarch64-apple-darwin --all-targets -- -D warnings
+          cargo clippy --locked --target x86_64-apple-darwin --all-targets -- -D warnings
+
+      - name: Package universal MotlySCL.app
+        working-directory: .
+        run: ./scripts/build-macos.sh --universal
+
+      - name: Smoke-test the bundle
+        working-directory: .
+        run: |
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" dist/MotlySCL.app/Contents/Info.plist
+          lipo -archs dist/MotlySCL.app/Contents/MacOS/MotlySCL
+          codesign --verify --deep --strict dist/MotlySCL.app
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotlySCL-macos
+          path: |
+            dist/MotlySCL-*-macos.zip
+            dist/SHA256SUMS.txt

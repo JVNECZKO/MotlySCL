@@ -244,9 +244,9 @@ pub fn apply_theme(ctx: &egui::Context) {
 }
 
 fn try_insert_font(defs: &mut FontDefinitions, key: &str, paths: &[&str]) -> bool {
-    // The Linux build carries these fonts in the executable so rendering does not
-    // depend on host font packages or AppImage mount-path behavior.
-    #[cfg(target_os = "linux")]
+    // Linux and macOS embed Noto Sans in the binary so UI and Vietnamese glyphs
+    // render consistently regardless of host font configuration or app bundle paths.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let bytes: &[u8] = match key {
             "ui_regular" => include_bytes!("../../assets/fonts/NotoSans-Regular.ttf"),
@@ -374,6 +374,17 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
                 "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             ],
         );
+        #[cfg(target_os = "macos")]
+        let has_mac_sym = try_insert_font(
+            &mut defs,
+            "ui_mac_sym",
+            &[
+                "/System/Library/Fonts/Apple Symbols.ttf",
+                "/System/Library/Fonts/Menlo.ttc",
+            ],
+        );
+        #[cfg(not(target_os = "macos"))]
+        let has_mac_sym = false;
 
         let fallback_specs: &[(u8, &str, &[&str])] = &[
             (
@@ -386,6 +397,9 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
                     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
                     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
                     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                    "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+                    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                    "/System/Library/Fonts/AquaKana.ttc",
                 ],
             ),
             (
@@ -397,6 +411,7 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
                     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
                     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
                     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                    "/System/Library/Fonts/AppleSDGothicNeo.ttc",
                 ],
             ),
             (
@@ -409,6 +424,9 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
                     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
                     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
                     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                    "/System/Library/Fonts/STHeiti Light.ttc",
+                    "/System/Library/Fonts/Supplemental/Songti.ttc",
+                    "/System/Library/Fonts/Hiragino Sans GB.ttc",
                 ],
             ),
             (
@@ -418,6 +436,8 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
                     r"C:\Windows\Fonts\seguisym.ttf",
                     r"C:\Windows\Fonts\seguiemj.ttf",
                     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    "/System/Library/Fonts/ZapfDingbats.ttf",
+                    "/System/Library/Fonts/Menlo.ttc",
                 ],
             ),
             (
@@ -428,6 +448,7 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
                     r"C:\Windows\Fonts\arial.ttf",
                     "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
                     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/System/Library/Fonts/Supplemental/Arial.ttf",
                 ],
             ),
         ];
@@ -440,6 +461,9 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
         }
 
         let mut reg_chain = vec!["ui_regular".to_string()];
+        if has_mac_sym {
+            reg_chain.push("ui_mac_sym".to_string());
+        }
         reg_chain.extend(fallbacks.iter().cloned());
 
         let mut semi_chain = Vec::new();
@@ -447,6 +471,9 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
             semi_chain.push("ui_semibold".to_string());
         }
         semi_chain.push("ui_regular".to_string());
+        if has_mac_sym {
+            semi_chain.push("ui_mac_sym".to_string());
+        }
         semi_chain.extend(fallbacks.iter().cloned());
 
         let mut bold_chain = Vec::new();
@@ -456,6 +483,9 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
             bold_chain.push("ui_semibold".to_string());
         }
         bold_chain.push("ui_regular".to_string());
+        if has_mac_sym {
+            bold_chain.push("ui_mac_sym".to_string());
+        }
         bold_chain.extend(fallbacks);
 
         defs.families

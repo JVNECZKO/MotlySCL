@@ -8,7 +8,7 @@ use crossbeam_channel::Sender;
 use crate::audio::headless::BgAction;
 use crate::i18n::Language;
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     HideRequested,
@@ -482,7 +482,231 @@ mod linux {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use crate::i18n::tr;
+    use crate::platform::macos_app;
+    use std::sync::Mutex;
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+    const ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
+    /// Menu-bar extras are drawn at 22pt tall; 44px keeps them crisp on Retina.
+    const ICON_PX: u32 = 44;
+
+    pub struct TrayController {
+        _tray: TrayIcon,
+        toggle: MenuItem,
+        play: MenuItem,
+        next: MenuItem,
+        previous: MenuItem,
+        quit: MenuItem,
+        hidden: Arc<AtomicBool>,
+        quit_flag: Arc<AtomicBool>,
+        bg_tx: Arc<Mutex<Option<Sender<BgAction>>>>,
+        lang: Mutex<Language>,
+        playing: AtomicBool,
+        last_tooltip: Mutex<String>,
+    }
+
+    impl TrayController {
+        pub fn init(
+            _hwnd: Option<isize>,
+            action_tx: Sender<TrayAction>,
+            hidden: Arc<AtomicBool>,
+            wake: Arc<dyn Fn() + Send + Sync>,
+        ) -> Option<Self> {
+            // `MainThreadMarker` is required by AppKit; MotlyApp is constructed from
+            // winit's `resumed` callback, which always runs on the main thread.
+            let decoded = image::load_from_memory(ICON_PNG).ok()?.to_rgba8();
+            let resized = image::imageops::resize(
+                &decoded,
+                ICON_PX,
+                ICON_PX,
+                image::imageops::FilterType::Triangle,
+            );
+            let icon = Icon::from_rgba(resized.into_raw(), ICON_PX, ICON_PX).ok()?;
+
+            let labels = tr(Language::English);
+            let menu = Menu::new();
+            let toggle = MenuItem::new(labels.tray_hide, true, None);
+            let play = MenuItem::new(labels.tray_play_pause, true, None);
+            let next = MenuItem::new(labels.tray_next, true, None);
+            let previous = MenuItem::new(labels.tray_prev, true, None);
+            let quit = MenuItem::new(labels.tray_quit, true, None);
+            let (id_toggle, id_play, id_next, id_previous, id_quit) = (
+                toggle.id().clone(),
+                play.id().clone(),
+                next.id().clone(),
+                previous.id().clone(),
+                quit.id().clone(),
+            );
+
+            let _ = menu.append(&toggle);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&play);
+            let _ = menu.append(&next);
+            let _ = menu.append(&previous);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&quit);
+
+            let tray = TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_tooltip("MotlySCL")
+                .with_icon(icon)
+                // The bundled artwork is already a coloured app mark; template
+                // rendering would flatten it to a silhouette.
+                .with_icon_as_template(false)
+                .build()
+                .ok()?;
+
+            let bg_tx: Arc<Mutex<Option<Sender<BgAction>>>> = Arc::new(Mutex::new(None));
+            let quit_flag = Arc::new(AtomicBool::new(false));
+
+            let menu_hidden = hidden.clone();
+            let menu_bg = bg_tx.clone();
+            let menu_quit = quit_flag.clone();
+            let menu_wake = wake;
+            MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+                let action = if event.id == id_toggle {
+                    Some(if menu_hidden.load(Ordering::Acquire) {
+                        TrayAction::ShowRequested
+                    } else {
+                        TrayAction::HideRequested
+                    })
+                } else if event.id == id_play {
+                    Some(TrayAction::PlayPause)
+                } else if event.id == id_next {
+                    Some(TrayAction::Next)
+                } else if event.id == id_previous {
+                    Some(TrayAction::Previous)
+                } else if event.id == id_quit {
+                    menu_quit.store(true, Ordering::Release);
+                    Some(TrayAction::Quit)
+                } else {
+                    None
+                };
+
+                let Some(action) = action else {
+                    return;
+                };
+                // Quit must always reach the event loop, even while the window is
+                // hidden and the loop is parked in `ControlFlow::Wait`.
+                if action == TrayAction::Quit {
+                    menu_hidden.store(false, Ordering::Release);
+                    let _ = action_tx.send(action);
+                    menu_wake();
+                    return;
+                }
+                let background = menu_hidden.load(Ordering::Acquire)
+                    && !matches!(
+                        action,
+                        TrayAction::ShowRequested | TrayAction::HideRequested
+                    );
+                if background {
+                    if let Some(tx) = menu_bg.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        let bg = match action {
+                            TrayAction::PlayPause => Some(BgAction::Toggle),
+                            TrayAction::Next => Some(BgAction::Next),
+                            TrayAction::Previous => Some(BgAction::Previous),
+                            _ => None,
+                        };
+                        if let Some(bg) = bg {
+                            let _ = tx.send(bg);
+                        }
+                    }
+                } else {
+                    let _ = action_tx.send(action);
+                    menu_wake();
+                }
+            }));
+
+            Some(Self {
+                _tray: tray,
+                toggle,
+                play,
+                next,
+                previous,
+                quit,
+                hidden,
+                quit_flag,
+                bg_tx,
+                lang: Mutex::new(Language::English),
+                playing: AtomicBool::new(false),
+                last_tooltip: Mutex::new("MotlySCL".to_string()),
+            })
+        }
+
+        pub fn attach_headless_tx(&self, tx: Sender<BgAction>) {
+            *self.bg_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        }
+
+        pub fn set_language(&self, lang: Language) {
+            *self.lang.lock().unwrap_or_else(|e| e.into_inner()) = lang;
+            let labels = tr(lang);
+            self.toggle
+                .set_text(if self.hidden.load(Ordering::Acquire) {
+                    labels.tray_show
+                } else {
+                    labels.tray_hide
+                });
+            self.play.set_text(if self.playing.load(Ordering::Relaxed) {
+                labels.tray_pause
+            } else {
+                labels.tray_play
+            });
+            self.next.set_text(labels.tray_next);
+            self.previous.set_text(labels.tray_prev);
+            self.quit.set_text(labels.tray_quit);
+        }
+
+        /// Called when the window is parked in the menu bar. The Dock icon is
+        /// dropped so the app lives exactly where the user expects it.
+        pub fn hide_now(&self) {
+            self.hidden.store(true, Ordering::Release);
+            macos_app::set_dock_icon_visible(false);
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.toggle.set_text(tr(lang).tray_show);
+        }
+
+        /// Called when the window comes back from the menu bar.
+        pub fn mark_shown(&self) {
+            macos_app::set_dock_icon_visible(true);
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.toggle.set_text(tr(lang).tray_hide);
+        }
+
+        pub fn quit_requested(&self) -> bool {
+            self.quit_flag.load(Ordering::Acquire)
+        }
+
+        pub fn update_now_playing(&self, track: Option<(&str, &str)>, playing: bool) {
+            self.playing.store(playing, Ordering::Relaxed);
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.play.set_text(if playing {
+                tr(lang).tray_pause
+            } else {
+                tr(lang).tray_play
+            });
+
+            let next_tip = match track {
+                Some((title, artist)) if !artist.is_empty() => {
+                    format!("MotlySCL — {title} ({artist})")
+                }
+                Some((title, _)) => format!("MotlySCL — {title}"),
+                None => "MotlySCL".to_string(),
+            };
+            let mut guard = self.last_tooltip.lock().unwrap_or_else(|e| e.into_inner());
+            if *guard != next_tip {
+                *guard = next_tip.clone();
+                let _ = self._tray.set_tooltip(Some(next_tip));
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 mod stub {
     use super::*;
 
@@ -522,7 +746,9 @@ mod stub {
 
 #[cfg(target_os = "linux")]
 pub use linux::TrayController;
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(target_os = "macos")]
+pub use macos::TrayController;
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub use stub::TrayController;
 #[cfg(target_os = "windows")]
 pub use win::TrayController;

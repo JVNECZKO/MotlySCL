@@ -98,6 +98,10 @@ fn select_linux_window_backend() {}
 fn main() -> Result<(), String> {
     restore_appimage_preload_env();
     select_linux_window_backend();
+    // macOS: claim the display name and Dark Aqua chrome before AppKit builds
+    // its default menu so the menu bar reads "MotlySCL" instead of "motly-scl".
+    #[cfg(target_os = "macos")]
+    platform::macos_app::install();
 
     let (cfg_path, cache_dir) = config::resolve_app_paths();
     let log_path = cfg_path
@@ -149,12 +153,13 @@ fn main() -> Result<(), String> {
         win_cfg,
         window_hidden,
         Some(activate_slot),
-        Box::new(move |egui_ctx, window, wake_tray| {
+        Box::new(move |egui_ctx, window, wake_tray, sync_tray| {
             Box::new(ui::MotlyApp::new(
                 egui_ctx,
                 window,
                 hidden_flag,
                 wake_tray,
+                sync_tray,
                 rt_handle,
                 cfg_path,
                 cache_dir,

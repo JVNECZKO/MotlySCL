@@ -64,7 +64,7 @@
 
 ## Overview
 
-MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud. Windows x64 and Linux x86_64 AppImage builds are available; native macOS remains on the [Roadmap](#roadmap-to-v20).
+MotlySCL is a standalone desktop SoundCloud player written entirely in native Rust using `winit`, `glutin`, `egui_glow`/`egui` (OpenGL), `rodio`/`symphonia`, and `rustls`. It contains no Electron runtime, no Chromium, no WebView2 process, and no `eframe` poll loop — delivering ultra-low memory overhead, zero UI redraw spin while minimized to the system tray, and direct high-bitrate streaming from SoundCloud. Windows x64, Linux x86_64 AppImage and macOS universal `.app` builds are available.
 
 - **Browser-Guided Authentication & Open-Source Auth API:** Supports **1-click Browser OAuth Allow sign-in** via Motly's open-source OAuth 2.1 + PKCE gateway ([`motlysuana.org`](https://motlysuana.org) · [Go source](https://github.com/motly-suana/motly-auth-api)), automatic **Firefox / Zen / LibreWolf cookie import**, smart Cookie/cURL/JSON token paste, or direct `oauth_token` entry talking straight to `api-v2.soundcloud.com` over TLS (`rustls`). Zero telemetry, zero analytics, and zero password collection.
 - **Audio Quality & Partial Go+ Support (No Widevine/PlayReady CDM):** Plays all standard SoundCloud streams (MP3, pure-Rust Ogg Opus, AAC, **AES-128-CBC `encrypted-hls`**) plus **non-DRM Go+ HQ (`256kbps` / `160kbps AAC`)** streams when your signed-in account has Go+ and SoundCloud provides non-CENC transcodings. Major-label Go+ tracks encrypted with **Widevine / PlayReady CENC DRM** cannot be decrypted by a pure native Rust client (no Chromium/WebView2 CDM), so MotlySCL cleanly plays SoundCloud's **official 30-second preview** with a clear amber **`PREVIEW 30S`** badge instead of failing.
@@ -113,14 +113,14 @@ Six live Liquid Glass views across MotlySCL `v1.7.9` — **Liked Tracks & Quick 
 | **Discovery, Library & Lyrics** | **Direct SoundCloud URL Resolver** (paste/submit SoundCloud track, playlist, or artist URLs from Search or `Ctrl+V` with strict HTTPS allowlist), right-click **Track Context Menu** (`Play Now`, `Play Next`, `Move Up/Down`, `Copy Link`, `View Artist`, `Like`), **Recently Played History** (`recent_history.json`, max 50 tracks, `Up Next \| Recently Played` tabs), **Discover** charts & **Related Tracks Radio**, clickable synced **Lyrics (`LRCLib`)**, **3rd-Party Playlist Importer**, Track & Artists search, full **Artist Profiles** |
 | **Appearance & Miniplayer** | Native Win32 DWM frameless maximize/restore/minimize animations, 72-bar minimal vector waveform seekbar + `AUTOMIX · BPM` pill badge, **Quick Audio Popover**, **Slide-Out Queue Drawer**, **Shortcuts Modal (`?` / `Ctrl+/`)**, bilingual UI (**English** / **Tiếng Việt**), 6 themes (**Liquid Glass**, **OLED Pitch Black**, Midnight Navy, Nord Arctic, Rosé Pine, Flat Minimal), 10 accent modes, **Floating Miniplayer (`Ctrl+M`)**, adaptive `620×400` layout, UI zoom (`Ctrl +/-/0`), lazy CJK/Emoji fonts, frameless 8-way resize |
 | **Performance & Ultra-Lite Mode** | All features **ON by default**; 13 persistent granular toggles in `config.json` + **1-click Ultra-Lite Mode** (Backdrop/Liquid Glass, Artwork `Full`/`Now Playing Only`/`Off`, CJK fonts, independent EQ, Speed/Pitch, Crossfade/AutoMix, Volume Normalization, Discover, Radio, Lyrics, Miniplayer, Importer, Wi-Fi Speakers), unfocused window frame throttling, minimize-to-taskbar deep sleep & GPU/RAM eviction |
-| **Windows & Linux Integration** | Zero-spin System Tray (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet` + Linux `ksni`), **One-Shot Startup/Manual Update Checker** (single 0-byte `HEAD` request, zero background polling, zero auto-download, toggleable in **About**), global media keys (`SMTC` / `MPRIS D-Bus`), bundled `Noto Sans` for Linux Vietnamese rendering, `Windows DPAPI` & Linux `Secret Service` encryption, `.json.bak` recovery |
+| **Windows, Linux & macOS Integration** | Zero-spin System Tray / Menu Bar (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet`, Linux `malloc_trim` + `ksni`, macOS `malloc_zone_pressure_relief` + `NSStatusItem`), **One-Shot Startup/Manual Update Checker** (single 0-byte `HEAD` request, zero background polling, zero auto-download, toggleable in **About**), global media keys (`SMTC` / `MPRIS D-Bus` / macOS `MPRemoteCommandCenter` & `MPNowPlayingInfoCenter`), bundled `Noto Sans` for Linux & macOS Vietnamese rendering, `Windows DPAPI`, Linux `Secret Service` & macOS `ChaCha20-Poly1305` encryption, `.json.bak` recovery |
 
 ---
 
 ## Quick Start
 
 1. Download `motly-scl.exe` (Windows x64 MSVC) or `MotlySCL-x86_64.AppImage` (Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2` + `libxkbcommon*`/X11/Wayland runtime libs & host PipeWire/PulseAudio routing) from the [Latest Release (`v1.7.10`)](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.10/SHA256SUMS.txt) (`v1.7.9` MSVC [VirusTotal Scan](https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1)).
-2. Run `motly-scl.exe` on Windows, or `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` on Linux. Single-instance detection (`flock` + `0o600` Unix socket on Linux, `Local\` mutex + Named Pipe on Windows) ensures launching again cleanly raises the running window without spawning duplicate windows or tray icons. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
+2. Run `motly-scl.exe` on Windows, `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` on Linux, or build the macOS universal `.app` from source (`./scripts/build-macos.sh --universal --dmg`; prebuilt `.dmg` releases start in `v1.8.0`). Single-instance detection (`flock` + `0o600` Unix socket on Linux & macOS, `Local\` mutex + Named Pipe on Windows) ensures launching again cleanly raises the running window without spawning duplicate windows or tray icons. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
 
 Linux AppImages support X11/Wayland, native window decorations and resizing, **MPRIS D-Bus** media controls, **StatusNotifier (`ksni`)** system tray, automatic default audio route switching, and embedded `Noto Sans` for crisp Vietnamese rendering across distributions. On Wayland sessions with XWayland available, MotlySCL defaults to XWayland for reliable window resizing (`MOTLY_FORCE_WAYLAND=1` opts into native Wayland). Credentials on Linux are stored via **Secret Service** (GNOME Keyring / KWallet); if unavailable, settings still persist while credentials stay in-memory only for the session.
 
@@ -132,7 +132,7 @@ Open **Settings -> Account & General** (or click **Sign in with SoundCloud** fro
 2. **Firefox / Zen / LibreWolf / Floorp / Waterfox:** Click **Auto-Import Firefox / Zen Cookie** to safely copy and read your active `oauth_token` without locking the browser.
 3. **Manual Token (`oauth_token` / Smart Paste via F12):** Log in at [soundcloud.com](https://soundcloud.com), press `F12` -> **Application** (Chrome/Edge) or **Storage** (Firefox) -> **Cookies**, copy `oauth_token` (or paste any Cookie header / cURL / JSON snippet), and click **Sign In**.
 
-Your credentials are saved locally in `%APPDATA%\MotlySCL\MotlySCL\config\config.json` (or beside `motly-scl.exe` if you create an empty `config.json` next to the binary for portable mode).
+Your credentials are saved locally in `%APPDATA%\MotlySCL\MotlySCL\config\config.json` on Windows, `~/.config/MotlySCL/config.json` on Linux, or `~/Library/Application Support/org.motlysuana.MotlySCL/config.json` on macOS (or beside the binary if you create an empty `config.json` next to it for portable mode).
 
 ---
 
@@ -147,7 +147,7 @@ MotlySCL is built to be auditable end-to-end across both the desktop client and 
   - **Encrypted sessions & instant revocation:** OAuth tokens needed for session refresh are sealed at rest with **AES-256-GCM**, bound to an opaque random `session_id` (and strictly host-pinned so `motlysuana.org` sessions are never sent to backup hosts), and deleted server-side immediately via `POST /auth/logout` when you sign out. You can also self-host `motly-auth-api` with Docker or Fly.io.
 - **Zero-Intermediary Mode (Direct SoundCloud Only):** If you prefer not to touch any OAuth gateway at all, use **Firefox / Zen Auto-Import** or paste your `oauth_token` directly (`F12` / Smart Paste). In direct-token mode, MotlySCL connects directly to SoundCloud (`soundcloud.com`, `api-v2.soundcloud.com`, and SoundCloud CDN hosts) over `rustls` TLS and never calls `motlysuana.org`.
 - **Outbound Network Transparency:** MotlySCL includes **zero telemetry, zero crash-reporting uploaders, zero background polling / silent binary auto-updaters, and zero external audio downloaders**. Audio streaming and HTTPS-allowlisted `/resolve` links connect strictly to official SoundCloud endpoints (plus your selected OAuth gateway when signed in via 1-click Browser Allow). **Synced Lyrics** (`https://lrclib.net`) and the **Playlist Importer** (allowlisted Spotify/Apple/Deezer/Tidal/Amazon/Resso hosts with hop-by-hop redirect validation, 15s timeout, and 2 MiB size cap) run strictly on user interaction with zero SoundCloud auth/origin headers. Optional **Wi-Fi Speakers (Google Cast & DLNA/UPnP)** run `mDNS`/`SSDP` LAN scans strictly when opened and only relay to verified private RFC1918 LAN speakers via an ephemeral localhost/LAN HTTP server guarded by a random 128-bit token (0 SoundCloud auth headers sent to speakers, 0 background sockets when closed or disabled). The **One-Shot Update Checker** sends at most a single 0-byte `HEAD` request to `https://github.com/motly-suana/MotlySCL/releases/latest` at startup (toggleable in **Settings → About**) or on manual button click using an isolated transient client dropped immediately, opening the GitHub Release page in your browser instead of downloading binaries. Listening history (`recent_history.json`, capped at 50 tracks) stays strictly local. See [`SECURITY.md`](SECURITY.md#3-complete-outbound-network-inventory) for the full inventory.
-- **Local Token Encryption (`Windows DPAPI`):** On Windows, `oauth_token` and `oauth_session_id` persisted in `config.json` are automatically sealed at rest via **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`, `dpapi:v1:` format) bound to your current Windows user account, with transparent DPAPI sealing for any plaintext config fields.
+- **Local Token Encryption (`Windows DPAPI`, `Linux Secret Service`, `macOS ChaCha20-Poly1305`):** On Windows, `oauth_token` and `oauth_session_id` persisted in `config.json` are automatically sealed at rest via **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`, `dpapi:v1:` format) tied to your Windows user account. On Linux, they are stored in your **Secret Service** (`GNOME Keyring` / `KWallet` under `org.motlysuana.MotlySCL`, never falling back to plaintext on disk). On macOS, they are sealed with **ChaCha20-Poly1305** (`ring`, `local:v1:` format) using a CSPRNG `0o600` `secrets.key` beside `config.json`, with temporary key/plaintext buffers volatile-zeroized after use (avoiding ad-hoc Keychain prompt loops).
 
 ---
 
@@ -163,7 +163,7 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 
 ### `v1.8` — Packaging Expansion, macOS & Update Experience
 - [ ] **Linux `.deb` / `.rpm` Packages:** Native distro packages alongside the existing `x86_64.AppImage` artifact.
-- [ ] **Native macOS Builds (`.app` Universal):** Menu bar tray controls, macOS Keychain storage, and native `MPNowPlayingInfoCenter` hardware media key support.
+- [x] **Native macOS Builds (`.app` Universal):** Menu bar (`NSStatusItem`) tray controls with background playback, native `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter` media keys & Now Playing, a `Window` menu, and an encrypted local credential store (the login Keychain is intentionally skipped — ad-hoc builds prompt on every read/write, which the per-save credential rewrite would turn into an endless dialog).
 - [x] **One-Shot Update Checker (`v1.7.7`):** Non-intrusive release badge in Sidebar & Settings → **About** checking GitHub Releases once at launch (toggleable) or manually via a single 0-byte `HEAD` request (zero background polling, zero auto-download).
 
 ### `v1.9` — Playback Depth, Queue Organization & Visualizer
@@ -237,6 +237,54 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
 Output binary: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
+### Build on macOS (Universal `.app`)
+
+Requires the Rust toolchain and Xcode Command Line Tools (`xcode-select --install`). No Homebrew packages, no Electron or WebView.
+
+```bash
+# Builds arm64 + x86_64, assembles MotlySCL.app, ad-hoc signs it, and packs a zip/dmg
+./scripts/build-macos.sh --universal --dmg
+
+# Native architecture only, no .dmg
+./scripts/build-macos.sh
+```
+
+Outputs:
+
+| Path | What it is |
+| :--- | :--- |
+| `dist/MotlySCL.app` | App bundle with the native macOS squircle icon |
+| `dist/MotlySCL-<version>-macos.zip` | Zipped bundle |
+| `dist/MotlySCL-<version>-macos.dmg` | Drag-to-Applications image (`--dmg`) |
+| `dist/SHA256SUMS.txt` | Checksums |
+
+Manual build without the script:
+
+```bash
+cd desktop
+cargo test --locked
+cargo build --release --locked
+```
+
+#### macOS integration
+
+| Area | Behaviour |
+| :--- | :--- |
+| Window chrome | Native titlebar and traffic lights; AppKit is pinned to Dark Aqua so the chrome matches the bundled themes |
+| Menu bar | `MotlySCL` App menu plus a native **Window** menu (`⌘M` minimize, `⌘W` close, Zoom, Bring All to Front) |
+| Menu-bar extra | `NSStatusItem` (Hide/Show, Play/Pause, Next, Previous, Quit); closing the window with *Minimize to Menu Bar* parks the app there and drops the Dock icon |
+| Media keys | F8/F9/F10, AirPods and keyboard transport buttons via `MPRemoteCommandCenter` |
+| Now Playing | Title, artist, elapsed time and album art in Control Center, the Lock Screen and the Touch Bar |
+| Shortcuts | Every `Ctrl` binding becomes **⌘**; the floating miniplayer is **⇧⌘M** because ⌘M is *Window ▸ Minimize* |
+| Credentials | ChaCha20-Poly1305 envelope (`local:v1:`) with a `0600` `secrets.key` beside `config.json` |
+| Configuration | `~/Library/Application Support/org.motlysuana.MotlySCL/` (portable mode still works) |
+
+#### Regenerating the macOS icon
+
+```bash
+python3 -m pip install Pillow      # tooling only
+python3 scripts/make-macos-icon.py # rewrites packaging/macos/AppIcon.icns
+```
 
 ---
 
@@ -247,6 +295,7 @@ Thanks to everyone helping push native Rust performance and cross-platform polis
 - **[Motlysuana (`@motly-suana`)](https://github.com/motly-suana)** — Creator & Maintainer (OpenGL engine, HLS/seek pipeline, Windows DPAPI, `motly-auth-api`)
 - **[minh.sys (`@bnhminh1010`)](https://github.com/bnhminh1010)** — Native Linux `x86_64` AppImage port, MPRIS D-Bus, `ksni` tray, Secret Service storage, custom EQ presets & 20-point stability/security fixes ([#1](https://github.com/motly-suana/MotlySCL/pull/1))
 - **[Bui Huy Hoang (`@dusk2608-cyber`)](https://github.com/dusk2608-cyber)** — Discover charts & Radio, 6 themes (OLED Pitch Black), Speed/Pitch Shift DSP, Synced LRCLib Lyrics, Floating Miniplayer, Playlist Importer & Win32 resize controls ([#2](https://github.com/motly-suana/MotlySCL/pull/2))
+- **[`@JVNECZKO`](https://github.com/JVNECZKO)** — Native macOS universal `.app` port, `NSStatusItem` Menu Bar tray & background playback, `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter` media controls, Dock/Window menu integration & `ChaCha20-Poly1305` local credential store ([#5](https://github.com/motly-suana/MotlySCL/pull/5))
 - **[`@ra1n08`](https://github.com/ra1n08)** — Reported & isolated Linux Fedora 45 PipeWire master-volume routing, Chrome audio contention recovery, and single-instance duplicate window/tray fixes for `v1.7.10` ([#4](https://github.com/motly-suana/MotlySCL/issues/4))
 
 ---

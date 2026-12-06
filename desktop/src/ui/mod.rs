@@ -250,6 +250,9 @@ pub struct MotlyApp {
     /// client until verify succeeds (persist) or fails (revert).
     token_pending_persist: bool,
     explicit_quit: bool,
+    /// macOS: `Window` menu has been merged into AppKit's main menu.
+    #[cfg(target_os = "macos")]
+    macos_menu_installed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -266,6 +269,7 @@ impl MotlyApp {
         window: &Window,
         window_hidden: Arc<AtomicBool>,
         wake_tray: Arc<dyn Fn() + Send + Sync>,
+        sync_tray: crate::platform::TraySyncFn,
         rt: tokio::runtime::Handle,
         cfg_path: PathBuf,
         cache_dir: PathBuf,
@@ -340,6 +344,7 @@ impl MotlyApp {
         artwork.set_mode(config.artwork_mode);
         let media =
             MediaController::start(hwnd_ptr, media_tx, window_hidden.clone(), wake_ui.clone());
+        media.set_allow_cover_url(config.artwork_mode != ArtworkMode::Off);
         let tray = TrayController::init(hwnd_isize, tray_tx, window_hidden.clone(), wake_tray);
         if let Some(ref t) = tray {
             t.set_language(config.language);
@@ -353,6 +358,7 @@ impl MotlyApp {
             event_tx.clone(),
             window_hidden.clone(),
             wake_ui.clone(),
+            sync_tray,
         );
         audio.attach_headless_tx(headless.tx.clone());
         media.attach_headless_tx(headless.tx.clone());
@@ -526,6 +532,8 @@ impl MotlyApp {
             secret_store_warned: false,
             token_pending_persist: false,
             explicit_quit: false,
+            #[cfg(target_os = "macos")]
+            macos_menu_installed: false,
         };
 
         let demo_mode = cfg!(feature = "demo-capture") && std::env::var_os("MOTLY_DEMO_VIEW").is_some();
@@ -817,7 +825,18 @@ impl MotlyApp {
         }
 
         self.artwork.set_mode(self.config.artwork_mode);
-        if self.config.artwork_mode != ArtworkMode::Off {
+        self.media
+            .set_allow_cover_url(self.config.artwork_mode != ArtworkMode::Off);
+        if self.config.artwork_mode == ArtworkMode::Off {
+            if let Some(track) = self.current_track().cloned() {
+                let snap = self.audio.snapshot();
+                self.media
+                    .set_metadata(&track.title, &track.artist, snap.duration_secs, None);
+                if snap.has_track {
+                    self.media.set_playback(snap.is_playing, snap.position_secs);
+                }
+            }
+        } else {
             if let Some(url) = self
                 .current_track()
                 .and_then(|t| t.artwork_url.as_deref())
@@ -928,12 +947,7 @@ impl MotlyApp {
 
         if trim_os_memory {
             icons::clear_icon_cache(ctx);
-            #[cfg(target_os = "windows")]
-            unsafe {
-                use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-                use windows_sys::Win32::System::Threading::GetCurrentProcess;
-                let _ = K32EmptyWorkingSet(GetCurrentProcess());
-            }
+            crate::platform::trim_process_memory();
         }
     }
 
@@ -1660,6 +1674,7 @@ impl MotlyApp {
             &track.title,
             &track.artist,
             track.duration_ms as f64 / 1000.0,
+            track.artwork_url.as_deref(),
         );
         self.media.set_playback(true, 0.0);
 
@@ -2529,8 +2544,14 @@ impl MotlyApp {
                         self.cache_tracks = c;
                         if entered_preview {
                             if let Some(track) = self.current_track().cloned() {
-                                let dur = self.audio.snapshot().duration_secs;
-                                self.media.set_metadata(&track.title, &track.artist, dur);
+                                let snap = self.audio.snapshot();
+                                self.media.set_metadata(
+                                    &track.title,
+                                    &track.artist,
+                                    snap.duration_secs,
+                                    track.artwork_url.as_deref(),
+                                );
+                                self.media.set_playback(snap.is_playing, snap.position_secs);
                             }
                             self.show_toast(
                                 ctx,
@@ -2724,6 +2745,7 @@ impl MotlyApp {
                             &track.title,
                             &track.artist,
                             track.duration_ms as f64 / 1000.0,
+                            track.artwork_url.as_deref(),
                         );
                         self.media.set_playback(true, 0.0);
 
@@ -3073,6 +3095,13 @@ impl NativeApp for MotlyApp {
         self.scan_loaded_scripts();
     }
 
+    fn on_headless_tray_sync(&mut self, track: Option<(&str, &str)>, playing: bool) {
+        self.last_media_playing = Some(playing);
+        if let Some(ref tray) = self.tray {
+            tray.update_now_playing(track, playing);
+        }
+    }
+
     fn on_exit(&mut self) {
         self.audio.stop();
     }
@@ -3080,6 +3109,15 @@ impl NativeApp for MotlyApp {
     fn update(&mut self, ctx: &egui::Context, _window: &Window) {
         if self.window_hidden.load(Ordering::Acquire) {
             return;
+        }
+
+        // macOS: AppKit throws if the main menu is replaced while it is still
+        // inside `applicationDidFinishLaunching`, so the Window menu is added on
+        // the first painted frame instead of from the constructor.
+        #[cfg(target_os = "macos")]
+        if !self.macos_menu_installed {
+            self.macos_menu_installed = true;
+            crate::platform::macos_app::install_window_menu();
         }
 
         let now = ctx.input(|i| i.time);
@@ -3144,12 +3182,21 @@ impl NativeApp for MotlyApp {
             }
         }
 
-        // Global keyboard shortcuts when no text input holds focus
+        // Global keyboard shortcuts when no text input holds focus.
+        //
+        // `Modifiers::command` is the platform-idiomatic primary modifier: Control on
+        // Windows/Linux, Command on macOS. Using it keeps the Windows/Linux bindings
+        // byte-for-byte identical while making every shortcut a ⌘-shortcut on macOS.
         set_active_theme(self.config.theme_preset);
         set_backdrop_effects_enabled(self.config.enable_backdrop_effects);
+        // `⌘M` belongs to the standard Window ▸ Minimize item on macOS, so the
+        // floating miniplayer uses `⇧⌘M` there to avoid an AppKit key-equivalent clash.
+        let miniplayer_chord = |m: &egui::Modifiers| {
+            m.command && if cfg!(target_os = "macos") { m.shift } else { true }
+        };
         if !ctx.wants_keyboard_input() {
             if (self.config.enable_miniplayer
-                && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::M)))
+                && ctx.input(|i| miniplayer_chord(&i.modifiers) && i.key_pressed(egui::Key::M)))
                 || (self.miniplayer_mode && ctx.input(|i| i.key_pressed(egui::Key::Escape)))
             {
                 self.toggle_miniplayer(ctx);
@@ -3167,17 +3214,17 @@ impl NativeApp for MotlyApp {
                 }
             } else if ctx.input(|i| {
                 i.key_pressed(egui::Key::Questionmark)
-                    || (i.modifiers.ctrl && i.key_pressed(egui::Key::Slash))
+                    || (i.modifiers.command && i.key_pressed(egui::Key::Slash))
             }) {
                 self.shortcuts_open = !self.shortcuts_open;
             } else if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
                 self.toggle_play_or_start();
-            } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowRight)) {
+            } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::ArrowRight)) {
                 self.play_next(false);
-            } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowLeft)) {
+            } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::ArrowLeft)) {
                 self.play_prev();
             } else if ctx.input(|i| {
-                (!i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight))
+                (!i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight))
                     || (!i.modifiers.any() && i.key_pressed(egui::Key::L))
             }) {
                 let dur = current_track_cloned
@@ -3190,7 +3237,7 @@ impl NativeApp for MotlyApp {
                     self.seek_to(target, snap.is_playing);
                 }
             } else if ctx.input(|i| {
-                (!i.modifiers.ctrl && !i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
+                (!i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
                     || (!i.modifiers.any() && i.key_pressed(egui::Key::J))
             }) {
                 if snap.has_track {
@@ -3206,13 +3253,15 @@ impl NativeApp for MotlyApp {
                 }
                 self.audio.set_volume(self.config.volume);
                 self.save_config();
-            } else if ctx.input(|i| i.modifiers.ctrl && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals))) {
+            } else if ctx.input(|i| {
+                i.modifiers.command && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals))
+            }) {
                 self.ui_zoom = (self.ui_zoom + 0.1).clamp(0.75, 1.5);
                 ctx.set_zoom_factor(self.ui_zoom);
-            } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Minus)) {
+            } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Minus)) {
                 self.ui_zoom = (self.ui_zoom - 0.1).clamp(0.75, 1.5);
                 ctx.set_zoom_factor(self.ui_zoom);
-            } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Num0)) {
+            } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Num0)) {
                 self.ui_zoom = 1.0;
                 ctx.set_zoom_factor(1.0);
             }

@@ -18,6 +18,7 @@ use crate::api::SoundCloudClient;
 use crate::audio::engine::{AudioEngine, PlayTrackRequest, PrefetchTrackHint};
 use crate::audio::media_keys::{MediaAction, MediaController};
 use crate::models::{AppEvent, RepeatMode, StreamQuality, Track};
+use crate::platform::TraySyncFn;
 
 #[derive(Debug, Clone)]
 pub enum BgAction {
@@ -114,6 +115,7 @@ pub struct HeadlessController {
 }
 
 impl HeadlessController {
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         rt: tokio::runtime::Handle,
         client: SoundCloudClient,
@@ -122,6 +124,7 @@ impl HeadlessController {
         event_tx: Sender<AppEvent>,
         window_hidden: Arc<AtomicBool>,
         wake_ui: Arc<dyn Fn() + Send + Sync>,
+        sync_tray: TraySyncFn,
     ) -> Self {
         let (tx, rx): (Sender<BgAction>, Receiver<BgAction>) = crossbeam_channel::unbounded();
         let inner = Arc::new(Mutex::new(SharedInner::default()));
@@ -141,6 +144,7 @@ impl HeadlessController {
                         &event_tx,
                         &window_hidden,
                         &wake_ui,
+                        &sync_tray,
                     );
                 }
             });
@@ -194,6 +198,13 @@ impl HeadlessController {
     }
 }
 
+fn current_tray_meta(state: &Arc<Mutex<SharedInner>>) -> Option<(String, String)> {
+    let g = state.lock().unwrap_or_else(|e| e.into_inner());
+    g.queue_index
+        .and_then(|i| g.queue.get(i))
+        .map(|t| (t.title.clone(), t.artist.clone()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_bg_action(
     action: BgAction,
@@ -205,25 +216,29 @@ fn handle_bg_action(
     _event_tx: &Sender<AppEvent>,
     _window_hidden: &Arc<AtomicBool>,
     _wake_ui: &Arc<dyn Fn() + Send + Sync>,
+    sync_tray: &TraySyncFn,
 ) {
     match action {
         BgAction::Play => {
             audio.play();
             let snap = audio.snapshot();
             media.set_playback(true, snap.position_secs);
+            sync_tray(current_tray_meta(state), true);
         }
         BgAction::Pause => {
             audio.pause();
             let snap = audio.snapshot();
             media.set_playback(false, snap.position_secs);
+            sync_tray(current_tray_meta(state), false);
         }
         BgAction::Toggle => {
             let snap = audio.snapshot();
             if snap.has_track {
                 let now_playing = audio.toggle_pause();
                 media.set_playback(now_playing, snap.position_secs);
+                sync_tray(current_tray_meta(state), now_playing);
             } else {
-                play_index_locked(state, 0, client, audio, media);
+                play_index_locked(state, 0, client, audio, media, sync_tray);
             }
         }
         BgAction::SeekTo(secs) => {
@@ -250,7 +265,13 @@ fn handle_bg_action(
                 }
             };
             if let Some(idx) = next_idx {
-                play_index_locked(state, idx, client, audio, media);
+                play_index_locked(state, idx, client, audio, media, sync_tray);
+            } else {
+                let snap = audio.snapshot();
+                if !snap.is_playing {
+                    media.set_playback(false, snap.position_secs);
+                    sync_tray(current_tray_meta(state), false);
+                }
             }
         }
         BgAction::AudioEnded => {
@@ -269,7 +290,13 @@ fn handle_bg_action(
                 }
             };
             if let Some(idx) = next_idx {
-                play_index_locked(state, idx, client, audio, media);
+                play_index_locked(state, idx, client, audio, media, sync_tray);
+            } else {
+                let snap = audio.snapshot();
+                if !snap.is_playing {
+                    media.set_playback(false, snap.position_secs);
+                    sync_tray(current_tray_meta(state), false);
+                }
             }
         }
         BgAction::TrackCrossfaded {
@@ -296,6 +323,7 @@ fn handle_bg_action(
                             t.title.clone(),
                             t.artist.clone(),
                             t.duration_ms as f64 / 1000.0,
+                            t.artwork_url.clone(),
                         )
                     });
                     let hint = if g.transitions_enabled {
@@ -315,9 +343,10 @@ fn handle_bg_action(
                     (None, None)
                 }
             };
-            if let Some((title, artist, dur_secs)) = meta_opt {
-                media.set_metadata(&title, &artist, dur_secs);
+            if let Some((title, artist, dur_secs, cover_url)) = meta_opt {
+                media.set_metadata(&title, &artist, dur_secs, cover_url.as_deref());
                 media.set_playback(true, 0.0);
+                sync_tray(Some((title, artist)), true);
             }
             audio.set_next_track_hint(next_hint);
         }
@@ -340,7 +369,7 @@ fn handle_bg_action(
                 }
             };
             if let Some(idx) = prev_idx {
-                play_index_locked(state, idx, client, audio, media);
+                play_index_locked(state, idx, client, audio, media, sync_tray);
             }
         }
     }
@@ -352,6 +381,7 @@ fn play_index_locked(
     client: &SoundCloudClient,
     audio: &AudioEngine,
     media: &MediaController,
+    sync_tray: &TraySyncFn,
 ) {
     let (track, prefer_hq, cache_limit_mb, next_hint) = {
         let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -381,8 +411,10 @@ fn play_index_locked(
         &track.title,
         &track.artist,
         track.duration_ms as f64 / 1000.0,
+        track.artwork_url.as_deref(),
     );
     media.set_playback(true, 0.0);
+    sync_tray(Some((track.title.clone(), track.artist.clone())), true);
 
     let gen = audio.play_track(
         client.clone(),

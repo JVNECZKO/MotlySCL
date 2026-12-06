@@ -231,12 +231,14 @@ pub fn render_performance_tab(
 
         card_divider(ui);
 
+        let perf_mini_title = crate::i18n::keys(s.perf_miniplayer_title);
+        let perf_mini_sub = crate::i18n::keys(s.perf_miniplayer_sub);
         feature_switch_row(
             ui,
             action,
             "perf_miniplayer",
-            s.perf_miniplayer_title,
-            s.perf_miniplayer_sub,
+            &perf_mini_title,
+            &perf_mini_sub,
             &mut config.enable_miniplayer,
             accent,
         );

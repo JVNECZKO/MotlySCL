@@ -597,9 +597,27 @@ pub fn resolve_app_paths() -> (PathBuf, PathBuf) {
         }
     }
 
-    if let Some(proj) = ProjectDirs::from("com", "MotlySCL", "MotlySCL") {
+    // CoreFoundation–style bundle identifiers per platform: macOS keeps its
+    // files under `~/Library/Application Support/org.motlysuana.MotlySCL`.
+    #[cfg(target_os = "macos")]
+    let dirs = ProjectDirs::from("org", "motlysuana", "MotlySCL");
+    #[cfg(not(target_os = "macos"))]
+    let dirs = ProjectDirs::from("com", "MotlySCL", "MotlySCL");
+
+    if let Some(proj) = dirs {
         let cfg = proj.config_dir().join("config.json");
         let cache = proj.cache_dir().join("audio");
+        #[cfg(target_os = "macos")]
+        if !cfg.exists() {
+            if let Some(legacy_proj) = ProjectDirs::from("com", "MotlySCL", "MotlySCL") {
+                let legacy_cfg = legacy_proj.config_dir().join("config.json");
+                if legacy_cfg.exists() {
+                    if let Ok(raw) = fs::read(&legacy_cfg) {
+                        let _ = write_atomic_private(&cfg, &raw, false);
+                    }
+                }
+            }
+        }
         return (cfg, cache);
     }
 
@@ -609,10 +627,21 @@ pub fn resolve_app_paths() -> (PathBuf, PathBuf) {
     )
 }
 
+/// Path of the per-user key that protects credentials at rest on macOS. It sits
+/// next to `config.json` and is created with mode `0600` on first use.
+#[cfg(target_os = "macos")]
+pub fn secret_key_path() -> PathBuf {
+    let (cfg, _) = resolve_app_paths();
+    cfg.parent()
+        .map(|dir| dir.join("secrets.key"))
+        .unwrap_or_else(|| PathBuf::from("secrets.key"))
+}
+
 fn unprotect_optional_secret<F>(
     raw: Option<String>,
     normalize: F,
     needs_migration: &mut bool,
+    cfg_dir: Option<&Path>,
 ) -> Option<String>
 where
     F: FnOnce(&str) -> Option<String>,
@@ -623,13 +652,17 @@ where
         return None;
     }
     if crate::platform::secrets::is_protected_secret(trimmed) {
-        let Ok(plain) = crate::platform::secrets::unprotect_secret(trimmed) else {
+        let Ok(plain) = crate::platform::secrets::unprotect_secret_at(trimmed, cfg_dir) else {
             return None;
         };
         normalize(&plain)
     } else {
         let normalized = normalize(trimmed)?;
-        if cfg!(any(target_os = "windows", target_os = "linux")) {
+        if cfg!(any(
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "macos"
+        )) {
             *needs_migration = true;
         }
         Some(normalized)
@@ -639,10 +672,11 @@ where
 fn protect_optional_secret(
     slot: &str,
     val: &mut Option<String>,
+    cfg_dir: Option<&Path>,
 ) -> Result<Option<String>, String> {
     if let Some(plain) = val.as_deref() {
         if !plain.is_empty() {
-            match crate::platform::secrets::protect_secret(slot, plain) {
+            match crate::platform::secrets::protect_secret_at(slot, plain, cfg_dir) {
                 Ok(envelope) => {
                     *val = Some(envelope);
                     return Ok(None);
@@ -712,10 +746,12 @@ impl AppConfig {
 
     fn hydrate(mut cfg: Self, path: &Path) -> Self {
         let mut needs_secret_migration = false;
+        let cfg_dir = path.parent();
         cfg.oauth_token = unprotect_optional_secret(
             cfg.oauth_token.take(),
             normalize_oauth_token,
             &mut needs_secret_migration,
+            cfg_dir,
         );
         cfg.oauth_session_id = unprotect_optional_secret(
             cfg.oauth_session_id.take(),
@@ -728,6 +764,7 @@ impl AppConfig {
                 }
             },
             &mut needs_secret_migration,
+            cfg_dir,
         );
         cfg.oauth_api_host = cfg
             .oauth_api_host
@@ -778,13 +815,17 @@ impl AppConfig {
                 };
             }
         }
-        if needs_secret_migration && cfg.save_to(path).is_err() && cfg!(target_os = "linux") {
-            // Keep the active in-memory session, but never leave a legacy plaintext token
-            // on disk when Secret Service is unavailable during migration.
-            let mut sanitized = cfg.clone();
-            sanitized.oauth_token = None;
-            sanitized.oauth_session_id = None;
-            let _ = sanitized.save_to(path);
+        if needs_secret_migration {
+            // Never copy plaintext credentials into `config.json.bak` during migration.
+            if cfg.save_to_inner(path, false).is_err() && cfg!(target_os = "linux") {
+                // Keep the active in-memory session, but never leave a legacy plaintext token
+                // on disk when Secret Service is unavailable during migration.
+                let mut sanitized = cfg.clone();
+                sanitized.oauth_token = None;
+                sanitized.oauth_session_id = None;
+                let _ = sanitized.save_to_inner(path, false);
+            }
+            let _ = fs::remove_file(path.with_extension("json.bak"));
         }
         cfg
     }
@@ -800,21 +841,26 @@ impl AppConfig {
     ///   so they were left out and the user will be signed out next launch.
     /// - `Err` when the config file itself could not be written.
     pub fn save_to(&self, path: &Path) -> Result<Option<String>, String> {
+        self.save_to_inner(path, true)
+    }
+
+    fn save_to_inner(&self, path: &Path, keep_backup: bool) -> Result<Option<String>, String> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("Failed to create config directory: {e}"))?;
             }
         }
+        let cfg_dir = path.parent();
         let mut persisted = self.clone();
         let mut warnings: Vec<String> = Vec::new();
         if let Some(warning) =
-            protect_optional_secret("oauth_token", &mut persisted.oauth_token)?
+            protect_optional_secret("oauth_token", &mut persisted.oauth_token, cfg_dir)?
         {
             warnings.push(warning);
         }
         if let Some(warning) =
-            protect_optional_secret("oauth_session_id", &mut persisted.oauth_session_id)?
+            protect_optional_secret("oauth_session_id", &mut persisted.oauth_session_id, cfg_dir)?
         {
             warnings.push(warning);
         }
@@ -822,7 +868,7 @@ impl AppConfig {
         let json = serde_json::to_vec_pretty(&persisted)
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
 
-        write_atomic_private(path, &json, true)?;
+        write_atomic_private(path, &json, keep_backup)?;
         if warnings.is_empty() {
             Ok(None)
         } else {
@@ -1292,6 +1338,40 @@ mod tests {
         let clamped = AppConfig::load_from(&path);
         assert_eq!(clamped.transition_mode, TransitionMode::Crossfade);
         assert!((clamped.transition_secs - 12.0).abs() < 1e-4);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn plaintext_migration_never_leaves_plaintext_in_config_or_backup() {
+        let _secret_guard = SECRET_CONFIG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "motly_cfg_mig_bak_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let bak_path = path.with_extension("json.bak");
+        fs::write(&bak_path, r#"{"oauth_token":"2-stale-plain-bak"}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"oauth_token":"2-mig-plain-secret","oauth_session_id":"sid_mig_plain"}"#,
+        )
+        .unwrap();
+
+        let loaded = AppConfig::load_from(&path);
+        assert_eq!(loaded.oauth_token.as_deref(), Some("2-mig-plain-secret"));
+        assert_eq!(loaded.oauth_session_id.as_deref(), Some("sid_mig_plain"));
+
+        let persisted = fs::read_to_string(&path).unwrap();
+        assert!(!persisted.contains("2-mig-plain-secret"));
+        assert!(!persisted.contains("sid_mig_plain"));
+        assert!(!bak_path.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

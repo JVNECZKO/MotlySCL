@@ -390,7 +390,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 34.0,
                 19.0,
                 "motly_prev",
-                s.prev_tip,
+                &crate::i18n::keys(s.prev_tip),
                 false,
                 props.accent,
                 |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_SKIP_BACK, pt, sz, col),
@@ -403,7 +403,7 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 34.0,
                 19.0,
                 "motly_next",
-                s.next_tip,
+                &crate::i18n::keys(s.next_tip),
                 false,
                 props.accent,
                 |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_SKIP_FORWARD, pt, sz, col),
@@ -894,17 +894,17 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
             }
 
             if props.enable_miniplayer && cursor_x - 15.0 >= right_min {
-                let mini_tip = match props.lang {
+                let mini_tip = crate::i18n::keys(match props.lang {
                     Language::Vietnamese => "Trình phát thu nhỏ (Ctrl+M)",
                     Language::English => "Floating Miniplayer (Ctrl+M)",
-                };
+                });
                 if transport_icon(
                     ui,
                     pos2(cursor_x, cy),
                     28.0,
                     15.5,
                     "motly_bar_mini",
-                    mini_tip,
+                    &mini_tip,
                     false,
                     props.accent,
                     |c, p, pt, sz, col| paint_lucide(c, p, LUCIDE_PIP, pt, sz, col),

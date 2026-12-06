@@ -1,6 +1,13 @@
 # Rust build artifacts
 /target/
 /desktop/target/
+
+# macOS packaging output
+/dist/
+*.dmg
+*.icns
+# ...except the icon that ships with the repo
+!packaging/macos/AppIcon.icns
 /AppDir/
 /MotlySCL*.AppImage
 /linuxdeploy*.AppImage
@@ -10,6 +17,7 @@
 
 # Runtime config & cache
 config.json
+secrets.key
 cache/
 
 # Environment & logs

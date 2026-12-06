@@ -603,7 +603,7 @@ pub fn extract_accent_color(img: &ColorImage) -> Option<Color32> {
         let chroma = max - min;
         let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
 
-        if luma < 0.08 || luma > 0.92 || chroma < 0.14 {
+        if !(0.08..=0.92).contains(&luma) || chroma < 0.14 {
             continue;
         }
         let sat = chroma / max.max(0.001);

@@ -64,7 +64,7 @@
 
 ## Tổng quan
 
-MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập viết hoàn toàn bằng Native Rust (`winit` + `glutin` + `egui_glow`/`egui` OpenGL, `rodio`/`symphonia` và `rustls`). Ứng dụng loại bỏ hoàn toàn Electron, Chromium, WebView2 cũng như vòng lặp poll của `eframe` — giữ mức tiêu thụ RAM thấp, triệt tiêu quay vòng CPU khi ẩn xuống khay hệ thống và phát trực tiếp luồng nhạc chất lượng cao từ SoundCloud. Bản Windows x64 và Linux x86_64 AppImage hiện có; macOS vẫn nằm trong [lộ trình](#l%E1%BB%99-tr%C3%ACnh-ph%C3%A1t-tri%E1%BB%83n-t%E1%BB%9Bi-v20).
+MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập viết hoàn toàn bằng Native Rust (`winit` + `glutin` + `egui_glow`/`egui` OpenGL, `rodio`/`symphonia` và `rustls`). Ứng dụng loại bỏ hoàn toàn Electron, Chromium, WebView2 cũng như vòng lặp poll của `eframe` — giữ mức tiêu thụ RAM thấp, triệt tiêu quay vòng CPU khi ẩn xuống khay hệ thống và phát trực tiếp luồng nhạc chất lượng cao từ SoundCloud. Hỗ trợ Windows x64, Linux x86_64 AppImage và mã nguồn dựng macOS Universal `.app`.
 
 - **Đăng nhập phân theo trình duyệt & Motly Auth API mã nguồn mở:** Hỗ trợ **Đăng nhập 1-click qua trình duyệt (Browser Allow)** qua máy chủ OAuth 2.1 + PKCE mã nguồn mở ([`motlysuana.org`](https://motlysuana.org) · [mã nguồn Go](https://github.com/motly-suana/motly-auth-api)), **tự động nhập cookie Firefox / Zen / LibreWolf**, dán thông minh từ Cookie header / cURL / JSON, hoặc nhập trực tiếp `oauth_token` kết nối thẳng tới `api-v2.soundcloud.com` qua TLS (`rustls`). Không telemetry, không thu thập mật khẩu.
 - **Chất lượng âm thanh & Hỗ trợ một phần Go+ (Không có Widevine/PlayReady CDM):** Phát đầy đủ nhạc SoundCloud thường (MP3, Ogg Opus thuần Rust, AAC, **AES-128-CBC `encrypted-hls`**) cùng các luồng **Go+ HQ không khóa DRM (`256kbps` / `160kbps AAC`)** khi tài khoản của bạn có Go+ và SoundCloud cấp luồng không CENC. Các bài Go+ của hãng đĩa lớn bị mã hóa **Widevine / PlayReady CENC DRM** không thể giải mã bằng app Rust thuần (do không nhúng nhân Chromium/WebView2 CDM), nên MotlySCL sẽ tự phát **bản nghe thử 30s chính chủ** kèm nhãn vàng **`PREVIEW 30S`** rõ ràng thay vì báo lỗi trắng.
@@ -113,14 +113,14 @@ Tổng hợp 6 góc giao diện thực tế của MotlySCL `v1.7.9` — **Thư v
 | **Khám phá, Thư viện & Lyrics** | **Mở thẳng liên kết SoundCloud** (từ ô Tìm kiếm hoặc `Ctrl+V`, allowlist HTTPS chống SSRF), **Menu chuột phải trên bài hát** (`Phát ngay`, `Phát tiếp theo`, `Đẩy lên/xuống`, `Sao chép liên kết`, `Xem nghệ sĩ`, `Thích`), **Lịch sử Đã nghe gần đây** (`recent_history.json` tối đa 50 bài, tab `Sắp phát \| Đã nghe gần đây`), tab **Khám phá** & **Radio bài tương tự**, **Lời bài hát đồng bộ (`LRCLib`)**, **Nhập Playlist**, tìm kiếm Bài hát & Nghệ sĩ, **Hồ sơ Nghệ sĩ** |
 | **Giao diện & Miniplayer** | Animation thu phóng/ẩn cửa sổ Win32 DWM không viền mượt mà, seekbar dạng sóng 72 cột + nhãn `AUTOMIX · BPM`, **Bảng Âm thanh nhanh**, **Ngăn kéo Hàng đợi trượt**, **Bảng phím tắt (`?` / `Ctrl+/`)**, song ngữ (**English** / **Tiếng Việt**), 6 chủ đề (**Liquid Glass**, **OLED Đen sâu**, Midnight Navy, Nord Arctic, Rosé Pine, Flat Minimal), **Miniplayer nổi (`Ctrl+M`)**, phóng to/thu nhỏ UI (`Ctrl +/-/0`), nạp font CJK/Emoji theo nhu cầu |
 | **Hiệu năng & Chế độ Siêu nhẹ** | Toàn bộ tính năng mặc định **BẬT sẵn**; 13 công tắc độc lập lưu vào `config.json` + **Chế độ Siêu nhẹ 1-click** (Hiệu ứng nền/Liquid Glass, Ảnh bìa `Đầy đủ`/`Chỉ bài đang phát`/`Tắt`, font CJK, tách riêng EQ, Speed/Pitch, Crossfade/AutoMix, Cân bằng âm lượng, Khám phá, Radio, Lyrics, Miniplayer, Nhập Playlist, Loa Wi-Fi), giảm FPS khi mất focus, ngủ sâu thu hồi GPU/RAM khi thu nhỏ xuống thanh tác vụ |
-| **Tích hợp Windows & Linux** | System Tray không quay vòng (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet` + Linux `ksni`), **Kiểm tra cập nhật 1 lần** (`HEAD` 0-byte lúc mở app hoặc bấm tay, không chạy ngầm, không tự tải binary, bật/tắt trong **Cài đặt → Giới thiệu**), phím Media (`SMTC` / `MPRIS D-Bus`), nhúng `Noto Sans` tiếng Việt cho Linux, mã hóa `Windows DPAPI` & Linux `Secret Service`, sao lưu `.json.bak` |
+| **Tích hợp Windows, Linux & macOS** | System Tray / Menu Bar không quay vòng (`ControlFlow::Wait`, Win32 `K32EmptyWorkingSet`, Linux `malloc_trim` + `ksni`, macOS `malloc_zone_pressure_relief` + `NSStatusItem`), **Kiểm tra cập nhật 1 lần** (`HEAD` 0-byte lúc mở app hoặc bấm tay, không chạy ngầm, không tự tải binary, bật/tắt trong **Cài đặt → Giới thiệu**), phím Media (`SMTC` / `MPRIS D-Bus` / macOS `MPRemoteCommandCenter` & `MPNowPlayingInfoCenter`), nhúng `Noto Sans` tiếng Việt cho Linux & macOS, mã hóa `Windows DPAPI`, Linux `Secret Service` & macOS `ChaCha20-Poly1305`, sao lưu `.json.bak` |
 
 ---
 
 ## Hướng dẫn sử dụng nhanh
 
 1. Tải tệp `motly-scl.exe` (Windows x64 MSVC) hoặc `MotlySCL-x86_64.AppImage` (Linux x86_64, hỗ trợ `GLIBC >= 2.30`, đóng gói sẵn `libasound.so.2` + `libxkbcommon*`/X11/Wayland và ưu tiên nạp PipeWire/PulseAudio của host) tại trang [Releases (`v1.7.10`)](https://github.com/motly-suana/MotlySCL/releases/latest) và kiểm tra chéo với [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.10/SHA256SUMS.txt) ([Kết quả quét VirusTotal v1.7.9](https://www.virustotal.com/gui/file/2f6e94a43b7b605043c5f593cdd901549dbca2af8f3c359f18bc472768fef088?nocache=1)).
-2. Mở `motly-scl.exe` trên Windows, hoặc chạy `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` trên Linux. Cơ chế **single-instance** (`flock` + Unix socket `0o600` trên Linux, `Local\` mutex + Named Pipe trên Windows) bảo đảm mở lại app chỉ kích hoạt cửa sổ đang chạy, không tạo cửa sổ hay icon khay trùng lặp. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe các luồng không DRM theo quyền tài khoản SoundCloud của bạn (**hỗ trợ một phần Go+**: bài Go+ không khóa CENC phát full 256kbps; bài khóa Widevine/PlayReady CENC phát thử 30s chính chủ kèm nhãn `PREVIEW 30S`).
+2. Mở `motly-scl.exe` trên Windows, chạy `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` trên Linux, hoặc tự dựng macOS Universal `.app` bằng `./scripts/build-macos.sh --universal --dmg` (file `.dmg` dựng sẵn sẽ phát hành từ `v1.8.0`). Cơ chế **single-instance** (`flock` + Unix socket `0o600` trên Linux & macOS, `Local\` mutex + Named Pipe trên Windows) bảo đảm mở lại app chỉ kích hoạt cửa sổ đang chạy, không tạo cửa sổ hay icon khay trùng lặp. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe các luồng không DRM theo quyền tài khoản SoundCloud của bạn (**hỗ trợ một phần Go+**: bài Go+ không khóa CENC phát full 256kbps; bài khóa Widevine/PlayReady CENC phát thử 30s chính chủ kèm nhãn `PREVIEW 30S`).
 
 Bản Linux AppImage hỗ trợ X11/Wayland, viền cửa sổ hệ thống thu phóng chuẩn, điều khiển media **MPRIS D-Bus**, khay **StatusNotifier (`ksni`)**, tự động mở lại âm thanh khi đổi thiết bị mặc định, và nhúng sẵn font `Noto Sans` để hiển thị tiếng Việt sắc nét. Trên phiên Wayland có XWayland, MotlySCL mặc định chạy XWayland để resize ổn định (đặt `MOTLY_FORCE_WAYLAND=1` nếu muốn ép dùng Wayland native). Token trên Linux được lưu qua **Secret Service** (GNOME Keyring / KWallet); nếu dịch vụ chưa bật, app vẫn lưu toàn bộ cài đặt bình thường và chỉ giữ phiên đăng nhập trong RAM.
 
@@ -132,7 +132,7 @@ Vào **Settings -> Account & General** (hoặc bấm **Sign in with SoundCloud**
 2. **Firefox / Zen / LibreWolf / Floorp / Waterfox:** Bấm **Auto-Import Firefox / Zen Cookie** để đọc bản sao tạm an toàn lấy `oauth_token` trực tiếp mà không khóa trình duyệt.
 3. **Nhập Token thủ công (`oauth_token` / Smart Paste qua F12):** Đăng nhập [soundcloud.com](https://soundcloud.com), nhấn `F12` -> **Application** (Chrome/Edge) hoặc **Storage** (Firefox) -> **Cookies**, sao chép `oauth_token` (hoặc dán nguyên chuỗi Cookie / cURL / JSON) rồi bấm **Sign In**.
 
-Thông tin đăng nhập được lưu cục bộ tại `%APPDATA%\MotlySCL\MotlySCL\config\config.json` (hoặc ngay cạnh `motly-scl.exe` nếu bạn tạo sẵn tệp `config.json` cùng thư mục để dùng chế độ Portable).
+Thông tin đăng nhập được lưu cục bộ tại `%APPDATA%\MotlySCL\MotlySCL\config\config.json` (Windows), `~/.config/MotlySCL/config.json` (Linux) hoặc `~/Library/Application Support/org.motlysuana.MotlySCL/config.json` (macOS), hoặc ngay cạnh tệp thực thi nếu bạn tạo sẵn tệp `config.json` cùng thư mục để dùng chế độ Portable.
 
 ---
 
@@ -147,7 +147,7 @@ MotlySCL được thiết kế để cộng đồng có thể kiểm chứng ho�
   - **Mã hóa phiên & thu hồi tức thì:** Token phục vụ làm mới phiên được mã hóa lưu trữ bằng **AES-256-GCM**, gắn với `session_id` ngẫu nhiên (khóa cứng theo host `motlysuana.org`, không gửi nhầm sang máy chủ dự phòng) và bị xóa ngay phía server qua `POST /auth/logout` khi bạn đăng xuất. Bạn cũng có thể tự host `motly-auth-api` bằng Docker hoặc Fly.io.
 - **Chế độ không qua máy chủ trung gian (Kết nối thẳng SoundCloud):** Nếu bạn muốn hoàn toàn không đi qua Auth API, hãy dùng **Auto-Import Firefox / Zen** hoặc dán thẳng `oauth_token` (`F12` / Smart Paste). Lúc này MotlySCL chỉ giao tiếp trực tiếp với `soundcloud.com`, `api-v2.soundcloud.com` và CDN của SoundCloud qua TLS (`rustls`).
 - **Minh bạch kết nối mạng:** MotlySCL **không chứa telemetry, không gửi báo cáo lỗi ngầm, không tự động cập nhật nền hay tự tải file thực thi ngầm, và không tải công cụ media bên ngoài**. Luồng âm thanh và `/resolve` (đã khóa allowlist HTTPS) chỉ kết nối tới hệ thống chính thức của SoundCloud (cùng cổng OAuth bạn chọn nếu dùng đăng nhập 1-click Browser Allow). Tính năng **Lời bài hát (`https://lrclib.net`)** và **Nhập Playlist** (chỉ gọi HTTPS tới danh sách host Spotify/Apple/Deezer/Tidal/Amazon/Resso cho phép, kiểm tra redirect từng chặng, timeout 15s, giới hạn 2 MiB) chỉ kích hoạt khi người dùng thao tác và không gửi token SoundCloud. Tính năng **Loa Wi-Fi (Google Cast & DLNA/UPnP)** chỉ quét mạng LAN (`mDNS`/`SSDP`) khi mở popup chọn loa và chỉ phát qua máy chủ HTTP tạm trong mạng nội bộ RFC1918 được bảo vệ bằng path token ngẫu nhiên 128-bit (không gửi header xác thực SoundCloud ra loa, 0 socket nền khi đóng/tắt). Tính năng **Kiểm tra cập nhật 1 lần** gửi tối đa 1 request `HEAD` 0-byte tới `https://github.com/motly-suana/MotlySCL/releases/latest` lúc mở app (có thể tắt trong **Cài đặt → Giới thiệu**) hoặc khi bấm tay, giải phóng client ngay lập tức và mở trang GitHub Release trên trình duyệt. Lịch sử nghe (`recent_history.json`, tối đa 50 bài) chỉ lưu cục bộ trên máy. Xem chi tiết tại [`SECURITY.md`](SECURITY.md#3-complete-outbound-network-inventory).
-- **Mã hóa token cục bộ (`Windows DPAPI`):** Trên Windows, `oauth_token` và `oauth_session_id` trong `config.json` được tự động mã hóa khi lưu trữ bằng **Windows DPAPI** (`CryptProtectData` với cờ `CRYPTPROTECT_UI_FORBIDDEN`, định dạng `dpapi:v1:`) gắn chặt với tài khoản người dùng Windows hiện tại.
+- **Mã hóa token cục bộ (`Windows DPAPI`, `Linux Secret Service`, `macOS ChaCha20-Poly1305`):** Trên Windows, `oauth_token` và `oauth_session_id` trong `config.json` được tự động mã hóa khi lưu trữ bằng **Windows DPAPI** (`CryptProtectData` với cờ `CRYPTPROTECT_UI_FORBIDDEN`, định dạng `dpapi:v1:`) gắn chặt với tài khoản Windows hiện tại. Trên Linux, token lưu trong **Secret Service** (`GNOME Keyring` / `KWallet`, không bao giờ rơi về plaintext trên đĩa). Trên macOS, token được mã hóa **ChaCha20-Poly1305** (`ring`, định dạng `local:v1:`) bằng khóa CSPRNG `0o600` tại `secrets.key` đặt cạnh `config.json` và tự xóa vùng nhớ khóa/plaintext sau khi dùng (tránh hộp thoại Keychain lặp lại trên bản ký ad-hoc).
 
 ---
 
@@ -163,7 +163,7 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 
 ### `v1.8` — Mở rộng gói cài đặt, macOS & Trải nghiệm cập nhật
 - [ ] **Gói `.deb` / `.rpm` cho Linux:** Đóng gói cài đặt distro song song với bản `x86_64.AppImage` hiện có.
-- [ ] **Bản macOS (`.app` Universal):** Hỗ trợ thanh menu, macOS Keychain và phím media chuẩn `MPNowPlayingInfoCenter`.
+- [x] **Bản macOS (`.app` Universal):** Thanh menu `NSStatusItem` (chạy nền, phát nhạc khi thu vào menu bar), phím media và Now Playing chuẩn `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`, menu `Window` và kho thông tin đăng nhập mã hóa cục bộ (không dùng Keychain vì bản ký ad-hoc sẽ hỏi quyền ở mọi lần đọc/ghi).
 - [x] **Thông báo cập nhật 1 lần (`v1.7.7`):** Hiện thẻ báo bản mới ở thanh bên & mục **Giới thiệu** bằng đúng 1 yêu cầu `HEAD` 0-byte khi mở app (tùy chọn bật/tắt) hoặc bấm kiểm tra thủ công (không chạy ngầm, không tự tải `.exe`).
 
 ### `v1.9` — Trình phát nâng cao, Sắp xếp Hàng đợi & Visualizer
@@ -238,6 +238,18 @@ cargo build --release --locked --target x86_64-pc-windows-gnu
 
 Tệp thực thi đầu ra: `desktop/target/x86_64-pc-windows-gnu/release/motly-scl.exe`
 
+### Biên dịch trên macOS (`.app` Universal)
+
+Cần Rust toolchain và Xcode Command Line Tools (`xcode-select --install`). Không cần Homebrew, không Electron/WebView.
+
+```bash
+# Dựng arm64 + x86_64, tạo MotlySCL.app, ký ad-hoc và đóng gói zip/dmg
+./scripts/build-macos.sh --universal --dmg
+```
+
+Kết quả trong `dist/`: `MotlySCL.app`, `MotlySCL-<phiên bản>-macos.zip`, `MotlySCL-<phiên bản>-macos.dmg`, `SHA256SUMS.txt`.
+
+Tích hợp macOS: titlebar gốc, menu **Window** (`⌘M` thu nhỏ, `⌘W` đóng), icon trên thanh menu (Hiện/Ẩn, Phát/Tạm dừng, Bài tiếp/trước, Thoát), phím media F8/F9/F10, Now Playing trong Control Center và Lock Screen. Mọi phím tắt `Ctrl` chuyển thành **⌘**; Miniplayer nổi là **⇧⌘M** vì `⌘M` dành cho *Window ▸ Minimize*.
 ---
 
 ## Người đóng góp (Contributors)
@@ -247,6 +259,7 @@ Cảm ơn cộng đồng đã chung tay tối ưu hiệu năng Native Rust và m
 - **[Motlysuana (`@motly-suana`)](https://github.com/motly-suana)** — Tác giả & Duy trì chính (Engine OpenGL, luồng decode/tua HLS, Windows DPAPI, `motly-auth-api`)
 - **[minh.sys (`@bnhminh1010`)](https://github.com/bnhminh1010)** — Cổng Linux `x86_64` AppImage, MPRIS D-Bus, khay `ksni`, Secret Service, preset EQ tự tạo & xử lý 20 lỗi audio/bảo mật ([#1](https://github.com/motly-suana/MotlySCL/pull/1))
 - **[Bui Huy Hoang (`@dusk2608-cyber`)](https://github.com/dusk2608-cyber)** — Khám phá & Radio, 6 Theme (gồm OLED Đen sâu), Speed/Pitch DSP, Lời bài hát đồng bộ LRCLib, Miniplayer nổi, Nhập Playlist & resize cửa sổ Win32 ([#2](https://github.com/motly-suana/MotlySCL/pull/2))
+- **[`@JVNECZKO`](https://github.com/JVNECZKO)** — Cổng macOS Universal `.app`, menu bar tray `NSStatusItem` & phát nền, điều khiển media `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`, tích hợp Dock/Window menu & mã hóa `ChaCha20-Poly1305` cục bộ ([#5](https://github.com/motly-suana/MotlySCL/pull/5))
 - **[`@ra1n08`](https://github.com/ra1n08)** — Báo cáo & mô tả chi tiết lỗi định tuyến âm lượng tổng PipeWire trên Fedora 45, xung đột audio Chrome/YouTube và mở trùng cửa sổ/khay hệ thống được xử lý trong `v1.7.10` ([#4](https://github.com/motly-suana/MotlySCL/issues/4))
 
 ---
