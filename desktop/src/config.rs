@@ -535,7 +535,7 @@ impl Default for AppConfig {
 
 pub fn normalize_discord_client_id(raw: &str) -> Option<String> {
     let t = raw.trim();
-    if (17..=21).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit()) {
+    if crate::presence::discord::is_valid_client_id(t) {
         Some(t.to_string())
     } else {
         None
@@ -1375,7 +1375,9 @@ mod tests {
         assert!(reloaded.is_ultra_lite());
 
         // Scrobble credentials stay protected at rest and round-trip cleanly.
-        let mut scrob = AppConfig {
+        let id_22 = "1234567890123456789012";
+        assert_eq!(normalize_discord_client_id(id_22).as_deref(), Some(id_22));
+        let scrob = AppConfig {
             discord_client_id: Some("1579086432742678710".to_string()),
             lastfm_enabled: true,
             lastfm_username: Some("motly_fan".to_string()),

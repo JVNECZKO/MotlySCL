@@ -47,10 +47,14 @@ pub enum DiscordCmd {
     Shutdown(Option<oneshot::Sender<()>>),
 }
 
+/// Returns `true` when `raw` (after trimming) is a valid 17–22 ASCII digit Discord Application ID.
+pub fn is_valid_client_id(raw: &str) -> bool {
+    let s = raw.trim();
+    (17..=22).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+}
+
 pub fn normalize_client_id(raw: Option<&str>) -> String {
-    match raw.map(str::trim).filter(|s| {
-        s.len() >= 17 && s.len() <= 22 && s.bytes().all(|b| b.is_ascii_digit())
-    }) {
+    match raw.map(str::trim).filter(|s| is_valid_client_id(s)) {
         Some(valid) => valid.to_string(),
         None => DEFAULT_DISCORD_APP_ID.to_string(),
     }
@@ -297,7 +301,11 @@ fn unix_candidate_dirs() -> Vec<PathBuf> {
                 for extra in [
                     base.join("app/com.discordapp.Discord"),
                     base.join("app/com.discordapp.DiscordCanary"),
+                    base.join("app/com.discordapp.DiscordPTB"),
+                    base.join(".flatpak/com.discordapp.Discord/xdg-run"),
                     base.join("snap.discord"),
+                    base.join("snap.discord-canary"),
+                    base.join("snap.discord-ptb"),
                 ] {
                     if !dirs.contains(&extra) {
                         dirs.push(extra);
@@ -340,15 +348,14 @@ async fn open_ipc_socket() -> Option<IpcStream> {
 
     for slot in 0..10 {
         let pipe_name = format!(r"\\.\pipe\discord-ipc-{slot}");
-        match ClientOptions::new().open(&pipe_name) {
-            Ok(client) => return Some(client),
-            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                if let Ok(client) = ClientOptions::new().open(&pipe_name) {
-                    return Some(client);
+        for attempt in 0..3 {
+            match ClientOptions::new().open(&pipe_name) {
+                Ok(client) => return Some(client),
+                Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempt < 2 => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
+                Err(_) => break,
             }
-            Err(_) => continue,
         }
     }
     None
@@ -518,7 +525,6 @@ async fn run_connected_session(
                 }
             }
             _ = pause_sleep => {
-                paused_deadline = None;
                 close_ipc_writer(&mut writer, pid, activity_active).await;
                 return SessionOutcome::IdleDisconnected;
             }
@@ -722,6 +728,15 @@ mod tests {
             normalize_client_id(Some("123456789012345678")),
             "123456789012345678"
         );
+    }
+
+    #[test]
+    fn is_valid_client_id_enforces_digit_length_bounds() {
+        assert!(!is_valid_client_id("1234567890123456")); // 16 digits
+        assert!(is_valid_client_id("12345678901234567")); // 17 digits
+        assert!(is_valid_client_id(" 1234567890123456789012 ")); // 22 digits
+        assert!(!is_valid_client_id("12345678901234567890123")); // 23 digits
+        assert!(!is_valid_client_id("12345678901234567a"));
     }
 
     #[test]

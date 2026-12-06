@@ -76,7 +76,7 @@ impl PresenceController {
         }
 
         if config.enable_discord_rpc {
-            if let Some(ref tx) = g.discord_tx {
+            if let Some(tx) = g.discord_tx.clone() {
                 if next_client_id != g.discord_client_id {
                     g.discord_client_id = next_client_id.clone();
                     let _ = tx.try_send(DiscordCmd::SetClientId(next_client_id));
@@ -97,7 +97,7 @@ impl PresenceController {
 
         let next_scrobble = scrobble_config_from_app(config);
         if next_scrobble.has_active_sink() {
-            if let Some(ref tx) = g.scrobble_tx {
+            if let Some(tx) = g.scrobble_tx.clone() {
                 if next_scrobble != g.scrobble_cfg {
                     g.scrobble_cfg = next_scrobble.clone();
                     let _ = tx.try_send(ScrobbleCmd::UpdateConfig(next_scrobble));

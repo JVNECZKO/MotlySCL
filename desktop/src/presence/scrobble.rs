@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::api::MOTLY_AUTH_API_HOST;
+use crate::config::normalize_oauth_api_host;
 use crate::models::AppEvent;
 
 use super::discord::{PresenceSnapshot, PresenceTrack};
@@ -643,16 +644,28 @@ struct LastFmStatusResp {
 fn lastfm_candidate_hosts(custom_host: Option<&str>) -> Vec<String> {
     let mut hosts = Vec::new();
     if let Some(h) = custom_host
-        .map(str::trim)
-        .filter(|h| h.starts_with("https://") || h.starts_with("http://127.0.0.1"))
+        .and_then(normalize_oauth_api_host)
+        .filter(|host| host == MOTLY_AUTH_API_HOST)
     {
-        hosts.push(h.trim_end_matches('/').to_string());
+        hosts.push(h);
     }
     let primary = MOTLY_AUTH_API_HOST.trim_end_matches('/').to_string();
     if !hosts.iter().any(|h| h == &primary) {
         hosts.push(primary);
     }
     hosts
+}
+
+/// Validates that a gateway-supplied Last.fm authorize URL strictly points to Last.fm's HTTPS auth endpoint.
+pub fn is_valid_lastfm_authorize_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && matches!(parsed.host_str(), Some("www.last.fm" | "last.fm"))
+        && parsed.path().starts_with("/api/auth")
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
 }
 
 pub async fn start_lastfm_browser_login(
@@ -676,8 +689,12 @@ pub async fn start_lastfm_browser_login(
             Ok(resp) if resp.status().is_success() => {
                 match resp.json::<LastFmStartLoginResp>().await {
                     Ok(parsed) if !parsed.url.is_empty() && !parsed.login_request_id.is_empty() => {
-                        started = Some((host.clone(), parsed));
-                        break;
+                        if is_valid_lastfm_authorize_url(&parsed.url) {
+                            started = Some((host.clone(), parsed));
+                            break;
+                        }
+                        last_err =
+                            "Invalid Last.fm authorization URL returned by gateway".to_string();
                     }
                     Ok(_) => last_err = "Invalid Last.fm gateway response".to_string(),
                     Err(e) => last_err = format!("Failed to parse Last.fm login URL: {e}"),
@@ -709,7 +726,6 @@ pub async fn start_lastfm_browser_login(
     let _ = event_tx.send(AppEvent::LastFmAuthStarted {
         auth_gen,
         authorize_url: login.url,
-        host: active_host.clone(),
     });
     wake();
 
@@ -795,6 +811,7 @@ struct ListenBrainzValidateResp {
 
 pub async fn validate_listenbrainz_token(
     http: reqwest::Client,
+    gen: u64,
     token: String,
     event_tx: Sender<AppEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -802,6 +819,7 @@ pub async fn validate_listenbrainz_token(
     let trimmed = token.trim();
     if trimmed.is_empty() {
         let _ = event_tx.send(AppEvent::ListenBrainzValidated {
+            gen,
             valid: false,
             username: None,
             error: Some("Token is empty".to_string()),
@@ -821,11 +839,13 @@ pub async fn validate_listenbrainz_token(
             let status = resp.status();
             match resp.json::<ListenBrainzValidateResp>().await {
                 Ok(body) if body.valid => AppEvent::ListenBrainzValidated {
+                    gen,
                     valid: true,
                     username: body.user_name,
                     error: None,
                 },
                 Ok(body) => AppEvent::ListenBrainzValidated {
+                    gen,
                     valid: false,
                     username: None,
                     error: Some(
@@ -835,6 +855,7 @@ pub async fn validate_listenbrainz_token(
                     ),
                 },
                 Err(e) => AppEvent::ListenBrainzValidated {
+                    gen,
                     valid: false,
                     username: None,
                     error: Some(format!("HTTP {}: {e}", status.as_u16())),
@@ -842,6 +863,7 @@ pub async fn validate_listenbrainz_token(
             }
         }
         Err(e) => AppEvent::ListenBrainzValidated {
+            gen,
             valid: false,
             username: None,
             error: Some(format!("Network error: {e}")),
@@ -990,5 +1012,48 @@ mod tests {
         assert!(!dbg.contains("lfm-sk-123"));
         assert!(!dbg.contains("lb-tok-456"));
         assert!(dbg.contains("lastfm_session_key_set: true"));
+    }
+
+    #[test]
+    fn lastfm_candidate_hosts_rejects_untrusted_hosts() {
+        assert_eq!(
+            lastfm_candidate_hosts(Some("https://evil.com")),
+            vec![MOTLY_AUTH_API_HOST.to_string()]
+        );
+        assert_eq!(
+            lastfm_candidate_hosts(Some("http://127.0.0.1.evil.com")),
+            vec![MOTLY_AUTH_API_HOST.to_string()]
+        );
+        assert_eq!(
+            lastfm_candidate_hosts(Some("https://api.scdinternal.site")),
+            vec![MOTLY_AUTH_API_HOST.to_string()]
+        );
+        assert_eq!(
+            lastfm_candidate_hosts(Some("https://motlysuana.org/")),
+            vec![MOTLY_AUTH_API_HOST.to_string()]
+        );
+    }
+
+    #[test]
+    fn lastfm_authorize_url_validation_allows_only_lastfm_https_auth() {
+        assert!(is_valid_lastfm_authorize_url(
+            "https://www.last.fm/api/auth/?api_key=abc&cb=https%3A%2F%2Fmotlysuana.org%2Flastfm%2Fcallback"
+        ));
+        assert!(is_valid_lastfm_authorize_url(
+            "https://last.fm/api/auth?api_key=abc"
+        ));
+        assert!(!is_valid_lastfm_authorize_url(
+            "http://www.last.fm/api/auth/?api_key=abc"
+        ));
+        assert!(!is_valid_lastfm_authorize_url(
+            "https://evil.com/api/auth/?api_key=abc"
+        ));
+        assert!(!is_valid_lastfm_authorize_url("file:///etc/passwd"));
+        assert!(!is_valid_lastfm_authorize_url(
+            "https://user@www.last.fm/api/auth/?api_key=abc"
+        ));
+        assert!(!is_valid_lastfm_authorize_url(
+            "https://www.last.fm/user/someone"
+        ));
     }
 }

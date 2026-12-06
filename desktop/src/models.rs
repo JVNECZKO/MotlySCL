@@ -396,7 +396,6 @@ pub enum AppEvent {
     LastFmAuthStarted {
         auth_gen: u64,
         authorize_url: String,
-        host: String,
     },
     LastFmAuthVerified {
         auth_gen: u64,
@@ -408,6 +407,7 @@ pub enum AppEvent {
         error: String,
     },
     ListenBrainzValidated {
+        gen: u64,
         valid: bool,
         username: Option<String>,
         error: Option<String>,

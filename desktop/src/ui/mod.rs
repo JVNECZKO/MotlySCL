@@ -57,7 +57,10 @@ use crate::models::{
     StreamQuality, Toast, ToastKind, Track, User, UserProfile,
 };
 use crate::platform::{NativeApp, TrayAction, TrayController};
-use crate::presence::discord::{normalize_client_id as normalize_discord_id, DEFAULT_DISCORD_APP_ID};
+use crate::presence::discord::{
+    is_valid_client_id as is_valid_discord_id, normalize_client_id as normalize_discord_id,
+    DEFAULT_DISCORD_APP_ID,
+};
 use crate::presence::scrobble::{start_lastfm_browser_login, validate_listenbrainz_token};
 use crate::presence::PresenceController;
 use crate::ui::backdrop::DynamicBackdrop;
@@ -134,6 +137,7 @@ pub struct MotlyApp {
     lastfm_waiting_url: Option<String>,
     lastfm_error: Option<String>,
     listenbrainz_token_input: String,
+    listenbrainz_gen: u64,
     pending_listenbrainz_token: Option<String>,
     listenbrainz_busy: bool,
     listenbrainz_status: Option<(bool, String)>,
@@ -460,6 +464,7 @@ impl MotlyApp {
             lastfm_waiting_url: None,
             lastfm_error: None,
             listenbrainz_token_input: initial_lb_token,
+            listenbrainz_gen: 0,
             pending_listenbrainz_token: None,
             listenbrainz_busy: false,
             listenbrainz_status: None,
@@ -760,6 +765,7 @@ impl MotlyApp {
     fn save_listenbrainz_token(&mut self, token: String) {
         let trimmed = token.trim().to_string();
         if trimmed.is_empty() {
+            self.listenbrainz_gen = self.listenbrainz_gen.wrapping_add(1);
             self.listenbrainz_busy = false;
             self.pending_listenbrainz_token = None;
             self.listenbrainz_status = Some((
@@ -768,6 +774,8 @@ impl MotlyApp {
             ));
             return;
         }
+        self.listenbrainz_gen = self.listenbrainz_gen.wrapping_add(1);
+        let gen = self.listenbrainz_gen;
         self.listenbrainz_busy = true;
         self.listenbrainz_status = None;
         self.pending_listenbrainz_token = Some(trimmed.clone());
@@ -775,11 +783,12 @@ impl MotlyApp {
         let tx = self.event_tx.clone();
         let wake = self.wake_ui.clone();
         self.rt.spawn(async move {
-            validate_listenbrainz_token(http, trimmed, tx, wake).await;
+            validate_listenbrainz_token(http, gen, trimmed, tx, wake).await;
         });
     }
 
     fn disconnect_listenbrainz(&mut self, ctx: &egui::Context) {
+        self.listenbrainz_gen = self.listenbrainz_gen.wrapping_add(1);
         self.listenbrainz_busy = false;
         self.pending_listenbrainz_token = None;
         self.listenbrainz_status = None;
@@ -1854,7 +1863,8 @@ impl MotlyApp {
             self.trigger_lyrics();
         }
         self.record_history(track_for_history);
-        self.sync_presence_explicit(Some(&track), true, 0.0, false);
+        // Keep presence paused while buffering until TrackLoadReady reports actual playback and preview status.
+        self.sync_presence_explicit(Some(&track), false, 0.0, false);
         self.sync_headless();
     }
 
@@ -3054,7 +3064,6 @@ impl MotlyApp {
                 AppEvent::LastFmAuthStarted {
                     auth_gen,
                     authorize_url,
-                    host: _,
                 } => {
                     if auth_gen == self.lastfm_auth_gen {
                         self.lastfm_waiting_url = Some(authorize_url);
@@ -3089,10 +3098,14 @@ impl MotlyApp {
                     self.show_toast(ctx, ToastKind::Error, error);
                 }
                 AppEvent::ListenBrainzValidated {
+                    gen,
                     valid,
                     username,
                     error,
                 } => {
+                    if gen != self.listenbrainz_gen {
+                        continue;
+                    }
                     self.listenbrainz_busy = false;
                     if valid {
                         if let Some(tok) = self.pending_listenbrainz_token.take() {
@@ -4330,10 +4343,7 @@ impl NativeApp for MotlyApp {
                 self.presence.sync_config(&self.config);
                 let msg = tr(self.config.language).discord_id_saved_toast;
                 self.show_toast(ctx, ToastKind::Success, msg);
-            } else if trimmed.len() >= 17
-                && trimmed.len() <= 22
-                && trimmed.bytes().all(|b| b.is_ascii_digit())
-            {
+            } else if is_valid_discord_id(trimmed) {
                 let norm = normalize_discord_id(Some(trimmed));
                 self.config.discord_client_id = Some(norm.clone());
                 self.discord_id_input = norm;

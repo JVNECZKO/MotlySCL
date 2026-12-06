@@ -466,6 +466,7 @@ fn play_index_locked(
     );
     media.set_playback(true, 0.0);
     sync_tray(Some((track.title.clone(), track.artist.clone())), true);
+    // While the window is hidden in tray, MotlyApp is not draining TrackLoadReady, so update presence eagerly here.
     presence.update_playback(Some(&track), true, 0.0, false, artwork_off);
 
     let gen = audio.play_track(
