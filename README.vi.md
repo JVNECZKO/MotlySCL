@@ -40,12 +40,12 @@
 ---
 
 <p align="center">
-  <img src="docs/showcase-hero.png" alt="MotlySCL v1.7.8 Showcase — Khám phá, Nhập Playlist đa nền tảng, Lời bài hát đồng bộ LRCLib, Hồ sơ Nghệ sĩ & Thanh sóng âm AutoMix" width="100%" />
+  <img src="docs/showcase-hero.png" alt="MotlySCL v1.7.9 Showcase — Khám phá, Nhập Playlist đa nền tảng, Lời bài hát đồng bộ LRCLib, Hồ sơ Nghệ sĩ & Thanh sóng âm AutoMix" width="100%" />
 </p>
 
 ## Đo đạc hiệu năng & Mức chiếm tài nguyên
 
-| | **MotlySCL (`v1.7.8`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
+| | **MotlySCL (`v1.7.9`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
 | :--- | :--- | :--- | :--- |
 | **RAM (Thu nhỏ xuống Khay hệ thống)** | **2.0–8 MB** (`0%` CPU) | Tiến trình trình duyệt vẫn chạy nền | Runtime Chromium / WebView2 vẫn thường trực |
 | **RAM (Khi mở cửa sổ / Phát nhạc)** | **Dưới 90 MB** (thường `35–85 MB`) | Nguyên tab trình duyệt + JS VM + media stack | Tiến trình trình duyệt nhúng + âm thanh |
@@ -58,7 +58,7 @@
 | **Ẩn xuống Khay hệ thống** (`2.0–8 MB` · ảnh chụp `5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="Mức RAM MotlySCL khi ẩn xuống khay hệ thống: 5.2 MB, 0% CPU" width="686" /> |
 | **Đang phát nhạc** (ảnh chụp `35.2 MB` · `< 90 MB` khi mở cửa sổ) | <img src="docs/ram-playing.png" alt="Mức RAM MotlySCL khi đang phát nhạc: 35.2 MB (dưới 90 MB khi mở cửa sổ), 0% CPU" width="685" /> |
 
-<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>). Bản phát hành chính thức <code>v1.7.8</code> nặng <code>10.99 MiB</code> (<code>11,519,488</code> byte · <a href="https://www.virustotal.com/gui/file/cbe22a7c36f0931fc71c7e6cc17fc81e3dba7f89e1634f232a03932e1b361843?nocache=1">Kết quả VirusTotal</a>) cho Windows MSVC <code>motly-scl.exe</code> và <code>9.46 MiB</code> (<code>9,923,064</code> byte, tương thích Ubuntu 20.04+ / <code>GLIBC_2.30+</code>) cho Linux <code>MotlySCL-x86_64.AppImage</code> — xem <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.8">Release v1.7.8</a> kèm tệp <code>SHA256SUMS.txt</code>.</sub>
+<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>). Bản phát hành chính thức <code>v1.7.9</code> nặng khoảng <code>11 MiB</code> cho Windows MSVC <code>motly-scl.exe</code> và <code>9.5 MiB</code> (tương thích Ubuntu 20.04+ / <code>GLIBC_2.30+</code>) cho Linux <code>MotlySCL-x86_64.AppImage</code> — xem <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.9">Release v1.7.9</a> kèm tệp <code>SHA256SUMS.txt</code>.</sub>
 
 ---
 
@@ -80,10 +80,10 @@ MotlySCL là ứng dụng nghe nhạc SoundCloud độc lập viết hoàn toàn
 
 ## Hình ảnh giao diện tổng quan
 
-Tổng hợp 6 góc giao diện thực tế của MotlySCL `v1.7.8` — **Thư viện & Bảng Âm thanh nhanh (AutoMix, Lặp A–B, Sleep Timer)**, **Trang Khám phá & Radio**, **Nhập Playlist từ Spotify / Apple Music / Deezer / Tidal / Amazon / Resso**, **Now Playing & Lời bài hát đồng bộ (`LRCLib`)**, **Hồ sơ Nghệ sĩ xác minh**, và **Equalizer 10 dải**:
+Tổng hợp 6 góc giao diện thực tế của MotlySCL `v1.7.9` — **Thư viện & Bảng Âm thanh nhanh (AutoMix, Lặp A–B, Sleep Timer)**, **Trang Khám phá & Radio**, **Nhập Playlist từ Spotify / Apple Music / Deezer / Tidal / Amazon / Resso**, **Now Playing & Lời bài hát đồng bộ (`LRCLib`)**, **Hồ sơ Nghệ sĩ xác minh**, và **Equalizer 10 dải**:
 
 <p align="center">
-  <img src="docs/showcase-features.png" alt="Tổng hợp giao diện MotlySCL v1.7.8 — Bảng Âm thanh nhanh, Khám phá, Nhập Playlist, Lời bài hát đồng bộ, Hồ sơ Nghệ sĩ và Equalizer 10 dải" width="100%" />
+  <img src="docs/showcase-features.png" alt="Tổng hợp giao diện MotlySCL v1.7.9 — Bảng Âm thanh nhanh, Khám phá, Nhập Playlist, Lời bài hát đồng bộ, Hồ sơ Nghệ sĩ và Equalizer 10 dải" width="100%" />
 </p>
 
 <details>
@@ -119,7 +119,7 @@ Tổng hợp 6 góc giao diện thực tế của MotlySCL `v1.7.8` — **Thư v
 
 ## Hướng dẫn sử dụng nhanh
 
-1. Tải tệp `motly-scl.exe` (`10.99 MiB`, Windows x64 MSVC — [Kết quả quét VirusTotal v1.7.8](https://www.virustotal.com/gui/file/cbe22a7c36f0931fc71c7e6cc17fc81e3dba7f89e1634f232a03932e1b361843?nocache=1)) hoặc `MotlySCL-x86_64.AppImage` (`9.46 MiB`, Linux x86_64, hỗ trợ `GLIBC >= 2.30` & đóng gói sẵn `libasound.so.2`, `libxkbcommon*` cùng thư viện runtime X11/Wayland) tại trang [Releases (`v1.7.8`)](https://github.com/motly-suana/MotlySCL/releases/latest) và kiểm tra chéo với `SHA256SUMS.txt`.
+1. Tải tệp `motly-scl.exe` (~11.0 MiB, Windows x64 MSVC) hoặc `MotlySCL-x86_64.AppImage` (~9.5 MiB, Linux x86_64, hỗ trợ `GLIBC >= 2.30` & đóng gói sẵn `libasound.so.2`, `libxkbcommon*` cùng thư viện runtime X11/Wayland) tại trang [Releases (`v1.7.9`)](https://github.com/motly-suana/MotlySCL/releases/latest) và kiểm tra chéo với [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.9/SHA256SUMS.txt).
 2. Mở `motly-scl.exe` trên Windows, hoặc chạy `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` trên Linux. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe các luồng không DRM theo quyền tài khoản SoundCloud của bạn (**hỗ trợ một phần Go+**: bài Go+ không khóa CENC phát full 256kbps; bài khóa Widevine/PlayReady CENC phát thử 30s chính chủ kèm nhãn `PREVIEW 30S`).
 
 Bản Linux AppImage hỗ trợ X11/Wayland, viền cửa sổ hệ thống thu phóng chuẩn, điều khiển media **MPRIS D-Bus**, khay **StatusNotifier (`ksni`)**, tự động mở lại âm thanh khi đổi thiết bị mặc định, và nhúng sẵn font `Noto Sans` để hiển thị tiếng Việt sắc nét. Trên phiên Wayland có XWayland, MotlySCL mặc định chạy XWayland để resize ổn định (đặt `MOTLY_FORCE_WAYLAND=1` nếu muốn ép dùng Wayland native). Token trên Linux được lưu qua **Secret Service** (GNOME Keyring / KWallet); nếu dịch vụ chưa bật, app vẫn lưu toàn bộ cài đặt bình thường và chỉ giữ phiên đăng nhập trong RAM.
@@ -167,7 +167,7 @@ Tham khảo các chuẩn tính năng từ [`ytm-rs`](https://github.com/grapedju
 - [x] **Thông báo cập nhật 1 lần (`v1.7.7`):** Hiện thẻ báo bản mới ở thanh bên & mục **Giới thiệu** bằng đúng 1 yêu cầu `HEAD` 0-byte khi mở app (tùy chọn bật/tắt) hoặc bấm kiểm tra thủ công (không chạy ngầm, không tự tải `.exe`).
 
 ### `v1.9` — Trình phát nâng cao, Sắp xếp Hàng đợi & Visualizer
-- [x] **Crossfade, AutoMix căn nhịp, DSP WSOLA/Pitch sạch rè, Chuẩn hóa âm lượng, Lặp A–B & Sleep Timer (`v1.7.7`–`v1.7.8`):** Chuyển bài mượt đều năng lượng + căn nhịp BPM (`AutoMix`), cân bằng âm lượng `-14 dBFS` chống vỡ tiếng, lặp đoạn A–B trên thanh tua, hẹn giờ tắt nhạc êm ái, cùng nâng cấp `v1.7.8` ghép pha WSOLA (`0.50x–2.00x`), đổi cao độ Cubic Hermite trực tiếp (hỗ trợ cả Ogg Opus), xả cache `32 KB` chống hụt buffer tốc độ cao và tách nút xóa preset EQ `"×"`.
+- [x] **Crossfade, AutoMix căn nhịp, DSP WSOLA/Pitch, Loa Wi-Fi & 13 Công tắc Hiệu năng (`v1.7.7`–`v1.7.9`):** Chuyển bài mượt đều năng lượng + căn nhịp BPM (`AutoMix`), cân bằng âm lượng `-14 dBFS` chống vỡ tiếng, lặp đoạn A–B, hẹn giờ tắt nhạc êm ái, ghép pha WSOLA (`0.50x–2.00x`), đổi cao độ Cubic Hermite trực tiếp (hỗ trợ cả Ogg Opus), cùng bản `v1.7.9` thêm **Loa Wi-Fi (Google Cast & DLNA/UPnP)** 0 RAM khi rảnh/tạm nghỉ âm thanh trên máy khi đang cast, **13 công tắc hiệu năng độc lập**, xoay spinner 60 FPS mượt, đồng bộ Tìm kiếm Tracks ↔ Artists + nút `X` xả RAM, và vá các điểm giữ bộ nhớ ở `ArtworkCache`/nền.
 - [ ] **Quản lý Hàng đợi & Playlist:** [x] Đã có Lịch sử nghe gần đây (`recent_history.json`), *Phát tiếp theo* và đẩy lên/xuống hàng đợi ở `v1.7.7`; [ ] kéo thả sắp xếp playlist và ghim playlist ra sidebar đang phát triển tiếp (chỉ phát trực tuyến, không hỗ trợ tải lưu offline).
 - [ ] **Lời bài hát đồng bộ (`LRCLib`) & Visualizer âm thanh:** [x] Đã có lyric đồng bộ thời gian thực `LRCLib` ở Now Playing; [ ] thanh phổ tần số GPU nhẹ đang phát triển tiếp.
 

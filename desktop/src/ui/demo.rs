@@ -1,5 +1,5 @@
 //! Offline demo state injector compiled ONLY with `--features demo-capture` so we can
-//! capture real OpenGL framebuffer screenshots of MotlySCL v1.7.8 across every view and theme.
+//! capture real OpenGL framebuffer screenshots of MotlySCL v1.7.9 across every view and theme.
 
 use egui::{Color32, ColorImage};
 use image::imageops::FilterType;

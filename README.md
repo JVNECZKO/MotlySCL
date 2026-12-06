@@ -40,12 +40,12 @@
 ---
 
 <p align="center">
-  <img src="docs/showcase-hero.png" alt="MotlySCL v1.7.8 Showcase — Discover Charts, 3rd-Party Playlist Importer, Synced LRCLib Lyrics, Verified Artist Profile, Waveform Seekbar & AutoMix" width="100%" />
+  <img src="docs/showcase-hero.png" alt="MotlySCL v1.7.9 Showcase — Discover Charts, 3rd-Party Playlist Importer, Synced LRCLib Lyrics, Verified Artist Profile, Waveform Seekbar & AutoMix" width="100%" />
 </p>
 
 ## Benchmarks & Footprint
 
-| | **MotlySCL (`v1.7.8`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
+| | **MotlySCL (`v1.7.9`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **2.0–8 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Open Window / Playback)** | **< 90 MB** (typically `35–85 MB`) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`2.0–8 MB` · `5.2 MB` capture · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` snapshot · `< 90 MB` open window) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB (under 90 MB open window), 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures). Official <code>v1.7.8</code> artifacts weigh <code>10.99 MiB</code> (<code>11,519,488</code> bytes · <a href="https://www.virustotal.com/gui/file/cbe22a7c36f0931fc71c7e6cc17fc81e3dba7f89e1634f232a03932e1b361843?nocache=1">VirusTotal Report</a>) for Windows MSVC <code>motly-scl.exe</code> and <code>9.46 MiB</code> (<code>9,923,064</code> bytes, Ubuntu 20.04 / <code>GLIBC_2.30+</code> compatible) for Linux <code>MotlySCL-x86_64.AppImage</code> — see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.8">v1.7.8 Release</a> for verified <code>SHA256SUMS.txt</code>.</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures). Official <code>v1.7.9</code> builds target ~11 MiB (Windows MSVC <code>motly-scl.exe</code>) and ~9.5 MiB (Linux <code>MotlySCL-x86_64.AppImage</code>, Ubuntu 20.04 / <code>GLIBC_2.30+</code> compatible) — see the <a href="https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.9">v1.7.9 Release</a> for verified <code>SHA256SUMS.txt</code>.</sub>
 
 ---
 
@@ -80,10 +80,10 @@ MotlySCL is a standalone desktop SoundCloud player written entirely in native Ru
 
 ## Interface Showcase
 
-Six live Liquid Glass views across MotlySCL `v1.7.8` — **Liked Tracks & Quick Audio Controls (AutoMix, A–B Loop, Sleep Timer)**, **Discover Charts & Radio**, **3rd-Party Playlist Importer (Spotify, Apple Music, Deezer, Tidal, Amazon, Resso)**, **Now Playing & Synced `LRCLib` Lyrics**, **Verified Artist Profiles**, and **10-Band Parametric Equalizer**:
+Six live Liquid Glass views across MotlySCL `v1.7.9` — **Liked Tracks & Quick Audio Controls (AutoMix, A–B Loop, Sleep Timer)**, **Discover Charts & Radio**, **3rd-Party Playlist Importer (Spotify, Apple Music, Deezer, Tidal, Amazon, Resso)**, **Now Playing & Synced `LRCLib` Lyrics**, **Verified Artist Profiles**, and **10-Band Parametric Equalizer**:
 
 <p align="center">
-  <img src="docs/showcase-features.png" alt="MotlySCL v1.7.8 Interface Showcase — Quick Audio Controls, Discover Charts, Playlist Importer, Synced Lyrics, Artist Profile, and 10-Band Equalizer" width="100%" />
+  <img src="docs/showcase-features.png" alt="MotlySCL v1.7.9 Interface Showcase — Quick Audio Controls, Discover Charts, Playlist Importer, Synced Lyrics, Artist Profile, and 10-Band Equalizer" width="100%" />
 </p>
 
 <details>
@@ -119,7 +119,7 @@ Six live Liquid Glass views across MotlySCL `v1.7.8` — **Liked Tracks & Quick 
 
 ## Quick Start
 
-1. Download `motly-scl.exe` (`10.99 MiB`, Windows x64 MSVC — [VirusTotal v1.7.8 Scan](https://www.virustotal.com/gui/file/cbe22a7c36f0931fc71c7e6cc17fc81e3dba7f89e1634f232a03932e1b361843?nocache=1)) or `MotlySCL-x86_64.AppImage` (`9.46 MiB`, Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2`, `libxkbcommon*` & X11/Wayland runtime libs) from the [Latest Release (`v1.7.8`)](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against `SHA256SUMS.txt`.
+1. Download `motly-scl.exe` (~11.0 MiB, Windows x64 MSVC) or `MotlySCL-x86_64.AppImage` (~9.5 MiB, Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2`, `libxkbcommon*` & X11/Wayland runtime libs) from the [Latest Release (`v1.7.9`)](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.7.9/SHA256SUMS.txt).
 2. Run `motly-scl.exe` on Windows, or `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` on Linux. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
 
 Linux AppImages support X11/Wayland, native window decorations and resizing, **MPRIS D-Bus** media controls, **StatusNotifier (`ksni`)** system tray, automatic default audio route switching, and embedded `Noto Sans` for crisp Vietnamese rendering across distributions. On Wayland sessions with XWayland available, MotlySCL defaults to XWayland for reliable window resizing (`MOTLY_FORCE_WAYLAND=1` opts into native Wayland). Credentials on Linux are stored via **Secret Service** (GNOME Keyring / KWallet); if unavailable, settings still persist while credentials stay in-memory only for the session.
@@ -167,7 +167,7 @@ Inspired by leading native desktop music players like [`ytm-rs`](https://github.
 - [x] **One-Shot Update Checker (`v1.7.7`):** Non-intrusive release badge in Sidebar & Settings → **About** checking GitHub Releases once at launch (toggleable) or manually via a single 0-byte `HEAD` request (zero background polling, zero auto-download).
 
 ### `v1.9` — Playback Depth, Queue Organization & Visualizer
-- [x] **Crossfade, AutoMix Beat-Sync, WSOLA Speed/Pitch DSP, Loudness Normalization, A–B Loop & Sleep Timer (`v1.7.7`–`v1.7.8`):** Equal-power crossfade + lightweight BPM beat-matching (`AutoMix`), `-14 dBFS` RMS volume normalization with soft peak limiter, interactive seekbar A–B section loop, fade-out Sleep Timer, plus `v1.7.8` glitch-free WSOLA speed (`0.50x–2.00x`), Catmull-Rom Cubic Hermite live pitch shifting (including Ogg Opus), `32 KB` high-speed buffer flushing, and separated EQ preset delete controls.
+- [x] **Crossfade, AutoMix Beat-Sync, WSOLA Speed/Pitch DSP, Wi-Fi Speakers & 13 Modular Toggles (`v1.7.7`–`v1.7.9`):** Equal-power crossfade + lightweight BPM beat-matching (`AutoMix`), `-14 dBFS` RMS volume normalization with soft peak limiter, interactive seekbar A–B section loop, fade-out Sleep Timer, glitch-free WSOLA speed (`0.50x–2.00x`), Catmull-Rom Cubic Hermite live pitch shifting (including Ogg Opus), plus `v1.7.9` **Wi-Fi Speakers (Google Cast & DLNA/UPnP)** with zero-RAM idle/suspend-local casting, **13 independent Performance toggles**, smooth 60 FPS spinner pacing, Track/Artist search sync + clear cleanup, and `ArtworkCache`/background-task memory leak fixes.
 - [ ] **Queue Controls & Playlist Organization:** [x] Recently Played history (`recent_history.json`), `Play Next`, and queue Move Up/Down reordering shipped in `v1.7.7`; [ ] drag-and-drop playlist ordering and pinned sidebar playlists remain planned (online streaming only — no offline downloading).
 - [ ] **Synced Lyrics (`LRCLib`) & Audio Visualizer:** [x] Clickable time-synced `LRCLib` lyrics shipped in Now Playing; [ ] optional low-CPU GPU spectrum/waveform visualizer remains planned.
 
