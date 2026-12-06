@@ -32,6 +32,9 @@
   <releases>
     <release version="1.8.0" date="2026-12-06">
       <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0</url>
+      <description>
+        <p>Prebuilt macOS 11+ Universal (.dmg/.zip) support, Discord Rich Presence over local IPC, 14 modular performance toggles, shared CJK/symbol font deduplication, PipeWire idle poll suppression, and expanded X11/AppImage runtime bundling.</p>
+      </description>
     </release>
     <release version="1.7.10" date="2026-12-06">
       <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.10</url>

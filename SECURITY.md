@@ -42,7 +42,7 @@ Every external interaction in MotlySCL is inspectable in source code:
 
 ### 1. Zero Telemetry & Pure-Rust TLS Transport
 - MotlySCL contains **no analytics SDKs, no telemetry beacons, no remote crash uploaders, and no background auto-updaters or automatic binary downloaders**.
-- Unhandled panic diagnostics (`crash.log`) and local playback history (`recent_history.json`, capped at the last 50 tracks) stay strictly local inside the application configuration directory (`%APPDATA%\MotlySCL\MotlySCL\config\` or beside `motly-scl.exe` in portable mode).
+- Unhandled panic diagnostics (`crash.log`) and local playback history (`recent_history.json`, capped at the last 50 tracks) stay strictly local inside the application configuration directory (`%APPDATA%\MotlySCL\MotlySCL\config\` on Windows, `~/.config/MotlySCL/` on Linux, `~/Library/Application Support/org.motlysuana.MotlySCL/` on macOS, or beside the binary in portable mode).
 - The optional **One-Shot Update Checker** (`desktop/src/updater.rs`, toggleable via `check_updates_on_startup` in **Settings → About**) runs at most a single 0-byte `HEAD` request to `https://github.com/motly-suana/MotlySCL/releases/latest` using a transient `reqwest::Client` (`pool_max_idle_per_host(0)`, `redirect::Policy::none()`) that is dropped immediately upon completion — zero background timers/threads, zero SoundCloud auth/origin headers sent, strict `https://github.com/motly-suana/MotlySCL/releases/tag/vX.Y.Z` redirect validation, and never downloads executables (clicking **Update Now** simply opens the GitHub Release page in your browser).
 - All HTTPS networking (`desktop/Cargo.toml`) uses `reqwest` with **`rustls-tls`** (pure-Rust TLS + system/WebPKI verification) — zero OpenSSL or `native-tls` C dependencies.
 - `SoundCloudClient` (`desktop/src/api/mod.rs`, `catalog.rs`) isolates authenticated API requests (`http`) from media/CDN, synced lyrics, and playlist importer requests (`media_http`, lazy `no_redirect_http`), enforces strict HTTPS SoundCloud host validation on direct URL resolution (`is_soundcloud_url`) to prevent SSRF, and checks `is_trusted_soundcloud_auth_url()` before any `Authorization: OAuth` header is ever attached (`api/mod.rs`, `api/stream.rs`).
@@ -111,6 +111,9 @@ Get-Content .\SHA256SUMS.txt
 ```bash
 # Linux
 sha256sum -c SHA256SUMS.txt --ignore-missing
+
+# macOS
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 ```
 
 - **Local Process Guard (`v1.7.10+`):** Single-instance detection locks per-user runtime state using kernel `flock` + a `0o600` Unix domain socket (`XDG_RUNTIME_DIR` / `/run/user/<uid>` on Linux, short per-user runtime socket `< 104` bytes on macOS) and a session-scoped `Local\` mutex + local named pipe (`PIPE_REJECT_REMOTE_CLIENTS`) on Windows.
