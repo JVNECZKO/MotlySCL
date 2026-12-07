@@ -123,6 +123,9 @@ fn analyze_source_window(
                 break;
             }
             mono *= inv_ch;
+            if !mono.is_finite() {
+                mono = 0.0;
+            }
             lp_state += rc_alpha * (mono - lp_state);
             sum_sq += mono * mono;
             lp_sq += lp_state * lp_state;

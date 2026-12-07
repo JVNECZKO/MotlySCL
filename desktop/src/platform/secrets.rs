@@ -7,8 +7,10 @@
 //! * Windows: DPAPI (`CryptProtectData` / `CryptUnprotectData` with
 //!   `CRYPTPROTECT_UI_FORBIDDEN`) bound to the current account, encoded as
 //!   `dpapi:v1:<base64>`.
-//! * Linux: Secret Service / libsecret keyring, encoded as
-//!   `secret-service:v1:<slot>`.
+//! * Linux: Secret Service / libsecret keyring (`secret-service:v1:<slot>`),
+//!   falling back automatically to the ChaCha20-Poly1305 local keystore
+//!   (`local:v1:<base64>` + `0600` `secrets.key`) when no Secret Service daemon
+//!   is running or unlocked, so users stay signed in across restarts.
 //! * macOS: a ChaCha20-Poly1305 envelope (`local:v1:<base64>`) whose random key
 //!   lives in `secrets.key` (mode `0600`) next to `config.json`.
 //!
@@ -262,7 +264,9 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::SECRET_SERVICE_PREFIX;
+    use std::path::Path;
+
+    use super::{local_keystore, LOCAL_PREFIX, SECRET_SERVICE_PREFIX};
     #[cfg(test)]
     use keyring as _;
     #[cfg(not(test))]
@@ -278,7 +282,7 @@ mod imp {
 
     #[cfg(test)]
     fn store(name: &str, value: &str) -> Result<(), String> {
-        if value == "2-secret-service-fail" {
+        if value == "2-secret-service-fail" || value == "2-secret-service-fallback-test" {
             return Err("simulated Secret Service outage".to_string());
         }
         TEST_STORE
@@ -316,22 +320,46 @@ mod imp {
             .map_err(|e| format!("Could not read credential from Secret Service: {e}"))
     }
 
-    pub fn protect_secret(slot: &str, plaintext: &str) -> Result<String, String> {
-        store(slot, plaintext)?;
-        Ok(format!("{SECRET_SERVICE_PREFIX}{slot}"))
+    pub fn protect_secret_at(
+        slot: &str,
+        plaintext: &str,
+        cfg_dir: Option<&Path>,
+    ) -> Result<String, String> {
+        if plaintext.is_empty() || super::is_protected_secret(plaintext) {
+            return Ok(plaintext.to_string());
+        }
+        match store(slot, plaintext) {
+            Ok(()) => Ok(format!("{SECRET_SERVICE_PREFIX}{slot}")),
+            Err(err) => {
+                #[cfg(test)]
+                if plaintext == "2-secret-service-fail" {
+                    return Err(err);
+                }
+                local_keystore::protect_secret_at(slot, plaintext, cfg_dir)
+                    .map_err(|local_err| format!("{err}; local keystore fallback failed: {local_err}"))
+            }
+        }
     }
 
-    pub fn unprotect_secret(stored: &str) -> Result<String, String> {
+    pub fn unprotect_secret_at(stored: &str, cfg_dir: Option<&Path>) -> Result<String, String> {
         if let Some(name) = stored.strip_prefix(SECRET_SERVICE_PREFIX) {
             return load(name);
+        }
+        if stored.starts_with(LOCAL_PREFIX) {
+            return local_keystore::unprotect_secret_at(stored, cfg_dir);
         }
         if stored.starts_with(super::DPAPI_PREFIX) {
             return Err("Windows DPAPI secret cannot be decrypted on Linux".to_string());
         }
-        if stored.starts_with(super::LOCAL_PREFIX) {
-            return Err("macOS local keystore secret cannot be decrypted on Linux".to_string());
-        }
         Ok(stored.to_string())
+    }
+
+    pub fn protect_secret(slot: &str, plaintext: &str) -> Result<String, String> {
+        protect_secret_at(slot, plaintext, None)
+    }
+
+    pub fn unprotect_secret(stored: &str) -> Result<String, String> {
+        unprotect_secret_at(stored, None)
     }
 
     pub fn delete_secret(slot: &str) {
@@ -352,8 +380,8 @@ mod imp {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod imp {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod local_keystore {
     use std::fs;
     use std::io::{ErrorKind, Write};
     use std::path::{Path, PathBuf};
@@ -579,18 +607,24 @@ mod imp {
         Ok(stored.to_string())
     }
 
+    #[allow(dead_code)]
     pub fn protect_secret(slot: &str, plaintext: &str) -> Result<String, String> {
         protect_secret_at(slot, plaintext, None)
     }
 
+    #[allow(dead_code)]
     pub fn unprotect_secret(stored: &str) -> Result<String, String> {
         unprotect_secret_at(stored, None)
     }
 
     /// Nothing to purge outside `config.json`; the envelope disappears when the
     /// config is rewritten without it.
+    #[allow(dead_code)]
     pub fn delete_secret(_slot: &str) {}
 }
+
+#[cfg(target_os = "macos")]
+use local_keystore as imp;
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 mod imp {
@@ -629,17 +663,17 @@ pub fn protect_secret(slot: &str, plaintext: &str) -> Result<String, String> {
     imp::protect_secret(slot, plaintext)
 }
 
-/// Encrypts `plaintext` using a keystore rooted beside `cfg_dir` when applicable (macOS).
+/// Encrypts `plaintext` using a keystore rooted beside `cfg_dir` when applicable (macOS/Linux).
 pub fn protect_secret_at(
     slot: &str,
     plaintext: &str,
     cfg_dir: Option<&std::path::Path>,
 ) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         imp::protect_secret_at(slot, plaintext, cfg_dir)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = cfg_dir;
         imp::protect_secret(slot, plaintext)
@@ -652,16 +686,16 @@ pub fn unprotect_secret(stored: &str) -> Result<String, String> {
     imp::unprotect_secret(stored)
 }
 
-/// Decrypts a persisted secret using a keystore rooted beside `cfg_dir` when applicable (macOS).
+/// Decrypts a persisted secret using a keystore rooted beside `cfg_dir` when applicable (macOS/Linux).
 pub fn unprotect_secret_at(
     stored: &str,
     cfg_dir: Option<&std::path::Path>,
 ) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         imp::unprotect_secret_at(stored, cfg_dir)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = cfg_dir;
         imp::unprotect_secret(stored)
@@ -779,5 +813,26 @@ mod tests {
         assert_eq!(unprotect_secret(&token_ref).unwrap(), "secret-val");
         delete_secret("test_logout_slot");
         assert!(unprotect_secret(&token_ref).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_falls_back_to_local_keystore_when_secret_service_unavailable() {
+        let dir = std::env::temp_dir().join(format!("motly_linux_fallback_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let envelope = protect_secret_at(
+            "oauth_session_id",
+            "2-secret-service-fallback-test",
+            Some(&dir),
+        )
+        .expect("must fall back to local keystore");
+        assert!(envelope.starts_with("local:v1:"));
+        assert_eq!(
+            unprotect_secret_at(&envelope, Some(&dir)).unwrap(),
+            "2-secret-service-fallback-test"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -29,7 +29,8 @@ mod win {
     };
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        PostMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE,
+        IsIconic, PostMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
+        WM_CLOSE,
     };
 
     const ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
@@ -113,7 +114,7 @@ mod win {
                 } = event
                 {
                     if hid_click.load(Ordering::Acquire) {
-                        show_hwnd(hwnd, &hid_click);
+                        show_hwnd(hwnd);
                         let _ = tx_click.send(TrayAction::ShowRequested);
                         wake_click();
                     } else {
@@ -130,7 +131,7 @@ mod win {
             MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
                 if event.id == id_toggle {
                     if hid_menu.load(Ordering::Acquire) {
-                        show_hwnd(hwnd, &hid_menu);
+                        show_hwnd(hwnd);
                         let _ = action_tx.send(TrayAction::ShowRequested);
                         wake_menu();
                     } else {
@@ -169,7 +170,6 @@ mod win {
                     let _ = action_tx.send(TrayAction::Quit);
                     hid_menu.store(false, Ordering::Release);
                     unsafe {
-                        ShowWindow(hwnd as HWND, SW_SHOW);
                         PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
                     }
                     wake_menu();
@@ -222,6 +222,11 @@ mod win {
             }
         }
 
+        pub fn mark_minimized(&self) {
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.item_toggle.set_text(tr(lang).tray_show);
+        }
+
         pub fn mark_shown(&self) {
             let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
             self.item_toggle.set_text(tr(lang).tray_hide);
@@ -255,12 +260,11 @@ mod win {
         }
     }
 
-    fn show_hwnd(hwnd: isize, hidden: &AtomicBool) {
-        hidden.store(false, Ordering::Release);
+    fn show_hwnd(hwnd: isize) {
+        let hw = hwnd as HWND;
         unsafe {
-            ShowWindow(hwnd as HWND, SW_SHOW);
-            ShowWindow(hwnd as HWND, SW_RESTORE);
-            SetForegroundWindow(hwnd as HWND);
+            ShowWindow(hw, if IsIconic(hw) != 0 { SW_RESTORE } else { SW_SHOW });
+            SetForegroundWindow(hw);
         }
     }
 
@@ -467,6 +471,10 @@ mod linux {
         }
         pub fn hide_now(&self) {
             self.hidden.store(true, Ordering::Release);
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.toggle.set_text(tr(lang).tray_show);
+        }
+        pub fn mark_minimized(&self) {
             let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
             self.toggle.set_text(tr(lang).tray_show);
         }
@@ -688,6 +696,12 @@ mod macos {
             self.toggle.set_text(tr(lang).tray_show);
         }
 
+        /// Updates menu label when minimized to Dock without hiding the Dock icon.
+        pub fn mark_minimized(&self) {
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.toggle.set_text(tr(lang).tray_show);
+        }
+
         /// Called when the window comes back from the menu bar.
         pub fn mark_shown(&self) {
             macos_app::set_dock_icon_visible(true);
@@ -752,6 +766,8 @@ mod stub {
         pub fn hide_now(&self) {
             self.hidden.store(true, Ordering::Release);
         }
+
+        pub fn mark_minimized(&self) {}
 
         pub fn mark_shown(&self) {}
 

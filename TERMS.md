@@ -2,7 +2,7 @@
 
 [English](#english) · [Tiếng Việt](#tiếng-việt) · [Privacy Policy](PRIVACY.md) · [Security Policy](SECURITY.md) · [License (GPL-3.0)](LICENSE) · [Website (`motlysuana.org/terms`)](https://motlysuana.org/terms)
 
-**Last Updated:** December 6, 2026  
+**Last Updated:** December 7, 2026  
 **Scope:** `MotlySCL` desktop client (`github.com/motly-suana/MotlySCL`) and public gateway `https://motlysuana.org` (`github.com/motly-suana/motly-auth-api`).
 
 By downloading, running, or accessing `MotlySCL` or `https://motlysuana.org`, you agree to these Terms of Use and our [Privacy Policy](PRIVACY.md).

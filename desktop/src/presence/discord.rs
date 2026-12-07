@@ -325,6 +325,37 @@ async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<(u3
     Ok((opcode, payload))
 }
 
+/// Cancel-safe buffered Discord IPC frame reader safe to poll inside `tokio::select!`.
+async fn read_frame_buffered<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<(u32, Vec<u8>)> {
+    loop {
+        if buf.len() >= 8 {
+            let opcode = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+            let len = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+            if len > MAX_IPC_FRAME_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "discord ipc incoming frame too large",
+                ));
+            }
+            if buf.len() >= 8 + len {
+                let payload = buf[8..8 + len].to_vec();
+                buf.drain(..8 + len);
+                return Ok((opcode, payload));
+            }
+        }
+        let n = reader.read_buf(buf).await?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "discord ipc stream closed",
+            ));
+        }
+    }
+}
+
 #[cfg(unix)]
 type IpcStream = tokio::net::UnixStream;
 #[cfg(windows)]
@@ -505,6 +536,7 @@ async fn run_connected_session(
         activity_active = true;
     }
 
+    let mut read_buf: Vec<u8> = Vec::with_capacity(256);
     loop {
         let pause_sleep = async {
             match paused_deadline {
@@ -581,7 +613,7 @@ async fn run_connected_session(
                 close_ipc_writer(&mut writer, pid, activity_active).await;
                 return SessionOutcome::IdleDisconnected;
             }
-            frame = read_frame(&mut reader) => {
+            frame = read_frame_buffered(&mut reader, &mut read_buf) => {
                 match frame {
                     Ok((OP_PING, payload)) => {
                         let Ok(reply) = encode_frame(OP_PONG, &payload) else {

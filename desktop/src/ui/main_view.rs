@@ -368,6 +368,7 @@ pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainVi
                     props.search_has_more,
                     props.search_users,
                     props.search_users_has_more,
+                    props.recent_history,
                     props.search_busy,
                     props.search_error,
                     current_id,
@@ -653,6 +654,7 @@ fn render_search_tab(
     has_more: bool,
     user_results: &[UserProfile],
     user_has_more: bool,
+    recent_history: &[Track],
     busy: bool,
     error: Option<&str>,
     current_id: Option<u64>,
@@ -763,6 +765,68 @@ fn render_search_tab(
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
                 paint_spinner(ui.painter(), r.center(), 11.0, time, accent);
             });
+        } else if !recent_history.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}  ·  {}",
+                        s.queue_tab_recent,
+                        recent_history.len()
+                    ))
+                    .font(bold(20.0))
+                    .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if pill_button(ui, s.clear_history_btn, false, accent).clicked() {
+                        action.clear_recent_history = true;
+                    }
+                    if pill_button(ui, s.play_all, true, accent).clicked() {
+                        action.play_track_in_list = Some((0, recent_history.to_vec()));
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            ScrollArea::vertical()
+                .id_salt("motly_search_recent_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (i, t) in recent_history.iter().enumerate() {
+                        let r = track_row(
+                            ui,
+                            ("sr_rec", i, t.id),
+                            i,
+                            t,
+                            current_id == Some(t.id),
+                            is_playing,
+                            false,
+                            compact,
+                            artwork,
+                            accent,
+                            time,
+                            lang,
+                        );
+                        if r.play {
+                            action.play_track_in_list = Some((i, recent_history.to_vec()));
+                        }
+                        if r.toggle_like {
+                            action.toggle_like = Some((t.id, !t.liked));
+                        }
+                        if r.enqueue {
+                            action.enqueue_track = Some(t.clone());
+                        }
+                        if r.play_next {
+                            action.play_next_track = Some(t.clone());
+                        }
+                        if r.copy_link {
+                            action.copy_track_link = t.permalink_url.clone();
+                        }
+                        if let Some(aid) = r.open_artist {
+                            action.open_artist = Some(aid);
+                        }
+                    }
+                    ui.add_space(20.0);
+                });
         } else {
             empty_state(ui, s.search_empty_title, &crate::i18n::keys(s.search_empty_sub));
         }

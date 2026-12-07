@@ -132,7 +132,7 @@ pub const SCRIPT_KR: u8 = 1 << 1;
 pub const SCRIPT_CN: u8 = 1 << 2;
 pub const SCRIPT_SYM: u8 = 1 << 3;
 pub const SCRIPT_INTL: u8 = 1 << 4;
-const ALL_SCRIPT_MASKS: u8 = SCRIPT_JP | SCRIPT_KR | SCRIPT_CN | SCRIPT_SYM | SCRIPT_INTL;
+pub const ALL_SCRIPT_MASKS: u8 = SCRIPT_JP | SCRIPT_KR | SCRIPT_CN | SCRIPT_SYM | SCRIPT_INTL;
 
 pub fn semibold(size: f32) -> FontId {
     let fam = SEMIBOLD_FAMILY.get_or_init(|| FontFamily::Name(Arc::from("semibold")));
@@ -271,6 +271,7 @@ fn insert_deduped_font(
     // AppImages can bundle Noto Sans at this stable relative path. Arch-based
     // systems (including CachyOS) also use /usr/share/fonts/noto rather than
     // Debian's /usr/share/fonts/truetype/noto directory.
+    #[cfg(target_os = "linux")]
     let filenames: &[&str] = match key {
         "ui_regular" => &["NotoSans-Regular.ttf", "NotoSans-Regular.ttc"],
         "ui_semibold" => &["NotoSans-Medium.ttf", "NotoSans-Medium.ttc"],
@@ -278,6 +279,7 @@ fn insert_deduped_font(
         _ => &[],
     };
     let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "linux")]
     if !filenames.is_empty() {
         let mut roots = Vec::new();
         if let Some(appdir) = std::env::var_os("APPDIR") {
@@ -306,10 +308,17 @@ fn insert_deduped_font(
         if let Some(existing_key) = seen_paths.get(&canonical) {
             return Some(existing_key.clone());
         }
-        if let Ok(bytes) = std::fs::read(&canonical) {
+        if let Some(bytes) = crate::platform::font_mmap::load_system_font_bytes(&canonical) {
             seen_paths.insert(canonical, key.to_string());
-            defs.font_data
-                .insert(key.to_string(), FontData::from_owned(bytes).into());
+            defs.font_data.insert(
+                key.to_string(),
+                FontData {
+                    font: bytes,
+                    index: 0,
+                    tweak: Default::default(),
+                }
+                .into(),
+            );
             return Some(key.to_string());
         }
     }
@@ -355,7 +364,7 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8, include_ui_symbols: 
 }
 
 fn build_font_definitions(script_mask: u8, include_ui_symbols: bool) -> FontDefinitions {
-    let mut defs = FontDefinitions::default();
+    let mut defs = FontDefinitions::empty();
     let mut seen_paths: HashMap<PathBuf, String> = HashMap::new();
 
     let has_reg = insert_deduped_font(
@@ -364,6 +373,8 @@ fn build_font_definitions(script_mask: u8, include_ui_symbols: bool) -> FontDefi
         "ui_regular",
         &[
             r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\tahoma.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
             "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttc",
             "/usr/share/fonts/TTF/NotoSans-Regular.ttf",
@@ -389,16 +400,13 @@ fn build_font_definitions(script_mask: u8, include_ui_symbols: bool) -> FontDefi
     .is_some();
 
     if has_reg {
-        // Drop unused built-in egui TTF buffers while keeping primary Regular + Semibold + Bold.
-        // Heavy CJK (~50 MB) & symbol fallback fonts are loaded lazily only when rendered text needs them.
-        defs.font_data
-            .retain(|k, _| k == "ui_regular" || k == "ui_semibold");
         let has_bold = insert_deduped_font(
             &mut defs,
             &mut seen_paths,
             "ui_bold",
             &[
                 r"C:\Windows\Fonts\segoeuib.ttf",
+                r"C:\Windows\Fonts\arialbd.ttf",
                 "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
                 "/usr/share/fonts/TTF/NotoSans-Bold.ttf",
                 "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
@@ -494,11 +502,21 @@ fn build_font_definitions(script_mask: u8, include_ui_symbols: bool) -> FontDefi
         ];
 
         let mut fallbacks: Vec<String> = Vec::new();
+        let mut loaded_jp_cjk = false;
         for (bit, key, paths) in fallback_specs {
             if (script_mask & *bit) == 0 {
                 continue;
             }
+            // Japanese system fonts (YuGothR.ttc, NotoSansCJK, Hiragino) already include
+            // CJK Unified Ideographs (Kanji). Skip loading a second 20-45 MB Chinese TTC
+            // when a Japanese track triggers both SCRIPT_JP and SCRIPT_CN.
+            if *bit == SCRIPT_CN && loaded_jp_cjk {
+                continue;
+            }
             if let Some(fb_key) = insert_deduped_font(&mut defs, &mut seen_paths, key, paths) {
+                if *bit == SCRIPT_JP {
+                    loaded_jp_cjk = true;
+                }
                 if !fallbacks.contains(&fb_key) {
                     fallbacks.push(fb_key);
                 }

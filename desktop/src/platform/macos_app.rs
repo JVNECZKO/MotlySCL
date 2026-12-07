@@ -12,21 +12,30 @@
 //!   parked in the menu bar, so no orphan Dock icon is left behind.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Once;
+use std::sync::{Mutex, Once, OnceLock};
 
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
+use objc2::runtime::{ProtocolObject, Sel};
 use objc2::sel;
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSMenu,
     NSMenuItem,
 };
-use objc2_foundation::{ns_string, MainThreadMarker, NSProcessInfo, NSString};
+use objc2_foundation::{
+    ns_string, MainThreadMarker, NSActivityOptions, NSObjectProtocol, NSProcessInfo, NSString,
+};
 
 const APP_NAME: &str = "MotlySCL";
 
 static PROCESS_INIT: Once = Once::new();
 static DOCK_VISIBLE: AtomicBool = AtomicBool::new(true);
+
+struct SendActivity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+// SAFETY: Apple documents `NSProcessInfo` activity tokens (`beginActivityWithOptions:reason:`
+// and `endActivity:`) as thread-safe and valid to end from any thread.
+unsafe impl Send for SendActivity {}
+
+static PLAYBACK_ACTIVITY: OnceLock<Mutex<Option<SendActivity>>> = OnceLock::new();
 
 fn main_thread() -> Option<MainThreadMarker> {
     MainThreadMarker::new()
@@ -192,4 +201,36 @@ pub fn activate() {
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
     });
+}
+
+/// Prevents macOS App Nap and background timer/network/CPU throttling while audio
+/// is playing (even when occluded, minimized to Dock, or parked in the menu bar),
+/// and releases the assertion immediately when playback pauses or stops so idle
+/// battery consumption remains minimal.
+pub fn set_playback_activity(active: bool) {
+    let slot = PLAYBACK_ACTIVITY.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    match (active, guard.is_some()) {
+        (true, false) => {
+            objc2::rc::autoreleasepool(|_pool| {
+                let token = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+                    NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical,
+                    ns_string!("Playing SoundCloud audio in background"),
+                );
+                *guard = Some(SendActivity(token));
+            });
+        }
+        (false, true) => {
+            if let Some(SendActivity(token)) = guard.take() {
+                objc2::rc::autoreleasepool(|_pool| {
+                    // SAFETY: `token` was created by `beginActivityWithOptions_reason` on
+                    // `NSProcessInfo::processInfo()` and is ended at most once.
+                    unsafe {
+                        NSProcessInfo::processInfo().endActivity(&token);
+                    }
+                });
+            }
+        }
+        _ => {}
+    }
 }

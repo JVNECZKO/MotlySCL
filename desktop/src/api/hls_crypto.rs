@@ -342,8 +342,13 @@ pub fn unwrap_mpeg_ts_audio(data: &[u8]) -> Option<Vec<u8>> {
 
         // Parse PAT (PID 0) to locate PMT PID
         if pid == 0 && pmt_pid.is_none() && pusi {
-            let ptr_field = *payload.first()? as usize;
-            let table = payload.get(1 + ptr_field..)?;
+            let Some(&ptr_raw) = payload.first() else {
+                continue;
+            };
+            let ptr_field = ptr_raw as usize;
+            let Some(table) = payload.get(1 + ptr_field..) else {
+                continue;
+            };
             if table.len() >= 12 && table[0] == 0x00 {
                 let sec_len =
                     ((((table[1] & 0x0F) as usize) << 8) | table[2] as usize).min(table.len() - 3);

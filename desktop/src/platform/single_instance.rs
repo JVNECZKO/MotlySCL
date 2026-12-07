@@ -497,6 +497,7 @@ mod imp {
                         break;
                     }
                     if !connected {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
                         continue;
                     }
                     let mut buf = [0u8; 32];
@@ -536,8 +537,16 @@ mod imp {
                 unsafe {
                     let _ = CloseHandle(ph);
                 }
-            })
-            .ok();
+            });
+        let thread = match thread {
+            Ok(h) => Some(h),
+            Err(_) => {
+                unsafe {
+                    let _ = CloseHandle(pipe_handle);
+                }
+                None
+            }
+        };
 
         Ok(InstanceOutcome::Primary(InstanceGuard {
             mutex: RawHandle(mutex_handle as isize),

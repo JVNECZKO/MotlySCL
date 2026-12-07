@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use egui::{ViewportCommand, ViewportId, ViewportInfo, ViewportOutput};
 use egui_winit::ActionRequested;
 use glow::HasContext as _;
-use glutin::config::ConfigTemplateBuilder;
+use glutin::config::{ConfigTemplateBuilder, GlConfig as _};
 use glutin::context::{
     ContextApi, ContextAttributesBuilder, NotCurrentGlContext as _, PossiblyCurrentContext,
     PossiblyCurrentGlContext as _,
@@ -126,9 +126,20 @@ impl GlState {
         let (window, gl_config) = DisplayBuilder::new()
             .with_preference(ApiPreference::FallbackEgl)
             .with_window_attributes(Some(attrs.clone()))
-            .build(event_loop, template, |mut configs| {
+            .build(event_loop, template, |configs| {
+                // egui performs its own 2D feathering anti-aliasing and needs zero MSAA,
+                // depth, or stencil buffers. Picking the minimal config avoids 15-35 MB
+                // of unused driver framebuffer/MSAA overhead on discrete GPUs & HiDPI displays.
                 configs
-                    .next()
+                    .reduce(|best, cand| {
+                        let best_key = (best.num_samples(), best.depth_size(), best.stencil_size());
+                        let cand_key = (cand.num_samples(), cand.depth_size(), cand.stencil_size());
+                        if cand_key < best_key {
+                            cand
+                        } else {
+                            best
+                        }
+                    })
                     .expect("No compatible OpenGL configuration available")
             })
             .map_err(|e| format!("DisplayBuilder failed: {e}"))?;
@@ -225,10 +236,11 @@ impl GlState {
 }
 
 struct ActiveRunner {
+    // Declare `painter` BEFORE `gl_state` so Rust drops OpenGL resources before the GL context.
+    painter: egui_glow::Painter,
     gl_state: GlState,
     egui_ctx: egui::Context,
     egui_winit: egui_winit::State,
-    painter: egui_glow::Painter,
     viewport_info: ViewportInfo,
     app: Box<dyn NativeApp>,
     next_repaint: Option<Instant>,
@@ -237,6 +249,7 @@ struct ActiveRunner {
     is_maximized: bool,
     minimized_sleep: bool,
     occluded: bool,
+    shutdown_done: bool,
     suppress_repaint_cb: Arc<AtomicBool>,
     #[cfg(feature = "demo-capture")]
     frame_count: u64,
@@ -254,7 +267,29 @@ pub struct MotlyRunner {
 }
 
 impl MotlyRunner {
+    fn shutdown_once(st: &mut ActiveRunner) {
+        if st.shutdown_done {
+            return;
+        }
+        st.shutdown_done = true;
+        st.app.on_exit();
+        st.painter.destroy();
+    }
+
     fn flush_and_trim_working_set(st: &mut ActiveRunner) {
+        // Run one minimal empty egui pass so queued `set_fonts(...)` (from
+        // `reset_heavy_script_fonts`) actually swaps & drops the old `epaint::Fonts`
+        // and CPU glyph atlas BEFORE we free GL textures and trim OS memory.
+        st.suppress_repaint_cb.store(true, Ordering::Release);
+        let flush_out = st.egui_ctx.run(egui::RawInput::default(), |_| {});
+        st.suppress_repaint_cb.store(false, Ordering::Release);
+        for (id, image_delta) in &flush_out.textures_delta.set {
+            st.painter.set_texture(*id, image_delta);
+        }
+        for id in flush_out.textures_delta.free {
+            st.painter.free_texture(id);
+        }
+
         let delta = {
             let tex_mgr = st.egui_ctx.tex_manager();
             let mut tm = tex_mgr.write();
@@ -384,8 +419,7 @@ impl MotlyRunner {
             return;
         }
         if st.app.explicit_quit_requested() {
-            st.app.on_exit();
-            st.painter.destroy();
+            Self::shutdown_once(st);
             event_loop.exit();
             return;
         }
@@ -550,8 +584,7 @@ impl MotlyRunner {
             for &id in &textures_delta.free {
                 st.painter.free_texture(id);
             }
-            st.app.on_exit();
-            st.painter.destroy();
+            Self::shutdown_once(st);
             event_loop.exit();
             return;
         }
@@ -590,14 +623,18 @@ impl MotlyRunner {
                             img.size[1] as u32,
                             image::ColorType::Rgba8,
                         );
-                        st.app.on_exit();
-                        st.painter.destroy();
+                        Self::shutdown_once(st);
                         st.gl_state.release_context();
                         event_loop.exit();
                     }
                 }
             }
         } else {
+            // Preserve texture uploads (artwork, font atlas updates) produced during
+            // occluded non-GPU frames so un-occluding never renders missing textures/glyphs.
+            for (id, image_delta) in &textures_delta.set {
+                st.painter.set_texture(*id, image_delta);
+            }
             for &id in &textures_delta.free {
                 st.painter.free_texture(id);
             }
@@ -686,10 +723,10 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         gl_state.window.request_redraw();
 
         self.state = Some(ActiveRunner {
+            painter,
             gl_state,
             egui_ctx,
             egui_winit,
-            painter,
             viewport_info,
             app,
             next_repaint: Some(Instant::now()),
@@ -698,6 +735,7 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             is_maximized: false,
             minimized_sleep: false,
             occluded: false,
+            shutdown_done: false,
             suppress_repaint_cb,
             #[cfg(feature = "demo-capture")]
             frame_count: 0,
@@ -717,10 +755,17 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             return;
         }
         if matches!(cause, StartCause::ResumeTimeReached { .. }) {
-            st.next_repaint = None;
-            if !st.redraw_queued {
-                st.redraw_queued = true;
-                st.gl_state.window.request_redraw();
+            if st.occluded {
+                // macOS ignores/defers `window.request_redraw()` while occluded;
+                // arm an immediate non-GPU step for `about_to_wait` instead so
+                // background track auto-advance and async events never stall.
+                st.next_repaint = Some(Instant::now());
+            } else {
+                st.next_repaint = None;
+                if !st.redraw_queued {
+                    st.redraw_queued = true;
+                    st.gl_state.window.request_redraw();
+                }
             }
         }
     }
@@ -742,8 +787,7 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             }
             RunnerEvent::WakeFromTray => {
                 if st.app.explicit_quit_requested() {
-                    st.app.on_exit();
-                    st.painter.destroy();
+                    Self::shutdown_once(st);
                     event_loop.exit();
                     return;
                 }
@@ -780,8 +824,7 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         };
 
         if matches!(event, WindowEvent::Destroyed) {
-            st.app.on_exit();
-            st.painter.destroy();
+            Self::shutdown_once(st);
             event_loop.exit();
             return;
         }
@@ -790,8 +833,7 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
             if st.app.should_close_to_tray() && !st.app.explicit_quit_requested() {
                 Self::enter_tray_mode(st, &self.window_hidden, event_loop);
             } else {
-                st.app.on_exit();
-                st.painter.destroy();
+                Self::shutdown_once(st);
                 event_loop.exit();
             }
             return;
@@ -822,9 +864,15 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         if let WindowEvent::Occluded(occ) = event {
             st.occluded = occ;
             if occ {
-                st.next_repaint = None;
                 st.redraw_queued = false;
-                event_loop.set_control_flow(ControlFlow::Wait);
+                // Drop future periodic animation timers while occluded, but preserve
+                // any already-due non-GPU wakeup (e.g. `AudioEnded` just arrived).
+                if st.next_repaint.is_some_and(|t| t > Instant::now()) {
+                    st.next_repaint = None;
+                }
+                if st.next_repaint.is_none() {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                }
                 return;
             }
             st.next_repaint = Some(Instant::now());
@@ -886,8 +934,7 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
         };
 
         if st.app.explicit_quit_requested() {
-            st.app.on_exit();
-            st.painter.destroy();
+            Self::shutdown_once(st);
             event_loop.exit();
             return;
         }
@@ -935,8 +982,7 @@ impl ApplicationHandler<RunnerEvent> for MotlyRunner {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(mut st) = self.state.take() {
-            st.app.on_exit();
-            st.painter.destroy();
+            Self::shutdown_once(&mut st);
             st.gl_state.release_context();
         }
     }

@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::config::write_atomic_private;
 use crate::models::Track;
 
 pub const MAX_RECENT_TRACKS: usize = 50;
@@ -26,26 +27,13 @@ pub fn load_recent_history(cfg_path: &Path) -> Vec<Track> {
     tracks
 }
 
-/// Atomically writes recent tracks using temp + replace so crashes never corrupt history.
+/// Atomically writes recent tracks using `write_atomic_private` (`0o600` on Unix + `sync_all`).
 pub fn save_recent_history(cfg_path: &Path, tracks: &[Track]) -> Result<(), String> {
     let path = recent_history_path(cfg_path);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create history directory: {e}"))?;
-    }
     let slice = &tracks[..tracks.len().min(MAX_RECENT_TRACKS)];
-    let json = serde_json::to_string(slice)
+    let bytes = serde_json::to_vec(slice)
         .map_err(|e| format!("Failed to serialize history: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).map_err(|e| format!("Failed to write history temp file: {e}"))?;
-    if fs::rename(&tmp, &path).is_err() {
-        let _ = fs::remove_file(&path);
-        fs::rename(&tmp, &path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("Failed to finalize history file: {e}")
-        })?;
-    }
-    Ok(())
+    write_atomic_private(&path, &bytes, false)
 }
 
 /// Inserts `track` at the front (most recent), deduplicating earlier entries and keeping <= 50.
@@ -78,6 +66,7 @@ mod tests {
             artwork_url: None,
             permalink_url: None,
             track_authorization: None,
+            created_at: None,
             is_go_plus: false,
             liked: false,
         }

@@ -467,7 +467,10 @@ pub fn render_player_bar(ctx: &egui::Context, props: PlayerBarProps<'_>) -> Play
                 paint_artwork_active(
                     ui,
                     props.artwork,
-                    track.artwork_url.as_deref(),
+                    track
+                        .artwork_url
+                        .as_deref()
+                        .or(track.artist_avatar_url.as_deref()),
                     art_rect,
                     11.0,
                 );

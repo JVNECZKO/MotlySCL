@@ -68,6 +68,8 @@ pub(crate) struct RawTrackDto {
     pub artwork_url: Option<String>,
     pub permalink_url: Option<String>,
     pub track_authorization: Option<String>,
+    pub created_at: Option<String>,
+    pub display_date: Option<String>,
     pub policy: Option<String>,
     pub monetization_model: Option<String>,
     pub access: Option<String>,
@@ -238,6 +240,12 @@ pub(crate) fn map_raw_track(raw: RawTrackDto, force_liked: bool) -> Option<Track
         )
         || matches!(raw.access.as_deref(), Some("preview" | "blocked"));
 
+    let created_at = raw
+        .display_date
+        .or(raw.created_at)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     Some(Track {
         id: raw.id,
         urn: raw
@@ -252,6 +260,7 @@ pub(crate) fn map_raw_track(raw: RawTrackDto, force_liked: bool) -> Option<Track
         artwork_url,
         permalink_url: raw.permalink_url,
         track_authorization: raw.track_authorization,
+        created_at,
         is_go_plus,
         liked: force_liked || raw.user_favorite,
     })
@@ -324,6 +333,9 @@ impl SoundCloudClient {
             target.artist_id = hydrated.artist_id;
             target.artist_urn = hydrated.artist_urn.clone();
         }
+        if target.artist_avatar_url.is_none() {
+            target.artist_avatar_url = hydrated.artist_avatar_url.clone();
+        }
         if target.artwork_url.is_none() {
             target.artwork_url = hydrated.artwork_url.clone();
         }
@@ -332,6 +344,9 @@ impl SoundCloudClient {
         }
         if target.track_authorization.is_none() {
             target.track_authorization = hydrated.track_authorization.clone();
+        }
+        if target.created_at.is_none() {
+            target.created_at = hydrated.created_at.clone();
         }
         target.is_go_plus |= hydrated.is_go_plus;
     }
@@ -809,6 +824,33 @@ mod tests {
 
         assert!(map_raw_track(preview_dto, false).unwrap().is_go_plus);
         assert!(map_raw_track(blocked_dto, false).unwrap().is_go_plus);
+    }
+
+    #[test]
+    fn maps_display_date_or_created_at_onto_track() {
+        let with_display: RawTrackDto = serde_json::from_str(
+            r#"{"id": 101, "title": "Dated", "created_at": "2020-01-01T00:00:00Z", "display_date": "2023-06-15T12:00:00Z"}"#,
+        )
+        .expect("track dto");
+        assert_eq!(
+            map_raw_track(with_display, false)
+                .unwrap()
+                .created_at
+                .as_deref(),
+            Some("2023-06-15T12:00:00Z")
+        );
+
+        let with_created: RawTrackDto = serde_json::from_str(
+            r#"{"id": 102, "title": "Legacy", "created_at": "2019/05/12 18:30:00 +0000"}"#,
+        )
+        .expect("legacy dto");
+        assert_eq!(
+            map_raw_track(with_created, false)
+                .unwrap()
+                .created_at
+                .as_deref(),
+            Some("2019/05/12 18:30:00 +0000")
+        );
     }
 
     #[test]

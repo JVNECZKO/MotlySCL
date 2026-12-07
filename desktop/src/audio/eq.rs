@@ -138,6 +138,9 @@ pub fn response_db(gains: &Gains, f: f32) -> f32 {
 
 /// Computes automatic pre-attenuation (dB <= 0) so boosted bands stay below 0 dBFS.
 fn headroom_db(gains: &Gains, rate: f64) -> f32 {
+    if gains.iter().all(|g| *g <= 0.01) {
+        return 0.0;
+    }
     let coefs: [Coefs; 10] = std::array::from_fn(|i| design(i, gains[i], rate));
     let mut peak = 0.0f64;
     for k in 0..=80 {

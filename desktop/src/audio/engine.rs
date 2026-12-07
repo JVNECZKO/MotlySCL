@@ -43,7 +43,16 @@ const DEVICE_INIT_WAIT_MS: u64 = 2_200;
 const WATCHER_INTERVAL_MS: u64 = 450;
 const WATCHER_IDLE_INTERVAL_MS: u64 = 1_000;
 const AUDIO_IDLE_SUSPEND_SECS: u64 = 20;
+const MACOS_APP_NAP_GRACE_SECS: u64 = 5;
 const STALL_THRESHOLD_MS: u64 = 3_200;
+
+#[inline]
+fn set_platform_playback_activity(active: bool) {
+    #[cfg(target_os = "macos")]
+    crate::platform::macos_app::set_playback_activity(active);
+    #[cfg(not(target_os = "macos"))]
+    let _ = active;
+}
 const STALL_COOLDOWN_MS: u64 = 8_000;
 const ENDED_SUPPRESS_MS: u64 = 1_400;
 
@@ -589,6 +598,8 @@ impl AudioEngine {
                 return Some(self.play_track_from_offset(client, req, pos));
             }
         }
+        set_platform_playback_activity(false);
+        self.wake_watcher();
         None
     }
 
@@ -652,6 +663,7 @@ impl AudioEngine {
                     }
 
                     if engine.loading_gen.load(Ordering::Acquire) != 0 {
+                        set_platform_playback_activity(true);
                         idle_since = None;
                         last_progress = Instant::now();
                         continue;
@@ -683,11 +695,14 @@ impl AudioEngine {
                         active_playing = false;
                         last_pos_ms = 0;
                         last_progress = Instant::now();
-                        if !engine.device_suspended.load(Ordering::Acquire)
-                            && lock_unpoisoned(&engine.fading_out).is_none()
-                        {
+                        if !engine.cast.is_active() && lock_unpoisoned(&engine.fading_out).is_none() {
                             let started = idle_since.get_or_insert_with(Instant::now);
-                            if started.elapsed() >= Duration::from_secs(AUDIO_IDLE_SUSPEND_SECS) {
+                            if started.elapsed() >= Duration::from_secs(MACOS_APP_NAP_GRACE_SECS) {
+                                set_platform_playback_activity(false);
+                            }
+                            if !engine.device_suspended.load(Ordering::Acquire)
+                                && started.elapsed() >= Duration::from_secs(AUDIO_IDLE_SUSPEND_SECS)
+                            {
                                 let _ = engine.audio_tx.send(AudioThreadCmd::Suspend);
                                 idle_since = None;
                             }
@@ -706,17 +721,34 @@ impl AudioEngine {
 
                     let Some((is_empty, wall_secs, playing)) = snapshot else {
                         active_playing = false;
+                        if !engine.cast.is_active() && lock_unpoisoned(&engine.fading_out).is_none() {
+                            let started = idle_since.get_or_insert_with(Instant::now);
+                            if started.elapsed() >= Duration::from_secs(MACOS_APP_NAP_GRACE_SECS) {
+                                set_platform_playback_activity(false);
+                            }
+                            if !engine.device_suspended.load(Ordering::Acquire)
+                                && started.elapsed() >= Duration::from_secs(AUDIO_IDLE_SUSPEND_SECS)
+                            {
+                                let _ = engine.audio_tx.send(AudioThreadCmd::Suspend);
+                                idle_since = None;
+                            }
+                        }
                         continue;
                     };
                     active_playing = !is_empty && playing;
                     if should_keep_audio_awake(true, playing && (!is_empty || engine.device_error.load(Ordering::Acquire))) {
-                        // Never suspend the audio thread while playback is active or recovering from a device glitch.
+                        // Never suspend the audio thread or allow macOS App Nap while playback
+                        // is active or recovering from a device glitch.
+                        set_platform_playback_activity(true);
                         idle_since = None;
-                    } else if !engine.device_suspended.load(Ordering::Acquire)
-                        && lock_unpoisoned(&engine.fading_out).is_none()
-                    {
+                    } else if lock_unpoisoned(&engine.fading_out).is_none() {
                         let started = idle_since.get_or_insert_with(Instant::now);
-                        if started.elapsed() >= Duration::from_secs(AUDIO_IDLE_SUSPEND_SECS) {
+                        if started.elapsed() >= Duration::from_secs(MACOS_APP_NAP_GRACE_SECS) {
+                            set_platform_playback_activity(false);
+                        }
+                        if !engine.device_suspended.load(Ordering::Acquire)
+                            && started.elapsed() >= Duration::from_secs(AUDIO_IDLE_SUSPEND_SECS)
+                        {
                             let _ = engine.audio_tx.send(AudioThreadCmd::Suspend);
                             idle_since = None;
                         }
@@ -730,18 +762,20 @@ impl AudioEngine {
                         && default_output_check.elapsed() >= Duration::from_secs(3)
                     {
                         default_output_check = Instant::now();
-                        let current_default = default_output_signature();
                         let using_system_default = lock_unpoisoned(&engine.selected_device)
                             .as_deref()
                             .map(|s| s.trim().is_empty())
                             .unwrap_or(true);
-                        if using_system_default && current_default != default_output_sig {
-                            default_output_sig = current_default;
-                            engine.device_error.store(true, Ordering::Release);
-                            engine.device_ready.store(false, Ordering::Release);
-                            let _ = engine.audio_tx.send(AudioThreadCmd::Reconnect);
-                        } else {
-                            default_output_sig = current_default;
+                        if using_system_default {
+                            let current_default = default_output_signature();
+                            if current_default != default_output_sig {
+                                default_output_sig = current_default;
+                                engine.device_error.store(true, Ordering::Release);
+                                engine.device_ready.store(false, Ordering::Release);
+                                let _ = engine.audio_tx.send(AudioThreadCmd::Reconnect);
+                            } else {
+                                default_output_sig = current_default;
+                            }
                         }
                     }
 
@@ -946,8 +980,7 @@ impl AudioEngine {
         }
         self.cancel_transitions(false);
         let (src_snapshot, resume_pos, was_paused) = {
-            let active = lock_unpoisoned(&self.active);
-            let Some(ref src) = *active else {
+            let Some(src) = lock_unpoisoned(&self.active).clone() else {
                 return;
             };
             let paused = lock_unpoisoned(&self.player)
@@ -955,7 +988,7 @@ impl AudioEngine {
                 .map(|pl| pl.is_paused())
                 .unwrap_or(false);
             let pos = *lock_unpoisoned(&self.position_secs);
-            (src.clone(), pos, paused)
+            (src, pos, paused)
         };
 
         if let Some(ref path) = src_snapshot.cached_path {
@@ -1096,6 +1129,7 @@ impl AudioEngine {
 
     /// Plays a track by ID cleanly from `0.0s` (cached file first, else streaming `.part`).
     pub fn play_track(&self, client: SoundCloudClient, req: PlayTrackRequest) -> u64 {
+        set_platform_playback_activity(true);
         if self.cast.is_active() {
             self.stop_local_only();
             if !self.device_suspended.load(Ordering::Acquire) {
@@ -1256,12 +1290,12 @@ impl AudioEngine {
             return;
         }
         let Some((src, was_paused)) = ({
-            let active = lock_unpoisoned(&self.active);
+            let active_clone = lock_unpoisoned(&self.active).clone();
             let paused = lock_unpoisoned(&self.player)
                 .as_ref()
                 .map(|p| p.is_paused())
                 .unwrap_or(false);
-            active.as_ref().map(|a| (a.clone(), paused))
+            active_clone.map(|a| (a, paused))
         }) else {
             return;
         };
@@ -1780,6 +1814,7 @@ impl AudioEngine {
     }
 
     pub fn play(&self) {
+        set_platform_playback_activity(true);
         if self.cast.is_active() {
             self.cast.play();
             return;
@@ -1814,7 +1849,11 @@ impl AudioEngine {
 
     pub fn toggle_pause(&self) -> bool {
         if self.cast.is_active() {
-            return self.cast.toggle_pause();
+            let now_playing = self.cast.toggle_pause();
+            if now_playing {
+                set_platform_playback_activity(true);
+            }
+            return now_playing;
         }
         let now_playing = if let Some(ref p) = *lock_unpoisoned(&self.player) {
             if p.is_paused() {
@@ -1825,6 +1864,7 @@ impl AudioEngine {
                     let _ = self.audio_tx.send(AudioThreadCmd::Reconnect);
                 }
                 p.play();
+                set_platform_playback_activity(true);
                 true
             } else {
                 p.pause();
@@ -1877,6 +1917,7 @@ impl AudioEngine {
             self.cast.stop();
         }
         self.stop_local_only();
+        set_platform_playback_activity(false);
         let _ = self.audio_tx.send(AudioThreadCmd::Suspend);
     }
 
@@ -2602,19 +2643,53 @@ impl AudioEngine {
             prep.source.base_offset_secs = applied_seek;
 
             // Swap incoming player to primary and demote outgoing player to `fading_out`.
+            // Enforce strict lock order (`active` -> `player` -> `fading_out`) and re-validate
+            // generations atomically under the locks to prevent AB-BA deadlocks & TOCTOU orphans.
             engine.cleanup_fading_out();
-            let new_gen = engine.load_gen.fetch_add(1, Ordering::AcqRel) + 1;
-            engine.suppress_ended();
-
-            {
+            let new_gen = {
+                let mut active_guard = lock_unpoisoned(&engine.active);
                 let mut guard = lock_unpoisoned(&engine.player);
+                let still_valid = engine.transition_gen.load(Ordering::Acquire) == my_tgen
+                    && !engine.device_error.load(Ordering::Acquire);
+                let bumped = if still_valid {
+                    engine
+                        .load_gen
+                        .compare_exchange(
+                            expected_lgen,
+                            expected_lgen.wrapping_add(1),
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .ok()
+                        .map(|prev| prev.wrapping_add(1))
+                } else {
+                    None
+                };
+                let Some(next_gen) = bumped else {
+                    drop(guard);
+                    drop(active_guard);
+                    new_player.set_volume(0.0);
+                    new_player.stop();
+                    drop(new_player);
+                    if let Some(cancel) = prep.source.download_cancel {
+                        cancel.store(true, Ordering::Release);
+                    }
+                    if let Some(live) = prep.source.live {
+                        live.abort();
+                    }
+                    if let Some(part) = prep.source.part_path {
+                        engine.remove_part_file_with_retry(part);
+                    }
+                    return;
+                };
+                engine.suppress_ended();
                 let paused = guard.as_ref().is_some_and(|p| p.is_paused());
                 if paused {
                     new_player.pause();
                 }
                 let old_player = guard.replace(new_player);
                 engine.player_mixer_gen.store(used_mgen, Ordering::Release);
-                let mut old_active = lock_unpoisoned(&engine.active).replace(prep.source);
+                let mut old_active = active_guard.replace(prep.source);
                 if let Some(old_pl) = old_player {
                     let (part_path, live, download_cancel) = match old_active.take() {
                         Some(a) => (a.part_path, a.live, a.download_cancel),
@@ -2638,7 +2713,8 @@ impl AudioEngine {
                         engine.remove_part_file_with_retry(part);
                     }
                 }
-            }
+                next_gen
+            };
 
             *lock_unpoisoned(&engine.position_secs) = applied_seek;
             *lock_unpoisoned(&engine.ab_loop) = None;
@@ -2683,6 +2759,7 @@ impl AudioEngine {
             loop {
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 if engine.transition_gen.load(Ordering::Acquire) != my_tgen {
+                    engine.cleanup_fading_out();
                     return;
                 }
 

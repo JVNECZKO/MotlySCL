@@ -526,6 +526,8 @@ impl CastManager {
                 if !still_active() {
                     cancel.store(true, Ordering::Release);
                     live.abort();
+                    dl_handle.abort();
+                    let _ = tokio::fs::remove_file(&part_path).await;
                     return;
                 }
                 if live.written() >= CAST_STARTUP_BYTES || !live.is_running() {
@@ -537,7 +539,14 @@ impl CastManager {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
 
-            if !still_active() || live.written() == 0 {
+            if !still_active() {
+                cancel.store(true, Ordering::Release);
+                live.abort();
+                dl_handle.abort();
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return;
+            }
+            if live.written() == 0 {
                 if let Ok(Err(err)) = dl_handle.await {
                     if still_active() {
                         lock_unpoisoned(&snap).loading_gen = 0;
@@ -892,6 +901,7 @@ async fn run_google_cast_session(
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut disconnect_reason: Option<String> = None;
 
+    let mut read_buf: Vec<u8> = Vec::with_capacity(512);
     loop {
         if *shutdown_rx.borrow() {
             break;
@@ -1023,7 +1033,7 @@ async fn run_google_cast_session(
                     }
                 }
             }
-            frame_res = GoogleCastTransport::read_next(&mut reader) => {
+            frame_res = GoogleCastTransport::read_next_buffered(&mut reader, &mut read_buf) => {
                 let msg: CastMessage = match frame_res {
                     Ok(m) => m,
                     Err(_) => {
@@ -1049,11 +1059,19 @@ async fn run_google_cast_session(
                                 start_secs,
                                 true,
                             );
-                            if GoogleCastTransport::send_json(&mut writer, &tid, NS_MEDIA, payload).await.is_ok() {
-                                lock_unpoisoned(&snap).loading_gen = 0;
-                                let _ = event_tx.send(AppEvent::TrackBuffering { generation: gen, buffering: false });
-                                (repaint)();
-                                firewall_deadline = Some(Instant::now() + FIREWALL_HINT_DELAY);
+                            match GoogleCastTransport::send_json(&mut writer, &tid, NS_MEDIA, payload).await {
+                                Ok(()) => {
+                                    lock_unpoisoned(&snap).loading_gen = 0;
+                                    let _ = event_tx.send(AppEvent::TrackBuffering { generation: gen, buffering: false });
+                                    (repaint)();
+                                    firewall_deadline = Some(Instant::now() + FIREWALL_HINT_DELAY);
+                                }
+                                Err(err) => {
+                                    lock_unpoisoned(&snap).loading_gen = 0;
+                                    let _ = event_tx.send(AppEvent::TrackBuffering { generation: gen, buffering: false });
+                                    let _ = event_tx.send(AppEvent::TrackLoadFailed { generation: gen, error: err });
+                                    (repaint)();
+                                }
                             }
                         }
                     }
@@ -1215,11 +1233,15 @@ async fn run_dlna_session(
                     }
                     CastSessionCmd::Load { gen, media_url, format, meta, start_secs } => {
                         if let Err(err) = dlna.set_av_transport_uri(&media_url, &meta, format).await {
+                            lock_unpoisoned(&snap).loading_gen = 0;
+                            let _ = event_tx.send(AppEvent::TrackBuffering { generation: gen, buffering: false });
                             let _ = event_tx.send(AppEvent::TrackLoadFailed { generation: gen, error: err });
                             (repaint)();
                             continue;
                         }
                         if let Err(err) = dlna.play().await {
+                            lock_unpoisoned(&snap).loading_gen = 0;
+                            let _ = event_tx.send(AppEvent::TrackBuffering { generation: gen, buffering: false });
                             let _ = event_tx.send(AppEvent::TrackLoadFailed { generation: gen, error: err });
                             (repaint)();
                             continue;

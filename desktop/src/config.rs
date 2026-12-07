@@ -687,6 +687,16 @@ fn migrate_legacy_config(legacy_cfg: &Path, new_cfg: &Path) {
         return;
     }
     scrub_plaintext_credentials(legacy_cfg);
+    // Carry over local history and imported playlists if not yet present in the new dir.
+    for sidecar in ["recent_history.json", "imported_playlists.json"] {
+        let src = legacy_dir.join(sidecar);
+        let dst = new_dir.join(sidecar);
+        if src.exists() && !dst.exists() {
+            if let Ok(bytes) = fs::read(&src) {
+                let _ = write_new_private_file(&dst, &bytes);
+            }
+        }
+    }
 }
 
 /// Creates a `0600` file atomically via temp file + `hard_link`, creating
@@ -785,9 +795,9 @@ fn scrub_plaintext_credentials(path: &Path) {
     }
 }
 
-/// Path of the per-user key that protects credentials at rest on macOS. It sits
-/// next to `config.json` and is created with mode `0600` on first use.
-#[cfg(target_os = "macos")]
+/// Path of the per-user key that protects credentials at rest on macOS (and on Linux
+/// when no unlocked Secret Service daemon is available). Sits next to `config.json` (`0600`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn secret_key_path() -> PathBuf {
     let (cfg, _) = resolve_app_paths();
     cfg.parent()
