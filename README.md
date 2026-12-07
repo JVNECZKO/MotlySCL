@@ -49,8 +49,8 @@
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **2.0–8 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Open Window / Playback)** | **< 90 MB** (typically `35–85 MB`) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
-| **Download Size** | **10.43 MiB** (`.exe`) · **9.01 MiB** (AppImage) · **11.23 MiB** (`.dmg`) | Browser required | Full runtime installer |
-| **Installed Disk Size** | **10.43 MiB** (`.exe`) / **9.01 MiB** (AppImage) / **10.44 MiB** (`.zip`) | Browser installation + cache | Runtime + bundled web assets |
+| **Download Size** | **10.47 MiB** (`.exe`) · **9.02 MiB** (AppImage) · **11.26 MiB** (`.dmg`) | Browser required | Full runtime installer |
+| **Installed Disk Size** | **10.47 MiB** (`.exe`) / **9.02 MiB** (AppImage) / **10.47 MiB** (`.zip`) | Browser installation + cache | Runtime + bundled web assets |
 | **Runs a Web Browser Inside** | **No** (Native Rust OpenGL) | Yes | Yes |
 
 | State | Windows Task Manager Capture |
