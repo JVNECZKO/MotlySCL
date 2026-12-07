@@ -45,12 +45,12 @@
 
 ## Đo đạc hiệu năng & Mức chiếm tài nguyên
 
-| | **MotlySCL (`v1.8.0`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
+| | **MotlySCL (`v1.8.1`)** | SoundCloud Web (Tab trình duyệt) | Ứng dụng Electron / WebView2 |
 | :--- | :--- | :--- | :--- |
 | **RAM (Thu nhỏ xuống Khay hệ thống)** | **2.0–8 MB** (`0%` CPU) | Tiến trình trình duyệt vẫn chạy nền | Runtime Chromium / WebView2 vẫn thường trực |
 | **RAM (Khi mở cửa sổ / Phát nhạc)** | **Dưới 90 MB** (thường `35–85 MB`) | Nguyên tab trình duyệt + JS VM + media stack | Tiến trình trình duyệt nhúng + âm thanh |
-| **Dung lượng tải xuống** | **11.72 MiB** (`.exe`) · **9.70 MiB** (AppImage) · **12.79 MiB** (`.dmg`) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
-| **Dung lượng trên ổ đĩa** | **11.72 MiB** (`.exe`) / **9.70 MiB** (AppImage) / **11.90 MiB** (`.zip`) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
+| **Dung lượng tải xuống** | **10.43 MiB** (`.exe`) · **9.01 MiB** (AppImage) · **11.23 MiB** (`.dmg`) | Cần có trình duyệt | Bộ cài kèm runtime đầy đủ |
+| **Dung lượng trên ổ đĩa** | **10.43 MiB** (`.exe`) / **9.01 MiB** (AppImage) / **10.44 MiB** (`.zip`) | Bộ cài trình duyệt + cache | Runtime + tài nguyên web đóng gói |
 | **Chạy nhân trình duyệt bên trong** | **Không** (Thuần Native Rust OpenGL) | Có | Có |
 
 | Trạng thái | Ảnh chụp thực tế Windows Task Manager |
@@ -58,7 +58,7 @@
 | **Ẩn xuống Khay hệ thống** (`2.0–8 MB` · ảnh chụp `5.2 MB` · `0%` CPU) | <img src="docs/ram-tray.png" alt="Mức RAM MotlySCL khi ẩn xuống khay hệ thống: 5.2 MB, 0% CPU" width="686" /> |
 | **Đang phát nhạc** (ảnh chụp `35.2 MB` · `< 90 MB` khi mở cửa sổ) | <img src="docs/ram-playing.png" alt="Mức RAM MotlySCL khi đang phát nhạc: 35.2 MB (dưới 90 MB khi mở cửa sổ), 0% CPU" width="685" /> |
 
-<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>). Các bản phát hành chính thức công bố đầy đủ mã kiểm chứng cho Windows MSVC <code>motly-scl.exe</code>, Linux <code>MotlySCL-x86_64.AppImage</code> (tương thích Ubuntu 20.04+ / <code>GLIBC_2.30+</code>, tự nhận PipeWire/ALSA trên host) và macOS 11+ Universal <code>MotlySCL-macos.dmg</code> / <code>.zip</code> — xem <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Bản mới nhất (<code>v1.8.0</code>)</a>, <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.8.0/SHA256SUMS.txt">SHA256SUMS.txt</a> và báo cáo VirusTotal <code>v1.8.0</code> (<a href="https://www.virustotal.com/gui/file/071b33c11633191af94687339f282f8dd8da033e9b394e6d15b08b50cc988ed3">Windows .exe</a> · <a href="https://www.virustotal.com/gui/file/7226685a73de5926992d95ea9b508f83decbd6993c968de0c79c0678d88f4944?nocache=1">Linux AppImage</a> · <a href="https://www.virustotal.com/gui/file/566ad6e38dd6b3ab62c7ee7922b6c08017be6fe632812b95b44b9159069645f4?nocache=1">macOS .dmg</a>).</sub>
+<sub><b>Ghi chú:</b> Ảnh đo RAM & CPU trên được chụp trực tiếp qua Windows Task Manager trên <b>Windows 11 Pro PC</b> (đo trên bản <code>v1.6.0</code>). Các bản phát hành chính thức công bố đầy đủ mã kiểm chứng cho Windows MSVC <code>motly-scl.exe</code>, Linux <code>MotlySCL-x86_64.AppImage</code> (tương thích Ubuntu 20.04+ / <code>GLIBC_2.30+</code>, tự nhận PipeWire/ALSA trên host) và macOS 11+ Universal <code>MotlySCL-macos.dmg</code> / <code>.zip</code> — xem <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Bản mới nhất (<code>v1.8.1</code>)</a> và <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.8.1/SHA256SUMS.txt">SHA256SUMS.txt</a> (và báo cáo VirusTotal bản <code>v1.8.0</code> trước đó: <a href="https://www.virustotal.com/gui/file/071b33c11633191af94687339f282f8dd8da033e9b394e6d15b08b50cc988ed3">Windows .exe</a> · <a href="https://www.virustotal.com/gui/file/7226685a73de5926992d95ea9b508f83decbd6993c968de0c79c0678d88f4944?nocache=1">Linux AppImage</a> · <a href="https://www.virustotal.com/gui/file/566ad6e38dd6b3ab62c7ee7922b6c08017be6fe632812b95b44b9159069645f4?nocache=1">macOS .dmg</a>).</sub>
 
 ---
 
@@ -121,7 +121,7 @@ Tổng hợp 6 góc giao diện thực tế của MotlySCL `v1.7.9` — **Thư v
 
 ## Hướng dẫn sử dụng nhanh
 
-1. Tải tệp `motly-scl.exe` (Windows x64 MSVC), `MotlySCL-x86_64.AppImage` (Linux x86_64, hỗ trợ `GLIBC >= 2.30`, đóng gói sẵn `libasound.so.2` + `libxkbcommon*`/`libXrandr`/`libX11-xcb`/Wayland và ưu tiên nạp PipeWire/PulseAudio của host), hoặc `MotlySCL-macos.dmg` / `MotlySCL-macos.zip` (macOS 11+ Universal Apple Silicon & Intel) tại trang [Releases (`v1.8.0`)](https://github.com/motly-suana/MotlySCL/releases/latest) và kiểm tra chéo với [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.8.0/SHA256SUMS.txt) cùng kết quả VirusTotal `v1.8.0` ([Windows `.exe`](https://www.virustotal.com/gui/file/071b33c11633191af94687339f282f8dd8da033e9b394e6d15b08b50cc988ed3) · [Linux `AppImage`](https://www.virustotal.com/gui/file/7226685a73de5926992d95ea9b508f83decbd6993c968de0c79c0678d88f4944?nocache=1) · [macOS `.dmg`](https://www.virustotal.com/gui/file/566ad6e38dd6b3ab62c7ee7922b6c08017be6fe632812b95b44b9159069645f4?nocache=1)).
+1. Tải tệp `motly-scl.exe` (Windows x64 MSVC), `MotlySCL-x86_64.AppImage` (Linux x86_64, hỗ trợ `GLIBC >= 2.30`, đóng gói sẵn `libasound.so.2` + `libxkbcommon*`/`libXrandr`/`libX11-xcb`/Wayland và ưu tiên nạp PipeWire/PulseAudio của host), hoặc `MotlySCL-macos.dmg` / `MotlySCL-macos.zip` (macOS 11+ Universal Apple Silicon & Intel) tại trang [Releases (`v1.8.1`)](https://github.com/motly-suana/MotlySCL/releases/latest) và kiểm tra chéo với [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.8.1/SHA256SUMS.txt).
 
    Hoặc cài nhanh bằng 1 lệnh CLI (tự tải từ GitHub Releases chính thức và kiểm chứng `SHA256SUMS.txt`):
    ```bash

@@ -45,12 +45,12 @@
 
 ## Benchmarks & Footprint
 
-| | **MotlySCL (`v1.8.0`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
+| | **MotlySCL (`v1.8.1`)** | SoundCloud Web (Browser Tab) | Electron / WebView2 Wrappers |
 | :--- | :--- | :--- | :--- |
 | **Memory (Minimized to Tray)** | **2.0–8 MB** (`0%` CPU) | Browser process stays resident | Embedded Chromium / WebView2 stays resident |
 | **Memory (Open Window / Playback)** | **< 90 MB** (typically `35–85 MB`) | Full browser tab + JS VM + media stack | Embedded browser renderer + audio process |
-| **Download Size** | **11.72 MiB** (`.exe`) · **9.70 MiB** (AppImage) · **12.79 MiB** (`.dmg`) | Browser required | Full runtime installer |
-| **Installed Disk Size** | **11.72 MiB** (`.exe`) / **9.70 MiB** (AppImage) / **11.90 MiB** (`.zip`) | Browser installation + cache | Runtime + bundled web assets |
+| **Download Size** | **10.43 MiB** (`.exe`) · **9.01 MiB** (AppImage) · **11.23 MiB** (`.dmg`) | Browser required | Full runtime installer |
+| **Installed Disk Size** | **10.43 MiB** (`.exe`) / **9.01 MiB** (AppImage) / **10.44 MiB** (`.zip`) | Browser installation + cache | Runtime + bundled web assets |
 | **Runs a Web Browser Inside** | **No** (Native Rust OpenGL) | Yes | Yes |
 
 | State | Windows Task Manager Capture |
@@ -58,7 +58,7 @@
 | **Minimized to System Tray** (`2.0–8 MB` · `5.2 MB` capture · `0%` CPU) | <img src="docs/ram-tray.png" alt="MotlySCL Task Manager RAM usage in system tray: 5.2 MB, 0% CPU" width="686" /> |
 | **Active Song Playback** (`35.2 MB` snapshot · `< 90 MB` open window) | <img src="docs/ram-playing.png" alt="MotlySCL Task Manager RAM usage during playback: 35.2 MB (under 90 MB open window), 0% CPU" width="685" /> |
 
-<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures). Official builds publish verified artifacts and checksums for Windows MSVC <code>motly-scl.exe</code>, Linux <code>MotlySCL-x86_64.AppImage</code> (Ubuntu 20.04+ / <code>GLIBC_2.30+</code>, bundled <code>libasound.so.2</code> &amp; X11/Wayland libs with host PipeWire-ALSA routing), and macOS 11+ Universal <code>MotlySCL-macos.dmg</code> / <code>.zip</code> — see <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Latest Release (<code>v1.8.0</code>)</a>, <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.8.0/SHA256SUMS.txt">SHA256SUMS.txt</a>, and <code>v1.8.0</code> VirusTotal Reports (<a href="https://www.virustotal.com/gui/file/071b33c11633191af94687339f282f8dd8da033e9b394e6d15b08b50cc988ed3">Windows .exe</a> · <a href="https://www.virustotal.com/gui/file/7226685a73de5926992d95ea9b508f83decbd6993c968de0c79c0678d88f4944?nocache=1">Linux AppImage</a> · <a href="https://www.virustotal.com/gui/file/566ad6e38dd6b3ab62c7ee7922b6c08017be6fe632812b95b44b9159069645f4?nocache=1">macOS .dmg</a>).</sub>
+<sub><b>Note:</b> RAM and CPU captures above were measured directly via Windows Task Manager on a <b>Windows 11 Pro PC</b> (<code>v1.6.0</code> captures). Official builds publish verified artifacts and checksums for Windows MSVC <code>motly-scl.exe</code>, Linux <code>MotlySCL-x86_64.AppImage</code> (Ubuntu 20.04+ / <code>GLIBC_2.30+</code>, bundled <code>libasound.so.2</code> &amp; X11/Wayland libs with host PipeWire-ALSA routing), and macOS 11+ Universal <code>MotlySCL-macos.dmg</code> / <code>.zip</code> — see <a href="https://github.com/motly-suana/MotlySCL/releases/latest">Latest Release (<code>v1.8.1</code>)</a> and <a href="https://github.com/motly-suana/MotlySCL/releases/download/v1.8.1/SHA256SUMS.txt">SHA256SUMS.txt</a> (and prior <code>v1.8.0</code> VirusTotal Reports: <a href="https://www.virustotal.com/gui/file/071b33c11633191af94687339f282f8dd8da033e9b394e6d15b08b50cc988ed3">Windows .exe</a> · <a href="https://www.virustotal.com/gui/file/7226685a73de5926992d95ea9b508f83decbd6993c968de0c79c0678d88f4944?nocache=1">Linux AppImage</a> · <a href="https://www.virustotal.com/gui/file/566ad6e38dd6b3ab62c7ee7922b6c08017be6fe632812b95b44b9159069645f4?nocache=1">macOS .dmg</a>).</sub>
 
 ---
 
@@ -121,7 +121,7 @@ Six live Liquid Glass views across MotlySCL `v1.7.9` — **Liked Tracks & Quick 
 
 ## Quick Start
 
-1. Download `motly-scl.exe` (Windows x64 MSVC), `MotlySCL-x86_64.AppImage` (Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2` + `libxkbcommon*`/`libXrandr`/`libX11-xcb`/Wayland runtime libs & host PipeWire/PulseAudio routing), or `MotlySCL-macos.dmg` / `MotlySCL-macos.zip` (macOS 11+ Universal Apple Silicon & Intel) from the [Latest Release (`v1.8.0`)](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.8.0/SHA256SUMS.txt) and `v1.8.0` VirusTotal Scans ([Windows `.exe`](https://www.virustotal.com/gui/file/071b33c11633191af94687339f282f8dd8da033e9b394e6d15b08b50cc988ed3) · [Linux `AppImage`](https://www.virustotal.com/gui/file/7226685a73de5926992d95ea9b508f83decbd6993c968de0c79c0678d88f4944?nocache=1) · [macOS `.dmg`](https://www.virustotal.com/gui/file/566ad6e38dd6b3ab62c7ee7922b6c08017be6fe632812b95b44b9159069645f4?nocache=1)).
+1. Download `motly-scl.exe` (Windows x64 MSVC), `MotlySCL-x86_64.AppImage` (Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2` + `libxkbcommon*`/`libXrandr`/`libX11-xcb`/Wayland runtime libs & host PipeWire/PulseAudio routing), or `MotlySCL-macos.dmg` / `MotlySCL-macos.zip` (macOS 11+ Universal Apple Silicon & Intel) from the [Latest Release (`v1.8.1`)](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.8.1/SHA256SUMS.txt).
 
    Or install in one command via CLI (downloads directly from official GitHub Releases and verifies `SHA256SUMS.txt`):
    ```bash
