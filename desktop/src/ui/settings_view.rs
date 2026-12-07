@@ -13,6 +13,7 @@ use egui::{
 use crate::audio::eq::{preset_name, response_db, BANDS, BAND_LABELS, MAX_DB, PRESETS};
 use crate::config::{
     AccentMode, AppConfig, BackdropStyle, CustomEqPreset, ThemePreset, TransitionMode,
+    CACHE_LIMIT_PRESETS_MB,
 };
 use crate::i18n::{
     brightness_label, cache_folder_label, cache_used_label, eq_preset_label, playback_speed_label,
@@ -73,6 +74,7 @@ pub struct SettingsAction {
     pub eq_preset_deleted: bool,
     pub eq_preset_name_taken: bool,
     pub clear_cache: bool,
+    pub cache_limit_changed: bool,
     pub refresh_cache_stats: bool,
     pub start_browser_oauth: bool,
     pub start_browser_oauth_fallback: bool,
@@ -1121,15 +1123,18 @@ fn render_storage_tab(
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            for &limit in &[100u64, 250, 500, 1000] {
-                let lbl = if limit >= 1000 {
-                    "1 GB".to_string()
+            for &limit in CACHE_LIMIT_PRESETS_MB {
+                let lbl = if limit >= 1024 && limit % 1024 == 0 {
+                    format!("{} GB", limit / 1024)
                 } else {
                     format!("{limit} MB")
                 };
-                if chip_toggle(ui, &lbl, config.audio_cache_limit_mb == limit, accent).clicked() {
+                if chip_toggle(ui, &lbl, config.audio_cache_limit_mb == limit, accent).clicked()
+                    && config.audio_cache_limit_mb != limit
+                {
                     config.audio_cache_limit_mb = limit;
                     action.config_changed = true;
+                    action.cache_limit_changed = true;
                 }
             }
         });

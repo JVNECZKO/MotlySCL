@@ -33,7 +33,7 @@
     <release version="1.8.1" date="2026-12-07">
       <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.1</url>
       <description>
-        <p>Major pure-Rust RAM optimization (read-only OS font mmap, disabled egui default_fonts, minimal OpenGL config, CJK deduplication, idle font/animation flushing), macOS App Nap playback assertion and occluded stepping fix, persistent guest/signed-in listening history and local library cache, Linux ChaCha20-Poly1305 fallback keystore, relative track upload age, resilient artwork CDN/avatar fallbacks, and audio mutex/crossfade &amp; Cast/Discord cancel-safety hardening.</p>
+        <p>Major pure-Rust RAM optimization (read-only OS font mmap, disabled egui default_fonts, minimal OpenGL config, CJK deduplication, idle font/animation flushing), YouTube &amp; YouTube Music public playlist importer, leaner streaming disk cache (16 KB write / 32 KB read, 50 MB–5 GB LRU presets with compact eviction), macOS App Nap playback assertion and occluded stepping fix, persistent guest/signed-in listening history and local library cache, Linux ChaCha20-Poly1305 fallback keystore, relative track upload age, resilient artwork CDN/avatar fallbacks, and audio mutex/crossfade &amp; Cast/Discord cancel-safety hardening.</p>
       </description>
     </release>
     <release version="1.8.0" date="2026-12-06">

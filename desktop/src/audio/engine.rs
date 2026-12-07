@@ -1117,6 +1117,10 @@ impl AudioEngine {
         self.cache.stats()
     }
 
+    pub fn enforce_cache_limit(&self, limit_mb: u64) {
+        self.cache.enforce_limit(limit_mb, self.active_track_id());
+    }
+
     pub fn clear_cache(&self) -> Result<usize, String> {
         self.clear_prefetch();
         self.cache.clear(self.active_track_id())

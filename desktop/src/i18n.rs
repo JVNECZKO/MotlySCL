@@ -715,7 +715,7 @@ static ENGLISH_STRINGS: Strings = Strings {
     lyrics_instrumental: "Instrumental Track",
     lyrics_not_found: "No lyrics found for this track.",
     lyrics_retry: "Retry Lyrics",
-    import_hint_text: "https://open.spotify.com/playlist/...  or  Artist - Track Title",
+    import_hint_text: "https://youtube.com/playlist?list=...  or  https://open.spotify.com/playlist/...  or  Artist - Title",
     import_name_hint: "My Imported Mix",
     import_no_matches: "No matching tracks found on SoundCloud.",
     import_starting_btn: "Importing...",
@@ -755,7 +755,7 @@ static ENGLISH_STRINGS: Strings = Strings {
     perf_miniplayer_title: "Floating Miniplayer (Ctrl+M)",
     perf_miniplayer_sub: "Always-on-top compact player toggle on the player bar and Ctrl+M shortcut.",
     perf_import_title: "3rd-Party Playlist Importer",
-    perf_import_sub: "Import mixes from Spotify, Apple Music, Deezer, or CSV in the Playlists tab.",
+    perf_import_sub: "Import mixes from YouTube, Spotify, Apple Music, Deezer, or CSV in the Playlists tab.",
     perf_wifi_cast_title: "Wi-Fi Speakers (Google Cast & DLNA)",
     perf_wifi_cast_sub: "Shows the Cast icon on the player bar. Uses 0 RAM and runs no background scan until opened; turn OFF to hide.",
     perf_discord_title: "Discord Rich Presence",
@@ -1087,7 +1087,7 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     lyrics_instrumental: "Nhạc không lời (Instrumental)",
     lyrics_not_found: "Không tìm thấy lời bài hát cho bản nhạc này.",
     lyrics_retry: "Tìm lại lời bài hát",
-    import_hint_text: "https://open.spotify.com/playlist/...  hoặc  Nghệ sĩ - Tên bài hát",
+    import_hint_text: "https://youtube.com/playlist?list=...  hoặc  https://open.spotify.com/playlist/...  hoặc  Nghệ sĩ - Tên bài",
     import_name_hint: "Danh sách nhạc đã nhập",
     import_no_matches: "Không tìm thấy bài hát khớp trên SoundCloud.",
     import_starting_btn: "Đang đồng bộ...",
@@ -1127,7 +1127,7 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     perf_miniplayer_title: "Miniplayer nổi trên cùng (Ctrl+M)",
     perf_miniplayer_sub: "Nút thu gọn Miniplayer ở thanh phát và phím tắt Ctrl+M.",
     perf_import_title: "Nhập Playlist từ nền tảng khác",
-    perf_import_sub: "Cho phép nhập playlist từ Spotify / Apple Music / Deezer / CSV trong mục Playlist; tắt để hủy & xóa bộ nhớ nhập.",
+    perf_import_sub: "Cho phép nhập playlist từ YouTube / Spotify / Apple Music / Deezer / CSV trong mục Playlist; tắt để hủy & xóa bộ nhớ nhập.",
     perf_wifi_cast_title: "Kết nối loa Wi-Fi (Google Cast & DLNA)",
     perf_wifi_cast_sub: "Hiện nút chọn loa Wi-Fi trên thanh phát. Tiêu tốn 0 RAM và không chạy ngầm khi chưa mở; tắt để ẩn hoàn toàn.",
     perf_discord_title: "Hiển thị trên Discord (Rich Presence)",
@@ -1281,9 +1281,14 @@ pub fn brightness_label(lang: Language, pct: i32) -> String {
 }
 
 pub fn cache_used_label(lang: Language, mb: f64, tracks: usize) -> String {
+    let size_text = if mb >= 1024.0 {
+        format!("{:.2} GB", mb / 1024.0)
+    } else {
+        format!("{mb:.1} MB")
+    };
     match lang {
-        Language::English => format!("{mb:.1} MB used  ·  {tracks} cached tracks"),
-        Language::Vietnamese => format!("Đã dùng {mb:.1} MB  ·  {tracks} bài đã đệm"),
+        Language::English => format!("{size_text} used  ·  {tracks} cached tracks"),
+        Language::Vietnamese => format!("Đã dùng {size_text}  ·  {tracks} bài đã đệm"),
     }
 }
 
@@ -1463,6 +1468,9 @@ mod tests {
             eq_preset_label(Language::Vietnamese, "Bass Boost"),
             "Tăng Bass"
         );
+        assert!(cache_used_label(Language::English, 250.0, 42).contains("250.0 MB"));
+        assert!(cache_used_label(Language::English, 2048.0, 300).contains("2.00 GB"));
+        assert!(cache_used_label(Language::Vietnamese, 5120.0, 800).contains("5.00 GB"));
         assert!(
             signed_in_oauth_toast(Language::Vietnamese, "Minh", true).contains("motlysuana.org")
         );

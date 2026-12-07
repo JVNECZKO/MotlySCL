@@ -1508,8 +1508,8 @@ fn render_playlists_tab(
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(match lang {
-                        Language::Vietnamese => "Đồng bộ Playlist từ Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso",
-                        Language::English => "Import Playlist from Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso",
+                        Language::Vietnamese => "Đồng bộ Playlist từ YouTube, Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso",
+                        Language::English => "Import Playlist from YouTube, Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso",
                     })
                     .font(crate::ui::theme::semibold(14.0))
                     .color(TEXT_PRIMARY),

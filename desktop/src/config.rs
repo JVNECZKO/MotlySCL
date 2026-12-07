@@ -8,6 +8,9 @@ use crate::i18n::Language;
 
 const DEFAULT_VOLUME: f32 = 0.75;
 const DEFAULT_CACHE_LIMIT_MB: u64 = 250;
+pub const MIN_CACHE_LIMIT_MB: u64 = 50;
+pub const MAX_CACHE_LIMIT_MB: u64 = 5120;
+pub const CACHE_LIMIT_PRESETS_MB: &[u64] = &[50, 100, 250, 500, 1024, 2048, 5120];
 
 /// Window backdrop rendering mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -947,6 +950,11 @@ impl AppConfig {
         } else {
             DEFAULT_VOLUME
         };
+        cfg.audio_cache_limit_mb = match cfg.audio_cache_limit_mb {
+            0 => DEFAULT_CACHE_LIMIT_MB,
+            1000 => 1024,
+            v => v.clamp(MIN_CACHE_LIMIT_MB, MAX_CACHE_LIMIT_MB),
+        };
         cfg.playback_speed = if cfg.playback_speed.is_finite() {
             cfg.playback_speed.clamp(0.5, 2.0)
         } else {
@@ -1642,6 +1650,35 @@ mod tests {
         assert!(!persisted.contains("2-mig-plain-secret"));
         assert!(!persisted.contains("sid_mig_plain"));
         assert!(!bak_path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_limit_clamps_to_50mb_through_5gb_and_migrates_legacy_1000() {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "motly_cfg_cache_lim_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        fs::write(&path, r#"{"audio_cache_limit_mb":1000}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).audio_cache_limit_mb, 1024);
+
+        fs::write(&path, r#"{"audio_cache_limit_mb":10}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).audio_cache_limit_mb, MIN_CACHE_LIMIT_MB);
+
+        fs::write(&path, r#"{"audio_cache_limit_mb":99999}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).audio_cache_limit_mb, MAX_CACHE_LIMIT_MB);
+
+        fs::write(&path, r#"{"audio_cache_limit_mb":5120}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).audio_cache_limit_mb, 5120);
+
+        fs::write(&path, r#"{"audio_cache_limit_mb":0}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).audio_cache_limit_mb, DEFAULT_CACHE_LIMIT_MB);
 
         let _ = fs::remove_dir_all(&dir);
     }

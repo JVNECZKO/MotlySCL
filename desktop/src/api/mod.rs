@@ -7,6 +7,7 @@ pub mod oauth_login;
 pub mod oauth_stream;
 pub mod stream;
 pub mod users;
+pub mod youtube_import;
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};

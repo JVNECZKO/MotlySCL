@@ -4165,6 +4165,12 @@ impl NativeApp for MotlyApp {
                 Err(e) => self.show_toast(ctx, ToastKind::Error, e),
             }
         }
+        if st.cache_limit_changed {
+            self.audio.enforce_cache_limit(self.config.audio_cache_limit_mb);
+            let (b, c) = self.audio.cache_stats();
+            self.cache_bytes = b;
+            self.cache_tracks = c;
+        }
         if st.refresh_cache_stats {
             let (b, c) = self.audio.cache_stats();
             self.cache_bytes = b;
