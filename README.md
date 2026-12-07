@@ -121,6 +121,16 @@ Six live Liquid Glass views across MotlySCL `v1.7.9` — **Liked Tracks & Quick 
 ## Quick Start
 
 1. Download `motly-scl.exe` (Windows x64 MSVC), `MotlySCL-x86_64.AppImage` (Linux x86_64, `GLIBC >= 2.30` with bundled `libasound.so.2` + `libxkbcommon*`/`libXrandr`/`libX11-xcb`/Wayland runtime libs & host PipeWire/PulseAudio routing), or `MotlySCL-macos.dmg` / `MotlySCL-macos.zip` (macOS 11+ Universal Apple Silicon & Intel) from the [Latest Release (`v1.8.0`)](https://github.com/motly-suana/MotlySCL/releases/latest) — verify downloads cleanly against [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.8.0/SHA256SUMS.txt) and `v1.8.0` VirusTotal Scans ([Windows `.exe`](https://www.virustotal.com/gui/file/071b33c11633191af94687339f282f8dd8da033e9b394e6d15b08b50cc988ed3) · [Linux `AppImage`](https://www.virustotal.com/gui/file/7226685a73de5926992d95ea9b508f83decbd6993c968de0c79c0678d88f4944?nocache=1) · [macOS `.dmg`](https://www.virustotal.com/gui/file/566ad6e38dd6b3ab62c7ee7922b6c08017be6fe632812b95b44b9159069645f4?nocache=1)).
+
+   Or install in one command via CLI (downloads directly from official GitHub Releases and verifies `SHA256SUMS.txt`):
+   ```bash
+   # Linux / macOS
+   curl -fsSL https://motlysuana.org/install.sh | sh
+   ```
+   ```powershell
+   # Windows PowerShell
+   irm https://motlysuana.org/install.ps1 | iex
+   ```
 2. Run `motly-scl.exe` on Windows, `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` on Linux, or drag `MotlySCL.app` from `MotlySCL-macos.dmg` to **Applications** on macOS. Single-instance detection (`flock` + `0o600` Unix socket on Linux & macOS, `Local\` mutex + Named Pipe on Windows) ensures launching again cleanly raises the running window without spawning duplicate windows or tray icons. You can search and play public tracks immediately, or sign in to sync your Liked Tracks, Playlists, and non-DRM stream quality supported by your SoundCloud account (**partial Go+**: non-DRM Go+ HQ 256kbps streams play in full; Widevine/PlayReady CENC DRM tracks play their 30s official preview with a `PREVIEW 30S` badge).
 
 Linux AppImages support X11/Wayland, native window decorations and resizing, **MPRIS D-Bus** media controls, **StatusNotifier (`ksni`)** system tray, automatic default audio route switching, and embedded `Noto Sans` for crisp Vietnamese rendering across distributions. On Wayland sessions with XWayland available, MotlySCL defaults to XWayland for reliable window resizing (`MOTLY_FORCE_WAYLAND=1` opts into native Wayland). Credentials on Linux are stored via **Secret Service** (GNOME Keyring / KWallet); if unavailable, settings still persist while credentials stay in-memory only for the session.

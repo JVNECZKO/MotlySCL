@@ -121,6 +121,16 @@ Tổng hợp 6 góc giao diện thực tế của MotlySCL `v1.7.9` — **Thư v
 ## Hướng dẫn sử dụng nhanh
 
 1. Tải tệp `motly-scl.exe` (Windows x64 MSVC), `MotlySCL-x86_64.AppImage` (Linux x86_64, hỗ trợ `GLIBC >= 2.30`, đóng gói sẵn `libasound.so.2` + `libxkbcommon*`/`libXrandr`/`libX11-xcb`/Wayland và ưu tiên nạp PipeWire/PulseAudio của host), hoặc `MotlySCL-macos.dmg` / `MotlySCL-macos.zip` (macOS 11+ Universal Apple Silicon & Intel) tại trang [Releases (`v1.8.0`)](https://github.com/motly-suana/MotlySCL/releases/latest) và kiểm tra chéo với [SHA256SUMS.txt](https://github.com/motly-suana/MotlySCL/releases/download/v1.8.0/SHA256SUMS.txt) cùng kết quả VirusTotal `v1.8.0` ([Windows `.exe`](https://www.virustotal.com/gui/file/071b33c11633191af94687339f282f8dd8da033e9b394e6d15b08b50cc988ed3) · [Linux `AppImage`](https://www.virustotal.com/gui/file/7226685a73de5926992d95ea9b508f83decbd6993c968de0c79c0678d88f4944?nocache=1) · [macOS `.dmg`](https://www.virustotal.com/gui/file/566ad6e38dd6b3ab62c7ee7922b6c08017be6fe632812b95b44b9159069645f4?nocache=1)).
+
+   Hoặc cài nhanh bằng 1 lệnh CLI (tự tải từ GitHub Releases chính thức và kiểm chứng `SHA256SUMS.txt`):
+   ```bash
+   # Linux / macOS
+   curl -fsSL https://motlysuana.org/install.sh | sh
+   ```
+   ```powershell
+   # Windows PowerShell
+   irm https://motlysuana.org/install.ps1 | iex
+   ```
 2. Mở `motly-scl.exe` trên Windows, chạy `chmod +x MotlySCL-x86_64.AppImage && ./MotlySCL-x86_64.AppImage` trên Linux, hoặc kéo `MotlySCL.app` từ `MotlySCL-macos.dmg` vào thư mục **Applications** trên macOS. Cơ chế **single-instance** (`flock` + Unix socket `0o600` trên Linux & macOS, `Local\` mutex + Named Pipe trên Windows) bảo đảm mở lại app chỉ kích hoạt cửa sổ đang chạy, không tạo cửa sổ hay icon khay trùng lặp. Bạn có thể tìm kiếm và nghe ngay các bài hát công khai, hoặc đăng nhập để đồng bộ Liked Tracks, Playlists và nghe các luồng không DRM theo quyền tài khoản SoundCloud của bạn (**hỗ trợ một phần Go+**: bài Go+ không khóa CENC phát full 256kbps; bài khóa Widevine/PlayReady CENC phát thử 30s chính chủ kèm nhãn `PREVIEW 30S`).
 
 Bản Linux AppImage hỗ trợ X11/Wayland, viền cửa sổ hệ thống thu phóng chuẩn, điều khiển media **MPRIS D-Bus**, khay **StatusNotifier (`ksni`)**, tự động mở lại âm thanh khi đổi thiết bị mặc định, và nhúng sẵn font `Noto Sans` để hiển thị tiếng Việt sắc nét. Trên phiên Wayland có XWayland, MotlySCL mặc định chạy XWayland để resize ổn định (đặt `MOTLY_FORCE_WAYLAND=1` nếu muốn ép dùng Wayland native). Token trên Linux được lưu qua **Secret Service** (GNOME Keyring / KWallet); nếu dịch vụ chưa bật, app vẫn lưu toàn bộ cài đặt bình thường và chỉ giữ phiên đăng nhập trong RAM.
