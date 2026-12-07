@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, FileTimes, Metadata, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -11,10 +12,10 @@ use crate::models::StreamQuality;
 
 const MIN_AUDIO_SIZE: u64 = 8192;
 const AUDIO_SNIFF_LEN: usize = 16;
-// Flush every 32 KB post-startup (~1-2s of compressed audio) so playback speeds of
-// 1.5x-2.0x never drain ahead of BufWriter and block the decoder in wait_for().
-const WRITE_BUF_CAPACITY: usize = 32 * 1024;
-const STARTUP_FLUSH_BYTES: u64 = 192 * 1024;
+// Flush every 16 KB post-startup (~0.5-1s of compressed audio) to halve per-stream
+// BufWriter heap while keeping 1.5x-2.0x playback speeds starvation-free.
+const WRITE_BUF_CAPACITY: usize = 16 * 1024;
+const STARTUP_FLUSH_BYTES: u64 = 128 * 1024;
 const READ_STALL_LIMIT: Duration = Duration::from_secs(25);
 
 const STATE_RUNNING: u8 = 0;
@@ -61,6 +62,18 @@ pub fn track_filename(track_id: u64) -> String {
 
 fn is_audio_file(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("audio")
+}
+
+fn is_audio_file_name(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|s| s.ends_with(".audio"))
+}
+
+fn parse_audio_track_id(name: &OsStr) -> Option<u64> {
+    let s = name.to_str()?;
+    s.strip_prefix("track_")?
+        .strip_suffix(".audio")?
+        .parse::<u64>()
+        .ok()
 }
 
 fn is_temp_file(path: &Path) -> bool {
@@ -238,6 +251,9 @@ impl Drop for LiveGuard {
             .is_some_and(|l| Arc::ptr_eq(l, &self.live))
         {
             map.remove(&self.track_id);
+            if map.is_empty() {
+                map.shrink_to_fit();
+            }
         }
     }
 }
@@ -393,14 +409,14 @@ impl Seek for GrowingReader {
     }
 }
 
-/// Streams HTTP audio chunks through a 256 KB `BufWriter` on disk and notifies
+/// Streams HTTP audio chunks through a lean 16 KB `BufWriter` on disk and notifies
 /// `LiveDownload`, avoiding whole-file RAM buffers and per-chunk flush storms.
 pub struct DiskStreamSink {
     part_path: PathBuf,
     writer: Mutex<Option<(BufWriter<File>, usize)>>,
     live: Arc<LiveDownload>,
     written_bytes: AtomicU64,
-    sniff: Mutex<Vec<u8>>,
+    sniff: Mutex<([u8; AUDIO_SNIFF_LEN], usize)>,
 }
 
 impl DiskStreamSink {
@@ -415,7 +431,7 @@ impl DiskStreamSink {
             writer: Mutex::new(Some((BufWriter::with_capacity(WRITE_BUF_CAPACITY, file), 0))),
             live,
             written_bytes: AtomicU64::new(0),
-            sniff: Mutex::new(Vec::with_capacity(AUDIO_SNIFF_LEN)),
+            sniff: Mutex::new(([0u8; AUDIO_SNIFF_LEN], 0)),
         })
     }
 
@@ -465,7 +481,7 @@ impl DiskStreamSink {
         }
         let size = self.written_bytes.load(Ordering::Acquire);
         let sniff = self.sniff.lock().unwrap_or_else(|e| e.into_inner());
-        if !is_valid_audio(&sniff, size) {
+        if !is_valid_audio(&sniff.0[..sniff.1], size) {
             let _ = fs::remove_file(&self.part_path);
             return Err("Downloaded payload is not valid audio".to_string());
         }
@@ -512,7 +528,7 @@ impl StreamSink for DiskStreamSink {
             *guard = Some((BufWriter::with_capacity(WRITE_BUF_CAPACITY, file), 0));
         }
         self.written_bytes.store(0, Ordering::Release);
-        self.sniff.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.sniff.lock().unwrap_or_else(|e| e.into_inner()).1 = 0;
         self.live.reset();
     }
 
@@ -525,9 +541,12 @@ impl StreamSink for DiskStreamSink {
         }
         {
             let mut sniff = self.sniff.lock().unwrap_or_else(|e| e.into_inner());
-            if sniff.len() < AUDIO_SNIFF_LEN {
-                let take = (AUDIO_SNIFF_LEN - sniff.len()).min(bytes.len());
-                sniff.extend_from_slice(&bytes[..take]);
+            let start = sniff.1;
+            if start < AUDIO_SNIFF_LEN {
+                let take = (AUDIO_SNIFF_LEN - start).min(bytes.len());
+                let end = start + take;
+                sniff.0[start..end].copy_from_slice(&bytes[..take]);
+                sniff.1 = end;
             }
         }
         let flushed = {
@@ -645,49 +664,93 @@ impl AudioCache {
     }
 
     /// Enforces a strict disk LRU ceiling in megabytes, never deleting the protected track.
+    ///
+    /// Uses compact 24-byte `(track_id, size, last_used)` records so scanning a 5 GB
+    /// cache (~1,000+ tracks) allocates zero `PathBuf`/`String` entries for retained files.
     pub fn enforce_limit(&self, limit_mb: u64, protected_track_id: Option<u64>) {
         if limit_mb == 0 {
             return;
         }
-        let limit_bytes = limit_mb * 1024 * 1024;
-        let protected_name = protected_track_id.map(track_filename);
+        let limit_bytes = limit_mb.saturating_mul(1024 * 1024);
 
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return;
         };
 
         let mut total = 0u64;
-        let mut candidates: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+        let mut track_candidates: Vec<(u64, u64, SystemTime)> = Vec::new();
+        let mut other_candidates: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
         for entry in entries.flatten() {
-            let path = entry.path();
+            let fname = entry.file_name();
+            if !is_audio_file_name(&fname) {
+                continue;
+            }
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if !meta.is_file() || !is_audio_file(&path) {
+            if !meta.is_file() {
                 continue;
             }
             let size = meta.len();
             total = total.saturating_add(size);
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if protected_name.as_deref() == Some(name.as_str()) {
-                continue;
+            if let Some(tid) = parse_audio_track_id(&fname) {
+                if protected_track_id == Some(tid) {
+                    continue;
+                }
+                track_candidates.push((tid, size, last_used(&meta)));
+            } else {
+                other_candidates.push((entry.path(), size, last_used(&meta)));
             }
-            candidates.push((path, size, last_used(&meta)));
         }
 
         if total <= limit_bytes {
             return;
         }
 
-        candidates.sort_by_key(|item| item.2);
-        for (path, size, _) in candidates {
+        if other_candidates.is_empty() {
+            track_candidates.sort_by_key(|item| item.2);
+            for (tid, size, _) in track_candidates {
+                if total <= limit_bytes {
+                    break;
+                }
+                let path = self.track_path(tid);
+                if fs::remove_file(&path).is_ok() {
+                    total = total.saturating_sub(size);
+                    let _ = fs::remove_file(self.quality_path(tid));
+                }
+            }
+            return;
+        }
+
+        let mut merged: Vec<(Option<u64>, Option<PathBuf>, u64, SystemTime)> =
+            Vec::with_capacity(track_candidates.len() + other_candidates.len());
+        merged.extend(
+            track_candidates
+                .into_iter()
+                .map(|(tid, sz, ts)| (Some(tid), None, sz, ts)),
+        );
+        merged.extend(
+            other_candidates
+                .into_iter()
+                .map(|(p, sz, ts)| (None, Some(p), sz, ts)),
+        );
+        merged.sort_by_key(|item| item.3);
+        for (tid, custom_path, size, _) in merged {
             if total <= limit_bytes {
                 break;
             }
+            let path = match (tid, custom_path) {
+                (Some(id), _) => self.track_path(id),
+                (None, Some(p)) => p,
+                (None, None) => continue,
+            };
             if fs::remove_file(&path).is_ok() {
                 total = total.saturating_sub(size);
-                let sidecar = path.with_extension("q");
-                let _ = fs::remove_file(sidecar);
+                if let Some(id) = tid {
+                    let _ = fs::remove_file(self.quality_path(id));
+                } else {
+                    let _ = fs::remove_file(path.with_extension("q"));
+                }
             }
         }
     }
@@ -700,11 +763,13 @@ impl AudioCache {
         let mut total_bytes = 0u64;
         let mut count = 0usize;
         for entry in entries.flatten() {
-            let path = entry.path();
+            if !is_audio_file_name(&entry.file_name()) {
+                continue;
+            }
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if meta.is_file() && is_audio_file(&path) {
+            if meta.is_file() {
                 total_bytes = total_bytes.saturating_add(meta.len());
                 count += 1;
             }

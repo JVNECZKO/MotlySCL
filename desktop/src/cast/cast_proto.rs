@@ -259,6 +259,7 @@ pub async fn write_cast_frame<W: AsyncWrite + Unpin>(
 }
 
 /// Reads a 4-byte big-endian length-prefixed CastV2 frame capped at `MAX_CAST_FRAME_BYTES`.
+#[allow(dead_code)]
 pub async fn read_cast_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<CastMessage, String> {
     let mut len_buf = [0u8; 4];
     reader
@@ -275,6 +276,33 @@ pub async fn read_cast_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Cas
         .await
         .map_err(|e| format!("CastV2 frame body read error: {e}"))?;
     decode_cast_message(&body)
+}
+
+/// Cancel-safe buffered CastV2 frame reader safe to poll inside `tokio::select!`.
+pub async fn read_cast_frame_buffered<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> Result<CastMessage, String> {
+    loop {
+        if buf.len() >= 4 {
+            let len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+            if len == 0 || len > MAX_CAST_FRAME_BYTES {
+                return Err(format!("Invalid CastV2 frame length: {len}"));
+            }
+            if buf.len() >= 4 + len {
+                let msg = decode_cast_message(&buf[4..4 + len])?;
+                buf.drain(..4 + len);
+                return Ok(msg);
+            }
+        }
+        let n = reader
+            .read_buf(buf)
+            .await
+            .map_err(|e| format!("CastV2 frame read error: {e}"))?;
+        if n == 0 {
+            return Err("CastV2 stream closed".to_string());
+        }
+    }
 }
 
 #[cfg(test)]

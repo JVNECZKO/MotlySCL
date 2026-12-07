@@ -59,7 +59,16 @@ pub fn render_miniplayer(ctx: &egui::Context, props: MiniplayerProps<'_>) -> Min
         let art_rect = Rect::from_min_size(inner.min, Vec2::splat(art_size));
 
         if let Some(track) = props.current_track {
-            paint_artwork_active(ui, props.artwork, track.artwork_url.as_deref(), art_rect, 12.0);
+            paint_artwork_active(
+                ui,
+                props.artwork,
+                track
+                    .artwork_url
+                    .as_deref()
+                    .or(track.artist_avatar_url.as_deref()),
+                art_rect,
+                12.0,
+            );
         } else {
             ui.painter()
                 .rect_filled(art_rect, CornerRadius::same(12), glass(0.08));

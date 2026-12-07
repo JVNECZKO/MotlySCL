@@ -17,7 +17,7 @@ use crate::audio::eq::{EqParams, EqSource};
 use crate::audio::loudness::{LoudnessParams, LoudnessSource};
 use crate::audio::pitch::{TimePitchParams, TimePitchSource};
 
-const READ_BUF_CAPACITY: usize = 128 * 1024;
+const READ_BUF_CAPACITY: usize = 32 * 1024;
 const OPUS_SAMPLE_RATE: u32 = 48_000;
 const OPUS_MAX_FRAME_SAMPLES: usize = 5760;
 
@@ -414,7 +414,7 @@ pub fn open_analysis_source(path: &Path, seek_secs: f64) -> Option<Box<dyn Sourc
 
     let opus = is_ogg_opus(&head[..n]);
     let file = File::open(path).ok()?;
-    let buffered = BufReader::with_capacity(64 * 1024, file);
+    let buffered = BufReader::with_capacity(READ_BUF_CAPACITY, file);
     if opus {
         let (safe, _, _) = open_opus_source(buffered, seek_secs).ok()?;
         Some(Box::new(safe))
@@ -424,7 +424,7 @@ pub fn open_analysis_source(path: &Path, seek_secs: f64) -> Option<Box<dyn Sourc
     }
 }
 
-/// Builds a streaming `rodio::Player` backed by a 128 KB `BufReader` — never loads the full track into RAM.
+/// Builds a streaming `rodio::Player` backed by a lean 32 KB `BufReader` — never loads the full track into RAM.
 ///
 /// Any requested `initial_seek_secs` is executed synchronously on the `Source` **before**
 /// `player.append(...)` (away from the real-time audio callback thread), eliminating the

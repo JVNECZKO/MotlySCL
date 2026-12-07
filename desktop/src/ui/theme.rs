@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -130,7 +132,7 @@ pub const SCRIPT_KR: u8 = 1 << 1;
 pub const SCRIPT_CN: u8 = 1 << 2;
 pub const SCRIPT_SYM: u8 = 1 << 3;
 pub const SCRIPT_INTL: u8 = 1 << 4;
-const ALL_SCRIPT_MASKS: u8 = SCRIPT_JP | SCRIPT_KR | SCRIPT_CN | SCRIPT_SYM | SCRIPT_INTL;
+pub const ALL_SCRIPT_MASKS: u8 = SCRIPT_JP | SCRIPT_KR | SCRIPT_CN | SCRIPT_SYM | SCRIPT_INTL;
 
 pub fn semibold(size: f32) -> FontId {
     let fam = SEMIBOLD_FAMILY.get_or_init(|| FontFamily::Name(Arc::from("semibold")));
@@ -243,7 +245,12 @@ pub fn apply_theme(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-fn try_insert_font(defs: &mut FontDefinitions, key: &str, paths: &[&str]) -> bool {
+fn insert_deduped_font(
+    defs: &mut FontDefinitions,
+    seen_paths: &mut HashMap<PathBuf, String>,
+    key: &str,
+    paths: &[&str],
+) -> Option<String> {
     // Linux and macOS embed Noto Sans in the binary so UI and Vietnamese glyphs
     // render consistently regardless of host font configuration or app bundle paths.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -257,55 +264,69 @@ fn try_insert_font(defs: &mut FontDefinitions, key: &str, paths: &[&str]) -> boo
         if !bytes.is_empty() {
             defs.font_data
                 .insert(key.to_string(), FontData::from_static(bytes).into());
-            return true;
+            return Some(key.to_string());
         }
     }
 
     // AppImages can bundle Noto Sans at this stable relative path. Arch-based
     // systems (including CachyOS) also use /usr/share/fonts/noto rather than
     // Debian's /usr/share/fonts/truetype/noto directory.
+    #[cfg(target_os = "linux")]
     let filenames: &[&str] = match key {
         "ui_regular" => &["NotoSans-Regular.ttf", "NotoSans-Regular.ttc"],
         "ui_semibold" => &["NotoSans-Medium.ttf", "NotoSans-Medium.ttc"],
         "ui_bold" => &["NotoSans-Bold.ttf", "NotoSans-Bold.ttc"],
         _ => &[],
     };
-    let mut roots = Vec::new();
-    if let Some(appdir) = std::env::var_os("APPDIR") {
-        roots.push(std::path::PathBuf::from(appdir).join("usr/share/fonts/noto"));
-    }
-    if let Ok(executable) = std::env::current_exe() {
-        if let Some(bin_dir) = executable.parent() {
-            roots.push(bin_dir.join("../share/fonts/noto"));
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "linux")]
+    if !filenames.is_empty() {
+        let mut roots = Vec::new();
+        if let Some(appdir) = std::env::var_os("APPDIR") {
+            roots.push(PathBuf::from(appdir).join("usr/share/fonts/noto"));
         }
-    }
-    roots.extend([
-        std::path::PathBuf::from("/usr/share/fonts/noto"),
-        std::path::PathBuf::from("/usr/share/fonts/truetype/noto"),
-        std::path::PathBuf::from("/usr/share/fonts/opentype/noto"),
-    ]);
-    for root in roots {
-        for filename in filenames {
-            if let Ok(bytes) = std::fs::read(root.join(filename)) {
-                defs.font_data
-                    .insert(key.to_string(), FontData::from_owned(bytes).into());
-                return true;
+        if let Ok(executable) = std::env::current_exe() {
+            if let Some(bin_dir) = executable.parent() {
+                roots.push(bin_dir.join("../share/fonts/noto"));
+            }
+        }
+        roots.extend([
+            PathBuf::from("/usr/share/fonts/noto"),
+            PathBuf::from("/usr/share/fonts/truetype/noto"),
+            PathBuf::from("/usr/share/fonts/opentype/noto"),
+        ]);
+        for root in roots {
+            for filename in filenames {
+                candidates.push(root.join(filename));
             }
         }
     }
+    candidates.extend(paths.iter().map(PathBuf::from));
 
-    for path in paths {
-        if let Ok(bytes) = std::fs::read(path) {
-            defs.font_data
-                .insert(key.to_string(), FontData::from_owned(bytes).into());
-            return true;
+    for cand in candidates {
+        let canonical = std::fs::canonicalize(&cand).unwrap_or_else(|_| cand.clone());
+        if let Some(existing_key) = seen_paths.get(&canonical) {
+            return Some(existing_key.clone());
+        }
+        if let Some(bytes) = crate::platform::font_mmap::load_system_font_bytes(&canonical) {
+            seen_paths.insert(canonical, key.to_string());
+            defs.font_data.insert(
+                key.to_string(),
+                FontData {
+                    font: bytes,
+                    index: 0,
+                    tweak: Default::default(),
+                }
+                .into(),
+            );
+            return Some(key.to_string());
         }
     }
-    false
+    None
 }
 
 fn load_system_fonts(ctx: &egui::Context) {
-    apply_system_fonts(ctx, 0);
+    apply_system_fonts(ctx, 0, true);
 }
 
 /// Ensures any newly encountered CJK / Emoji / non-Latin script fallback fonts are
@@ -316,27 +337,44 @@ pub fn ensure_script_fonts(ctx: &egui::Context, loaded_mask: &mut u8, needed_mas
         return false;
     }
     *loaded_mask |= missing;
-    apply_system_fonts(ctx, *loaded_mask);
+    apply_system_fonts(ctx, *loaded_mask, true);
     true
 }
 
-/// Drops heavy optional CJK / Emoji fallback font buffers before hiding to tray so
-/// Windows `K32EmptyWorkingSet` / Linux idle footprint stays minimal.
+/// Drops heavy optional CJK / Emoji (and macOS symbol) fallback font buffers before
+/// hiding to tray/menu bar so idle RAM footprint stays minimal.
 pub fn reset_heavy_script_fonts(ctx: &egui::Context, loaded_mask: &mut u8) {
-    if *loaded_mask != 0 {
-        *loaded_mask = 0;
-        apply_system_fonts(ctx, 0);
+    let was_loaded = *loaded_mask != 0;
+    *loaded_mask = 0;
+    if was_loaded || cfg!(target_os = "macos") {
+        apply_system_fonts(ctx, 0, false);
     }
 }
 
-fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
-    let mut defs = FontDefinitions::default();
+/// Restores platform symbol fallback fonts when waking from tray/minimize.
+pub fn restore_ui_fonts(ctx: &egui::Context, loaded_mask: u8) {
+    #[cfg(target_os = "macos")]
+    apply_system_fonts(ctx, loaded_mask, true);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (ctx, loaded_mask);
+}
 
-    let has_reg = try_insert_font(
+fn apply_system_fonts(ctx: &egui::Context, script_mask: u8, include_ui_symbols: bool) {
+    ctx.set_fonts(build_font_definitions(script_mask, include_ui_symbols));
+}
+
+fn build_font_definitions(script_mask: u8, include_ui_symbols: bool) -> FontDefinitions {
+    let mut defs = FontDefinitions::empty();
+    let mut seen_paths: HashMap<PathBuf, String> = HashMap::new();
+
+    let has_reg = insert_deduped_font(
         &mut defs,
+        &mut seen_paths,
         "ui_regular",
         &[
             r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\tahoma.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
             "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttc",
             "/usr/share/fonts/TTF/NotoSans-Regular.ttf",
@@ -344,9 +382,11 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         ],
-    );
-    let has_semi = try_insert_font(
+    )
+    .is_some();
+    let has_semi = insert_deduped_font(
         &mut defs,
+        &mut seen_paths,
         "ui_semibold",
         &[
             r"C:\Windows\Fonts\seguisb.ttf",
@@ -356,35 +396,43 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         ],
-    );
+    )
+    .is_some();
 
     if has_reg {
-        // Drop unused built-in egui TTF buffers while keeping primary Regular + Semibold + Bold.
-        // Heavy CJK (~50 MB) & symbol fallback fonts are loaded lazily only when rendered text needs them.
-        defs.font_data
-            .retain(|k, _| k == "ui_regular" || k == "ui_semibold");
-        let has_bold = try_insert_font(
+        let has_bold = insert_deduped_font(
             &mut defs,
+            &mut seen_paths,
             "ui_bold",
             &[
                 r"C:\Windows\Fonts\segoeuib.ttf",
+                r"C:\Windows\Fonts\arialbd.ttf",
                 "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
                 "/usr/share/fonts/TTF/NotoSans-Bold.ttf",
                 "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
                 "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             ],
-        );
+        )
+        .is_some();
         #[cfg(target_os = "macos")]
-        let has_mac_sym = try_insert_font(
-            &mut defs,
-            "ui_mac_sym",
-            &[
-                "/System/Library/Fonts/Apple Symbols.ttf",
-                "/System/Library/Fonts/Menlo.ttc",
-            ],
-        );
+        let mac_sym_key = if include_ui_symbols {
+            insert_deduped_font(
+                &mut defs,
+                &mut seen_paths,
+                "ui_mac_sym",
+                &[
+                    "/System/Library/Fonts/Apple Symbols.ttf",
+                    "/System/Library/Fonts/Menlo.ttc",
+                ],
+            )
+        } else {
+            None
+        };
         #[cfg(not(target_os = "macos"))]
-        let has_mac_sym = false;
+        let mac_sym_key: Option<String> = {
+            let _ = include_ui_symbols;
+            None
+        };
 
         let fallback_specs: &[(u8, &str, &[&str])] = &[
             (
@@ -454,15 +502,30 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
         ];
 
         let mut fallbacks: Vec<String> = Vec::new();
+        let mut loaded_jp_cjk = false;
         for (bit, key, paths) in fallback_specs {
-            if (script_mask & *bit) != 0 && try_insert_font(&mut defs, key, paths) {
-                fallbacks.push((*key).to_string());
+            if (script_mask & *bit) == 0 {
+                continue;
+            }
+            // Japanese system fonts (YuGothR.ttc, NotoSansCJK, Hiragino) already include
+            // CJK Unified Ideographs (Kanji). Skip loading a second 20-45 MB Chinese TTC
+            // when a Japanese track triggers both SCRIPT_JP and SCRIPT_CN.
+            if *bit == SCRIPT_CN && loaded_jp_cjk {
+                continue;
+            }
+            if let Some(fb_key) = insert_deduped_font(&mut defs, &mut seen_paths, key, paths) {
+                if *bit == SCRIPT_JP {
+                    loaded_jp_cjk = true;
+                }
+                if !fallbacks.contains(&fb_key) {
+                    fallbacks.push(fb_key);
+                }
             }
         }
 
         let mut reg_chain = vec!["ui_regular".to_string()];
-        if has_mac_sym {
-            reg_chain.push("ui_mac_sym".to_string());
+        if let Some(ref sym) = mac_sym_key {
+            reg_chain.push(sym.clone());
         }
         reg_chain.extend(fallbacks.iter().cloned());
 
@@ -471,8 +534,8 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
             semi_chain.push("ui_semibold".to_string());
         }
         semi_chain.push("ui_regular".to_string());
-        if has_mac_sym {
-            semi_chain.push("ui_mac_sym".to_string());
+        if let Some(ref sym) = mac_sym_key {
+            semi_chain.push(sym.clone());
         }
         semi_chain.extend(fallbacks.iter().cloned());
 
@@ -483,8 +546,8 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
             bold_chain.push("ui_semibold".to_string());
         }
         bold_chain.push("ui_regular".to_string());
-        if has_mac_sym {
-            bold_chain.push("ui_mac_sym".to_string());
+        if let Some(ref sym) = mac_sym_key {
+            bold_chain.push(sym.clone());
         }
         bold_chain.extend(fallbacks);
 
@@ -523,7 +586,7 @@ fn apply_system_fonts(ctx: &egui::Context, script_mask: u8) {
         );
     }
 
-    ctx.set_fonts(defs);
+    defs
 }
 
 pub fn format_duration_ms(ms: u64) -> String {
@@ -573,5 +636,29 @@ mod tests {
         assert_eq!(detect_script_mask("BTS (방탄소년단)") & SCRIPT_KR, SCRIPT_KR);
         assert_eq!(detect_script_mask("周杰倫 - 晴天") & SCRIPT_CN, SCRIPT_CN);
         assert_eq!(detect_script_mask("Night Drive 🌙✨") & SCRIPT_SYM, SCRIPT_SYM);
+    }
+
+    #[test]
+    fn deduped_font_loader_reuses_single_buffer_for_shared_font_files() {
+        let dir = std::env::temp_dir().join(format!("motly_font_dedup_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = dir.join("shared.ttc");
+        std::fs::write(&shared, b"fake-ttc-payload").unwrap();
+        let shared_str = shared.to_string_lossy().into_owned();
+
+        let mut defs = FontDefinitions::default();
+        let base_len = defs.font_data.len();
+        let mut seen = HashMap::new();
+
+        let k1 = insert_deduped_font(&mut defs, &mut seen, "fb_jp", &[&shared_str]);
+        let k2 = insert_deduped_font(&mut defs, &mut seen, "fb_kr", &[&shared_str]);
+        let k3 = insert_deduped_font(&mut defs, &mut seen, "fb_cn", &[&shared_str]);
+
+        assert_eq!(k1.as_deref(), Some("fb_jp"));
+        assert_eq!(k2.as_deref(), Some("fb_jp"));
+        assert_eq!(k3.as_deref(), Some("fb_jp"));
+        assert_eq!(defs.font_data.len(), base_len + 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

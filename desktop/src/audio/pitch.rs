@@ -648,6 +648,7 @@ impl<S: Source> TimePitchSource<S> {
             if self.produce_grain(stretch) {
                 self.out_buf.pop_front()
             } else {
+                self.release_ola_buffers();
                 None
             }
         }

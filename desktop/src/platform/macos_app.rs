@@ -12,21 +12,30 @@
 //!   parked in the menu bar, so no orphan Dock icon is left behind.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Once;
+use std::sync::{Mutex, Once, OnceLock};
 
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
+use objc2::runtime::{ProtocolObject, Sel};
 use objc2::sel;
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSMenu,
     NSMenuItem,
 };
-use objc2_foundation::{ns_string, MainThreadMarker, NSProcessInfo, NSString};
+use objc2_foundation::{
+    ns_string, MainThreadMarker, NSActivityOptions, NSObjectProtocol, NSProcessInfo, NSString,
+};
 
 const APP_NAME: &str = "MotlySCL";
 
 static PROCESS_INIT: Once = Once::new();
 static DOCK_VISIBLE: AtomicBool = AtomicBool::new(true);
+
+struct SendActivity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+// SAFETY: Apple documents `NSProcessInfo` activity tokens (`beginActivityWithOptions:reason:`
+// and `endActivity:`) as thread-safe and valid to end from any thread.
+unsafe impl Send for SendActivity {}
+
+static PLAYBACK_ACTIVITY: OnceLock<Mutex<Option<SendActivity>>> = OnceLock::new();
 
 fn main_thread() -> Option<MainThreadMarker> {
     MainThreadMarker::new()
@@ -39,15 +48,17 @@ pub fn install() {
         return;
     };
     PROCESS_INIT.call_once(|| {
-        NSProcessInfo::processInfo().setProcessName(&NSString::from_str(APP_NAME));
-        let app = NSApplication::sharedApplication(mtm);
-        // Every bundled theme is dark; forcing Dark Aqua keeps the native chrome
-        // in step with egui instead of following the system light/dark setting.
-        // SAFETY: the appearance-name constant is an immutable framework string.
-        if let Some(dark) = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) } {
-            app.setAppearance(Some(&dark));
-        }
-        let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        objc2::rc::autoreleasepool(|_pool| {
+            NSProcessInfo::processInfo().setProcessName(&NSString::from_str(APP_NAME));
+            let app = NSApplication::sharedApplication(mtm);
+            // Every bundled theme is dark; forcing Dark Aqua keeps the native chrome
+            // in step with egui instead of following the system light/dark setting.
+            // SAFETY: the appearance-name constant is an immutable framework string.
+            if let Some(dark) = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) } {
+                app.setAppearance(Some(&dark));
+            }
+            let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        });
     });
 }
 
@@ -67,7 +78,7 @@ pub fn install_window_menu() {
 }
 
 fn build_window_menu(mtm: MainThreadMarker) {
-    {
+    objc2::rc::autoreleasepool(|_pool| {
         let app = NSApplication::sharedApplication(mtm);
         let Some(menubar) = app.mainMenu() else {
             return;
@@ -97,7 +108,7 @@ fn build_window_menu(mtm: MainThreadMarker) {
         menubar.addItem(&window_item);
 
         normalize_app_menu(&menubar);
-    }
+    });
 }
 
 /// `NSProcessInfo.setProcessName` is a no-op on modern macOS, so an unbundled
@@ -161,7 +172,7 @@ pub fn set_dock_icon_visible(visible: bool) {
     if DOCK_VISIBLE.load(Ordering::Acquire) == visible {
         return;
     }
-    {
+    objc2::rc::autoreleasepool(|_pool| {
         let app = NSApplication::sharedApplication(mtm);
         let policy = if visible {
             NSApplicationActivationPolicy::Regular
@@ -174,7 +185,7 @@ pub fn set_dock_icon_visible(visible: bool) {
                 activate();
             }
         }
-    }
+    });
 }
 
 /// Brings the app (and its window) to the front after being restored from the
@@ -183,9 +194,43 @@ pub fn activate() {
     let Some(mtm) = main_thread() else {
         return;
     };
-    let app = NSApplication::sharedApplication(mtm);
-    // Explicit user restoration (menu bar Show click or second-instance launch)
-    // must bring the window above other apps cleanly on macOS 14+ as well.
-    #[allow(deprecated)]
-    app.activateIgnoringOtherApps(true);
+    objc2::rc::autoreleasepool(|_pool| {
+        let app = NSApplication::sharedApplication(mtm);
+        // Explicit user restoration (menu bar Show click or second-instance launch)
+        // must bring the window above other apps cleanly on macOS 14+ as well.
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    });
+}
+
+/// Prevents macOS App Nap and background timer/network/CPU throttling while audio
+/// is playing (even when occluded, minimized to Dock, or parked in the menu bar),
+/// and releases the assertion immediately when playback pauses or stops so idle
+/// battery consumption remains minimal.
+pub fn set_playback_activity(active: bool) {
+    let slot = PLAYBACK_ACTIVITY.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    match (active, guard.is_some()) {
+        (true, false) => {
+            objc2::rc::autoreleasepool(|_pool| {
+                let token = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+                    NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical,
+                    ns_string!("Playing SoundCloud audio in background"),
+                );
+                *guard = Some(SendActivity(token));
+            });
+        }
+        (false, true) => {
+            if let Some(SendActivity(token)) = guard.take() {
+                objc2::rc::autoreleasepool(|_pool| {
+                    // SAFETY: `token` was created by `beginActivityWithOptions_reason` on
+                    // `NSProcessInfo::processInfo()` and is ended at most once.
+                    unsafe {
+                        NSProcessInfo::processInfo().endActivity(&token);
+                    }
+                });
+            }
+        }
+        _ => {}
+    }
 }

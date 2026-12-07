@@ -108,6 +108,8 @@ pub fn validate_public_playlist_url(raw: &str) -> Result<(Url, &'static str), St
     };
     let host = host_raw.trim_end_matches('.').to_ascii_lowercase();
     let platform = match host.as_str() {
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" => "YouTube",
+        "music.youtube.com" => "YouTube Music",
         "open.spotify.com" => "Spotify",
         "deezer.com" | "www.deezer.com" | "api.deezer.com" => "Deezer",
         "music.apple.com" => "Apple Music",
@@ -121,7 +123,7 @@ pub fn validate_public_playlist_url(raw: &str) -> Result<(Url, &'static str), St
         }
         _ => {
             return Err(
-                "Unsupported playlist URL host. Allowed: open.spotify.com, music.apple.com, deezer.com, tidal.com, music.amazon.*, resso.com — or paste 'Artist - Title' / CSV."
+                "Unsupported playlist URL host. Allowed: youtube.com, music.youtube.com, open.spotify.com, music.apple.com, deezer.com, tidal.com, music.amazon.*, resso.com — or paste 'Artist - Title' / CSV."
                     .to_string(),
             );
         }
@@ -278,6 +280,9 @@ pub async fn extract_playlist_seeds(
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         let (url, platform) = validate_public_playlist_url(trimmed)?;
         let mut extracted = match platform {
+            "YouTube" | "YouTube Music" => {
+                crate::api::youtube_import::extract_youtube_playlist(http, &url, platform).await
+            }
             "Deezer" => extract_deezer(http, &url).await,
             "Spotify" => extract_spotify_embed(http, &url).await,
             _ => extract_generic_music_page(http, url.as_str(), platform).await,
@@ -663,6 +668,17 @@ mod tests {
         let (_, am) =
             validate_public_playlist_url("https://music.amazon.co.uk/playlists/B0123").unwrap();
         assert_eq!(am, "Amazon Music");
+        let (_, yt) = validate_public_playlist_url(
+            "https://www.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i",
+        )
+        .unwrap();
+        assert_eq!(yt, "YouTube");
+        let (_, ytm) = validate_public_playlist_url(
+            "https://music.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i",
+        )
+        .unwrap();
+        assert_eq!(ytm, "YouTube Music");
+        assert!(validate_public_playlist_url("https://evil.youtube.com/playlist?list=PL12345678").is_err());
     }
 
     #[test]

@@ -382,6 +382,8 @@ pub struct Strings {
     pub perf_import_sub: &'static str,
     pub perf_wifi_cast_title: &'static str,
     pub perf_wifi_cast_sub: &'static str,
+    pub perf_discord_title: &'static str,
+    pub perf_discord_sub: &'static str,
     pub toast_ultra_lite_on: &'static str,
     pub toast_features_restored: &'static str,
 
@@ -448,6 +450,17 @@ pub struct Strings {
     pub update_dismiss_tip: &'static str,
     pub update_up_to_date: &'static str,
     pub update_check_failed: &'static str,
+
+    // Discord Rich Presence
+    pub discord_card_title: &'static str,
+    pub discord_card_sub: &'static str,
+    pub discord_enable_title: &'static str,
+    pub discord_enable_sub: &'static str,
+    pub discord_appid_label: &'static str,
+    pub discord_save_id_btn: &'static str,
+    pub discord_reset_id_btn: &'static str,
+    pub discord_id_saved_toast: &'static str,
+    pub discord_id_invalid_toast: &'static str,
 }
 
 static ENGLISH_STRINGS: Strings = Strings {
@@ -702,7 +715,7 @@ static ENGLISH_STRINGS: Strings = Strings {
     lyrics_instrumental: "Instrumental Track",
     lyrics_not_found: "No lyrics found for this track.",
     lyrics_retry: "Retry Lyrics",
-    import_hint_text: "https://open.spotify.com/playlist/...  or  Artist - Track Title",
+    import_hint_text: "https://youtube.com/playlist?list=...  or  https://open.spotify.com/playlist/...  or  Artist - Title",
     import_name_hint: "My Imported Mix",
     import_no_matches: "No matching tracks found on SoundCloud.",
     import_starting_btn: "Importing...",
@@ -742,9 +755,11 @@ static ENGLISH_STRINGS: Strings = Strings {
     perf_miniplayer_title: "Floating Miniplayer (Ctrl+M)",
     perf_miniplayer_sub: "Always-on-top compact player toggle on the player bar and Ctrl+M shortcut.",
     perf_import_title: "3rd-Party Playlist Importer",
-    perf_import_sub: "Import mixes from Spotify, Apple Music, Deezer, or CSV in the Playlists tab.",
+    perf_import_sub: "Import mixes from YouTube, Spotify, Apple Music, Deezer, or CSV in the Playlists tab.",
     perf_wifi_cast_title: "Wi-Fi Speakers (Google Cast & DLNA)",
     perf_wifi_cast_sub: "Shows the Cast icon on the player bar. Uses 0 RAM and runs no background scan until opened; turn OFF to hide.",
+    perf_discord_title: "Discord Rich Presence",
+    perf_discord_sub: "Displays \"Listening to MotlySCL\" with track cover art, live progress bar, and quick buttons on Discord. Uses 0 sockets & 0 tasks when OFF.",
     toast_ultra_lite_on: "Ultra-Lite Mode enabled — unused modules hidden & RAM trimmed",
     toast_features_restored: "All visual & app features restored",
 
@@ -808,6 +823,16 @@ static ENGLISH_STRINGS: Strings = Strings {
     update_dismiss_tip: "Dismiss this version",
     update_up_to_date: "You are on the latest version.",
     update_check_failed: "Could not check for updates right now.",
+
+    discord_card_title: "Discord Rich Presence",
+    discord_card_sub: "Share live \"Listening to MotlySCL\" status with artwork, timestamps, and SoundCloud links via local Discord IPC (no CPU spin if Discord is closed).",
+    discord_enable_title: "Enable Discord Rich Presence",
+    discord_enable_sub: "Connects safely in the background and clears your status automatically on pause idle or quit.",
+    discord_appid_label: "Custom Discord Application ID (optional, leave empty for MotlySCL default)",
+    discord_save_id_btn: "Apply ID",
+    discord_reset_id_btn: "Default",
+    discord_id_saved_toast: "Discord Application ID updated",
+    discord_id_invalid_toast: "Invalid Discord Application ID (expected 17–22 digits)",
 };
 
 static VIETNAMESE_STRINGS: Strings = Strings {
@@ -1062,7 +1087,7 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     lyrics_instrumental: "Nhạc không lời (Instrumental)",
     lyrics_not_found: "Không tìm thấy lời bài hát cho bản nhạc này.",
     lyrics_retry: "Tìm lại lời bài hát",
-    import_hint_text: "https://open.spotify.com/playlist/...  hoặc  Nghệ sĩ - Tên bài hát",
+    import_hint_text: "https://youtube.com/playlist?list=...  hoặc  https://open.spotify.com/playlist/...  hoặc  Nghệ sĩ - Tên bài",
     import_name_hint: "Danh sách nhạc đã nhập",
     import_no_matches: "Không tìm thấy bài hát khớp trên SoundCloud.",
     import_starting_btn: "Đang đồng bộ...",
@@ -1102,9 +1127,11 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     perf_miniplayer_title: "Miniplayer nổi trên cùng (Ctrl+M)",
     perf_miniplayer_sub: "Nút thu gọn Miniplayer ở thanh phát và phím tắt Ctrl+M.",
     perf_import_title: "Nhập Playlist từ nền tảng khác",
-    perf_import_sub: "Cho phép nhập playlist từ Spotify / Apple Music / Deezer / CSV trong mục Playlist; tắt để hủy & xóa bộ nhớ nhập.",
+    perf_import_sub: "Cho phép nhập playlist từ YouTube / Spotify / Apple Music / Deezer / CSV trong mục Playlist; tắt để hủy & xóa bộ nhớ nhập.",
     perf_wifi_cast_title: "Kết nối loa Wi-Fi (Google Cast & DLNA)",
     perf_wifi_cast_sub: "Hiện nút chọn loa Wi-Fi trên thanh phát. Tiêu tốn 0 RAM và không chạy ngầm khi chưa mở; tắt để ẩn hoàn toàn.",
+    perf_discord_title: "Hiển thị trên Discord (Rich Presence)",
+    perf_discord_sub: "Hiện \"Listening to MotlySCL\" kèm ảnh bìa, thanh thời gian chạy thật và 2 nút bấm trên Discord. Tắt đi là 0 socket, 0 tác vụ ngầm.",
     toast_ultra_lite_on: "Đã bật chế độ Siêu nhẹ — ẩn bớt tính năng và thu hồi RAM",
     toast_features_restored: "Đã bật lại toàn bộ giao diện & tính năng đầy đủ",
 
@@ -1168,6 +1195,16 @@ static VIETNAMESE_STRINGS: Strings = Strings {
     update_dismiss_tip: "Bỏ qua phiên bản này",
     update_up_to_date: "Bạn đang dùng phiên bản mới nhất.",
     update_check_failed: "Không thể kiểm tra cập nhật lúc này.",
+
+    discord_card_title: "Discord Rich Presence",
+    discord_card_sub: "Hiện trạng thái \"Listening to MotlySCL\" kèm ảnh bìa, thanh thời gian và nút nghe trên SoundCloud qua Discord IPC cục bộ (không tốn CPU khi tắt Discord).",
+    discord_enable_title: "Bật Discord Rich Presence",
+    discord_enable_sub: "Tự nối lại an toàn khi bạn mở Discord sau app và tự xóa trạng thái khi tạm dừng lâu hoặc thoát.",
+    discord_appid_label: "Discord Application ID tùy chỉnh (không bắt buộc, để trống dùng ID mặc định của MotlySCL)",
+    discord_save_id_btn: "Lưu ID",
+    discord_reset_id_btn: "Mặc định",
+    discord_id_saved_toast: "Đã cập nhật Discord Application ID",
+    discord_id_invalid_toast: "Application ID không hợp lệ (cần 17–22 chữ số)",
 };
 
 pub const fn tr(lang: Language) -> &'static Strings {
@@ -1244,9 +1281,14 @@ pub fn brightness_label(lang: Language, pct: i32) -> String {
 }
 
 pub fn cache_used_label(lang: Language, mb: f64, tracks: usize) -> String {
+    let size_text = if mb >= 1024.0 {
+        format!("{:.2} GB", mb / 1024.0)
+    } else {
+        format!("{mb:.1} MB")
+    };
     match lang {
-        Language::English => format!("{mb:.1} MB used  ·  {tracks} cached tracks"),
-        Language::Vietnamese => format!("Đã dùng {mb:.1} MB  ·  {tracks} bài đã đệm"),
+        Language::English => format!("{size_text} used  ·  {tracks} cached tracks"),
+        Language::Vietnamese => format!("Đã dùng {size_text}  ·  {tracks} bài đã đệm"),
     }
 }
 
@@ -1426,6 +1468,9 @@ mod tests {
             eq_preset_label(Language::Vietnamese, "Bass Boost"),
             "Tăng Bass"
         );
+        assert!(cache_used_label(Language::English, 250.0, 42).contains("250.0 MB"));
+        assert!(cache_used_label(Language::English, 2048.0, 300).contains("2.00 GB"));
+        assert!(cache_used_label(Language::Vietnamese, 5120.0, 800).contains("5.00 GB"));
         assert!(
             signed_in_oauth_toast(Language::Vietnamese, "Minh", true).contains("motlysuana.org")
         );

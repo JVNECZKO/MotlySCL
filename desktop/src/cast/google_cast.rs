@@ -17,7 +17,9 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 
-use crate::cast::cast_proto::{read_cast_frame, write_cast_frame, CastMessage};
+use crate::cast::cast_proto::{
+    read_cast_frame_buffered, write_cast_frame, CastMessage,
+};
 use crate::cast::{is_safe_lan_ipv4, CastTrackMeta};
 
 pub const NS_CONNECTION: &str = "urn:x-cast:com.google.cast.tp.connection";
@@ -338,10 +340,11 @@ impl GoogleCastTransport {
         write_cast_frame(writer, &msg).await
     }
 
-    pub async fn read_next(
+    pub async fn read_next_buffered(
         reader: &mut ReadHalf<TlsStream<TcpStream>>,
+        buf: &mut Vec<u8>,
     ) -> Result<CastMessage, String> {
-        read_cast_frame(reader).await
+        read_cast_frame_buffered(reader, buf).await
     }
 }
 

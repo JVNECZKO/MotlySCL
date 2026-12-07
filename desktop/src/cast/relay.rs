@@ -418,17 +418,11 @@ async fn handle_connection(
                 }
             }
         } else {
-            // Unknown final size on an active HLS `.part` download.
-            let start = match req_range {
-                Some(ParsedRange::From(s)) => s,
-                Some(ParsedRange::FromTo(s, _)) => s,
-                _ => 0,
-            };
-            if start > 0 && !is_live_active {
-                write_simple_status(&mut stream, "416 Range Not Satisfiable").await;
-                return Ok(());
-            }
-            (start, None, "200 OK", None, None)
+            // Unknown final size on an active HLS `.part` download: advertise `Accept-Ranges: none`
+            // and always stream from byte 0 with `200 OK` (per RFC 9110) so speakers never treat
+            // a non-zero offset as byte 0.
+            let _ = (req_range, is_live_active);
+            (0, None, "200 OK", None, None)
         };
 
     let mut headers = format!(
@@ -530,7 +524,13 @@ Connection: close\r\n",
 
         if n > 0 {
             stall_started = None;
-            if stream.write_all(&buf[..n]).await.is_err() {
+            let write_ok = tokio::select! {
+                _ = shutdown_rx.changed() => false,
+                res = tokio::time::timeout(Duration::from_secs(15), stream.write_all(&buf[..n])) => {
+                    matches!(res, Ok(Ok(())))
+                }
+            };
+            if !write_ok {
                 break;
             }
             pos += n as u64;

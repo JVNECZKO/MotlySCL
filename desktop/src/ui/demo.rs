@@ -295,6 +295,7 @@ pub fn build_demo(ctx: &egui::Context, artwork: &mut ArtworkCache) -> Option<Dem
             artwork_url: Some(artworks[art_idx].0.to_string()),
             permalink_url: Some(format!("https://soundcloud.com/motlyscl/track-{id}")),
             track_authorization: None,
+            created_at: Some("2024-06-15T12:00:00Z".to_string()),
             is_go_plus: go,
             liked,
         }

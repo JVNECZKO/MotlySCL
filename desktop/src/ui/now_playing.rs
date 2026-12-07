@@ -227,7 +227,10 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                     paint_artwork_hero(
                         ui,
                         props.artwork,
-                        track.artwork_url.as_deref(),
+                        track
+                            .artwork_url
+                            .as_deref()
+                            .or(track.artist_avatar_url.as_deref()),
                         art_rect,
                         20.0,
                     );
@@ -271,6 +274,18 @@ pub fn render_now_playing(ui: &mut Ui, props: NowPlayingProps<'_>) -> NowPlaying
                             egui::RichText::new(&track.artist)
                                 .font(regular(14.5))
                                 .color(TEXT_SECONDARY),
+                        );
+                    }
+                    if let Some(age) = track
+                        .created_at
+                        .as_deref()
+                        .and_then(|ts| crate::time_fmt::format_relative_upload_age(ts, props.lang))
+                    {
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(age)
+                                .font(regular(12.0))
+                                .color(TEXT_MUTED),
                         );
                     }
 

@@ -29,7 +29,8 @@ mod win {
     };
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        PostMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE,
+        IsIconic, PostMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
+        WM_CLOSE,
     };
 
     const ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
@@ -113,7 +114,7 @@ mod win {
                 } = event
                 {
                     if hid_click.load(Ordering::Acquire) {
-                        show_hwnd(hwnd, &hid_click);
+                        show_hwnd(hwnd);
                         let _ = tx_click.send(TrayAction::ShowRequested);
                         wake_click();
                     } else {
@@ -130,7 +131,7 @@ mod win {
             MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
                 if event.id == id_toggle {
                     if hid_menu.load(Ordering::Acquire) {
-                        show_hwnd(hwnd, &hid_menu);
+                        show_hwnd(hwnd);
                         let _ = action_tx.send(TrayAction::ShowRequested);
                         wake_menu();
                     } else {
@@ -169,7 +170,6 @@ mod win {
                     let _ = action_tx.send(TrayAction::Quit);
                     hid_menu.store(false, Ordering::Release);
                     unsafe {
-                        ShowWindow(hwnd as HWND, SW_SHOW);
                         PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
                     }
                     wake_menu();
@@ -222,6 +222,11 @@ mod win {
             }
         }
 
+        pub fn mark_minimized(&self) {
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.item_toggle.set_text(tr(lang).tray_show);
+        }
+
         pub fn mark_shown(&self) {
             let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
             self.item_toggle.set_text(tr(lang).tray_hide);
@@ -255,12 +260,11 @@ mod win {
         }
     }
 
-    fn show_hwnd(hwnd: isize, hidden: &AtomicBool) {
-        hidden.store(false, Ordering::Release);
+    fn show_hwnd(hwnd: isize) {
+        let hw = hwnd as HWND;
         unsafe {
-            ShowWindow(hwnd as HWND, SW_SHOW);
-            ShowWindow(hwnd as HWND, SW_RESTORE);
-            SetForegroundWindow(hwnd as HWND);
+            ShowWindow(hw, if IsIconic(hw) != 0 { SW_RESTORE } else { SW_SHOW });
+            SetForegroundWindow(hw);
         }
     }
 
@@ -305,6 +309,7 @@ mod linux {
         bg_tx: Arc<Mutex<Option<Sender<BgAction>>>>,
         lang: Mutex<Language>,
         playing: AtomicBool,
+        last_tooltip: Mutex<String>,
     }
 
     impl TrayController {
@@ -314,9 +319,14 @@ mod linux {
             hidden: Arc<AtomicBool>,
             wake: Arc<dyn Fn() + Send + Sync>,
         ) -> Option<Self> {
-            let image = image::load_from_memory(ICON_PNG).ok()?.to_rgba8();
-            let (w, h) = image.dimensions();
-            let icon = Icon::from_rgba(image.into_raw(), w, h).ok()?;
+            let decoded = image::load_from_memory(ICON_PNG).ok()?.to_rgba8();
+            let resized = image::imageops::resize(
+                &decoded,
+                32,
+                32,
+                image::imageops::FilterType::Triangle,
+            );
+            let icon = Icon::from_rgba(resized.into_raw(), 32, 32).ok()?;
             let labels = tr(Language::English);
             let menu = Menu::new();
             let toggle = MenuItem::new(labels.tray_hide, true, None);
@@ -434,6 +444,7 @@ mod linux {
                 bg_tx,
                 lang: Mutex::new(Language::English),
                 playing: AtomicBool::new(false),
+                last_tooltip: Mutex::new("MotlySCL".to_string()),
             })
         }
 
@@ -463,6 +474,10 @@ mod linux {
             let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
             self.toggle.set_text(tr(lang).tray_show);
         }
+        pub fn mark_minimized(&self) {
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.toggle.set_text(tr(lang).tray_show);
+        }
         pub fn mark_shown(&self) {
             let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
             self.toggle.set_text(tr(lang).tray_hide);
@@ -470,14 +485,25 @@ mod linux {
         pub fn quit_requested(&self) -> bool {
             self.quit_flag.load(Ordering::Acquire)
         }
-        pub fn update_now_playing(&self, _track: Option<(&str, &str)>, playing: bool) {
-            self.playing.store(playing, Ordering::Relaxed);
-            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
-            self.play.set_text(if playing {
-                tr(lang).tray_pause
-            } else {
-                tr(lang).tray_play
-            });
+        pub fn update_now_playing(&self, track: Option<(&str, &str)>, playing: bool) {
+            if self.playing.swap(playing, Ordering::Relaxed) != playing {
+                let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+                self.play.set_text(if playing {
+                    tr(lang).tray_pause
+                } else {
+                    tr(lang).tray_play
+                });
+            }
+            let next_tip = match track {
+                Some((title, artist)) if !artist.is_empty() => format!("MotlySCL — {title} ({artist})"),
+                Some((title, _)) => format!("MotlySCL — {title}"),
+                None => "MotlySCL".to_string(),
+            };
+            let mut guard = self.last_tooltip.lock().unwrap_or_else(|e| e.into_inner());
+            if *guard != next_tip {
+                *guard = next_tip.clone();
+                let _ = self._tray.set_tooltip(Some(next_tip));
+            }
         }
     }
 }
@@ -670,6 +696,12 @@ mod macos {
             self.toggle.set_text(tr(lang).tray_show);
         }
 
+        /// Updates menu label when minimized to Dock without hiding the Dock icon.
+        pub fn mark_minimized(&self) {
+            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+            self.toggle.set_text(tr(lang).tray_show);
+        }
+
         /// Called when the window comes back from the menu bar.
         pub fn mark_shown(&self) {
             macos_app::set_dock_icon_visible(true);
@@ -682,13 +714,14 @@ mod macos {
         }
 
         pub fn update_now_playing(&self, track: Option<(&str, &str)>, playing: bool) {
-            self.playing.store(playing, Ordering::Relaxed);
-            let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
-            self.play.set_text(if playing {
-                tr(lang).tray_pause
-            } else {
-                tr(lang).tray_play
-            });
+            if self.playing.swap(playing, Ordering::Relaxed) != playing {
+                let lang = *self.lang.lock().unwrap_or_else(|e| e.into_inner());
+                self.play.set_text(if playing {
+                    tr(lang).tray_pause
+                } else {
+                    tr(lang).tray_play
+                });
+            }
 
             let next_tip = match track {
                 Some((title, artist)) if !artist.is_empty() => {
@@ -733,6 +766,8 @@ mod stub {
         pub fn hide_now(&self) {
             self.hidden.store(true, Ordering::Release);
         }
+
+        pub fn mark_minimized(&self) {}
 
         pub fn mark_shown(&self) {}
 

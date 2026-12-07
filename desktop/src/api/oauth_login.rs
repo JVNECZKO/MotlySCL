@@ -106,6 +106,17 @@ pub async fn run_browser_oauth_flow(
         return;
     };
 
+    let is_safe_https = url::Url::parse(login.url.trim())
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some());
+    if !is_safe_https {
+        let _ = event_tx.send(AppEvent::AuthFailed {
+            auth_gen,
+            error: "OAuth login endpoint returned an invalid non-HTTPS URL".to_string(),
+        });
+        wake();
+        return;
+    }
+
     let _ = webbrowser::open(&login.url);
     let _ = event_tx.send(AppEvent::OAuthLoginUrlReady {
         auth_url: login.url,
@@ -291,18 +302,26 @@ fn read_cookie_db_private(src: &Path) -> Option<Vec<u8>> {
         std::process::id(),
         nanos
     ));
+    #[cfg(unix)]
+    let created = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+    };
+    #[cfg(not(unix))]
     let created = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&tmp);
-    if let Ok(file) = created {
-        drop(file);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        if std::fs::copy(src, &tmp).is_ok() {
+    if let Ok(mut dst_file) = created {
+        let copied = std::fs::File::open(src)
+            .and_then(|mut src_file| std::io::copy(&mut src_file, &mut dst_file))
+            .is_ok();
+        drop(dst_file);
+        if copied {
             let data = std::fs::read(&tmp).ok();
             let _ = std::fs::remove_file(&tmp);
             return data;

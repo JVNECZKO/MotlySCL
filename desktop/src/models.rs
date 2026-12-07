@@ -53,6 +53,8 @@ pub struct Track {
     pub artwork_url: Option<String>,
     pub permalink_url: Option<String>,
     pub track_authorization: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
     pub is_go_plus: bool,
     pub liked: bool,
 }

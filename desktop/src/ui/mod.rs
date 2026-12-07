@@ -52,11 +52,17 @@ use crate::i18n::{
     cleared_cache_toast, imported_playlist_toast, play_next_toast, playback_failed_toast,
     signed_in_oauth_toast, signed_in_toast, tr, update_available_label,
 };
+use crate::library_cache::{clear_library_cache, load_library_cache, save_library_cache};
 use crate::models::{
     AppEvent, LoginBrowserTab, NavTab, Playlist, ProfileTab, RepeatMode, SearchMode, SettingsTab,
     StreamQuality, Toast, ToastKind, Track, User, UserProfile,
 };
 use crate::platform::{NativeApp, TrayAction, TrayController};
+use crate::presence::discord::{
+    is_valid_client_id as is_valid_discord_id, normalize_client_id as normalize_discord_id,
+    DEFAULT_DISCORD_APP_ID,
+};
+use crate::presence::PresenceController;
 use crate::ui::backdrop::DynamicBackdrop;
 use crate::ui::main_view::{render_main_view, LikesFilterCache, MainViewProps};
 use crate::ui::miniplayer::{render_miniplayer, MiniplayerProps};
@@ -68,7 +74,7 @@ use crate::ui::player_bar::{render_player_bar, PlayerBarProps};
 use crate::ui::sidebar::{render_sidebar, SidebarProps};
 use crate::ui::theme::{
     anim_bool, apply_theme, detect_script_mask, ease_out_cubic, ensure_script_fonts, lerp_color,
-    reset_heavy_script_fonts, resolve_accent, semibold, set_active_theme,
+    reset_heavy_script_fonts, resolve_accent, restore_ui_fonts, semibold, set_active_theme,
     set_backdrop_effects_enabled, with_alpha, BG_BASE, ERROR_RED, GLASS_MODAL, GREEN_GO,
     TEXT_PRIMARY,
 };
@@ -90,6 +96,7 @@ pub struct MotlyApp {
     client: SoundCloudClient,
     audio: AudioEngine,
     headless: HeadlessController,
+    presence: PresenceController,
     artwork: ArtworkCache,
     media: MediaController,
     tray: Option<TrayController>,
@@ -123,6 +130,7 @@ pub struct MotlyApp {
     auth_session_gen: u64,
     profile_load_gen: u64,
     has_session_auth: bool,
+    discord_id_input: String,
     loaded_script_fonts: u8,
 
     output_devices: Vec<String>,
@@ -350,11 +358,14 @@ impl MotlyApp {
             t.set_language(config.language);
         }
 
+        let presence = PresenceController::new(rt.clone(), &config);
+
         let headless = HeadlessController::spawn(
             rt.clone(),
             client.clone(),
             audio.clone(),
             media.clone(),
+            presence.clone(),
             event_tx.clone(),
             window_hidden.clone(),
             wake_ui.clone(),
@@ -378,11 +389,26 @@ impl MotlyApp {
         set_active_theme(config.theme_preset);
         set_backdrop_effects_enabled(config.enable_backdrop_effects);
         let imported_playlists = load_imported_playlists(&cfg_path);
-        let initial_playlists = imported_playlists.clone();
+        let cached_library = if has_saved_token {
+            load_library_cache(&cfg_path)
+        } else {
+            None
+        };
+        let mut initial_playlists = imported_playlists.clone();
+        let (initial_user, initial_likes) = match cached_library {
+            Some(cached) => {
+                initial_playlists.extend(cached.playlists);
+                (cached.user, cached.likes_tracks)
+            }
+            None => (None, Vec::new()),
+        };
         let recent_history = load_recent_history(&cfg_path);
+        let default_recent_tab = !recent_history.is_empty();
         let cfg_path_str = cfg_path.display().to_string();
         let cache_dir_str = cache_dir.display().to_string();
         let crash_log_path_str = crash_log_path.display().to_string();
+
+        let initial_discord_id = config.discord_client_id.clone().unwrap_or_default();
 
         let mut app = Self {
             rt,
@@ -395,6 +421,7 @@ impl MotlyApp {
             client,
             audio,
             headless,
+            presence,
             artwork,
             media,
             tray,
@@ -418,7 +445,7 @@ impl MotlyApp {
             login_browser_tab: LoginBrowserTab::default(),
             show_token_plain: false,
             now_playing_open: false,
-            user: None,
+            user: initial_user,
             token_input: String::new(),
             eq_preset_name: String::new(),
             auth_busy: false,
@@ -430,6 +457,7 @@ impl MotlyApp {
             auth_session_gen: 0,
             profile_load_gen: 0,
             has_session_auth,
+            discord_id_input: initial_discord_id,
             loaded_script_fonts: 0,
             output_devices,
             cache_bytes,
@@ -460,7 +488,7 @@ impl MotlyApp {
             profile_likes_busy: false,
             profile_follow_busy: false,
             profile_error: None,
-            likes_tracks: Vec::new(),
+            likes_tracks: initial_likes,
             likes_rev: 0,
             likes_filter: String::new(),
             likes_filtered_cache: None,
@@ -502,8 +530,8 @@ impl MotlyApp {
             queue_index: None,
             recent_history,
             queue_drawer_open: false,
-            queue_drawer_recent_tab: false,
-            queue_page_recent_tab: false,
+            queue_drawer_recent_tab: default_recent_tab,
+            queue_page_recent_tab: default_recent_tab,
             quick_audio_open: false,
             cast_popover_open: false,
             cast_scan_busy: false,
@@ -537,7 +565,7 @@ impl MotlyApp {
         };
 
         let demo_mode = cfg!(feature = "demo-capture") && std::env::var_os("MOTLY_DEMO_VIEW").is_some();
-        app.scan_playlists_scripts(&app.imported_playlists.clone());
+        app.scan_loaded_scripts();
         if has_saved_token && !demo_mode {
             app.trigger_verify_auth();
         }
@@ -636,6 +664,8 @@ impl MotlyApp {
             transitions_enabled,
             self.active_load_gen,
             self.is_buffering,
+            self.current_quality == Some(StreamQuality::Preview),
+            self.config.artwork_mode == ArtworkMode::Off,
         );
         let hint = if transitions_enabled {
             compute_next_track_hint(
@@ -650,6 +680,37 @@ impl MotlyApp {
             None
         };
         self.audio.set_next_track_hint(hint);
+    }
+
+    fn sync_presence(&self) {
+        let snap = self.audio.snapshot();
+        let track = if snap.has_track {
+            self.current_track().cloned()
+        } else {
+            None
+        };
+        self.sync_presence_explicit(
+            track.as_ref(),
+            snap.is_playing,
+            snap.position_secs,
+            self.current_quality == Some(StreamQuality::Preview),
+        );
+    }
+
+    fn sync_presence_explicit(
+        &self,
+        track: Option<&Track>,
+        is_playing: bool,
+        position_secs: f64,
+        is_preview: bool,
+    ) {
+        self.presence.update_playback(
+            track,
+            is_playing,
+            position_secs,
+            is_preview,
+            self.config.artwork_mode == ArtworkMode::Off,
+        );
     }
 
     fn clear_search_state(&mut self) {
@@ -701,6 +762,7 @@ impl MotlyApp {
         self.artwork.release_gpu_textures();
         self.backdrop.release_texture();
         icons::clear_icon_cache(ctx);
+        ctx.clear_animations();
         reset_heavy_script_fonts(ctx, &mut self.loaded_script_fonts);
         if !self.profile_view_open {
             self.clear_profile_state();
@@ -816,6 +878,9 @@ impl MotlyApp {
     fn seek_to(&mut self, secs: f64, is_playing: bool) {
         self.audio.seek_async(self.client.clone(), secs);
         self.media.set_playback(is_playing, secs.max(0.0));
+        let track = self.current_track().cloned();
+        let is_preview = self.current_quality == Some(StreamQuality::Preview);
+        self.sync_presence_explicit(track.as_ref(), is_playing, secs.max(0.0), is_preview);
     }
 
     fn apply_feature_flags(&mut self, ctx: &egui::Context, trim_os_memory: bool) {
@@ -943,6 +1008,7 @@ impl MotlyApp {
             self.cast_devices.shrink_to_fit();
         }
 
+        self.presence.sync_config(&self.config);
         self.sync_headless();
 
         if trim_os_memory {
@@ -952,13 +1018,16 @@ impl MotlyApp {
     }
 
     fn scan_loaded_scripts(&mut self) {
-        if !self.config.enable_cjk_fonts {
+        if !self.config.enable_cjk_fonts
+            || self.loaded_script_fonts == crate::ui::theme::ALL_SCRIPT_MASKS
+        {
             return;
         }
         let mut mask = 0u8;
         for t in self
             .queue
             .iter()
+            .chain(self.recent_history.iter())
             .chain(self.likes_tracks.iter())
             .chain(self.discover_tracks.iter())
             .chain(self.search_results.iter())
@@ -1139,6 +1208,7 @@ impl MotlyApp {
         self.token_pending_persist = false;
         crate::platform::secrets::delete_secret("oauth_token");
         crate::platform::secrets::delete_secret("oauth_session_id");
+        clear_library_cache(&self.cfg_path);
         self.save_config();
         let _ = std::fs::remove_file(self.cfg_path.with_extension("json.bak"));
         self.token_input.clear();
@@ -1711,6 +1781,27 @@ impl MotlyApp {
         let _ = save_recent_history(&self.cfg_path, &self.recent_history);
     }
 
+    fn persist_library_cache(&self) {
+        if self.user.is_none()
+            && self.config.oauth_token.is_none()
+            && self.config.oauth_session_id.is_none()
+        {
+            return;
+        }
+        let sc_playlists: Vec<Playlist> = self
+            .playlists
+            .iter()
+            .filter(|pl| !self.imported_playlists.iter().any(|ip| ip.id == pl.id))
+            .cloned()
+            .collect();
+        let _ = save_library_cache(
+            &self.cfg_path,
+            self.user.as_ref(),
+            &self.likes_tracks,
+            &sc_playlists,
+        );
+    }
+
     fn play_next_in_queue(&mut self, ctx: &egui::Context, track: Track) {
         let title = track.title.clone();
         if let Some(cur) = self.queue_index {
@@ -1748,6 +1839,8 @@ impl MotlyApp {
                 if self.queue.is_empty() {
                     self.audio.stop();
                     self.queue_index = None;
+                    self.current_quality = None;
+                    self.sync_presence_explicit(None, false, 0.0, false);
                 } else {
                     let next = cur.min(self.queue.len() - 1);
                     self.play_queue_at(next);
@@ -1766,6 +1859,7 @@ impl MotlyApp {
         self.queue_index = None;
         self.current_quality = None;
         self.now_playing_open = false;
+        self.sync_presence_explicit(None, false, 0.0, false);
         self.sync_headless();
     }
 
@@ -2058,6 +2152,8 @@ impl MotlyApp {
         };
         if let Some(idx) = next_idx {
             self.play_queue_at(idx);
+        } else if from_ended && !self.audio.snapshot().is_playing {
+            self.sync_presence_explicit(None, false, 0.0, false);
         }
     }
 
@@ -2083,6 +2179,9 @@ impl MotlyApp {
             let now_playing = self.audio.toggle_pause();
             self.media.set_playback(now_playing, snap.position_secs);
             self.last_media_playing = Some(now_playing);
+            let track = self.current_track().cloned();
+            let is_preview = self.current_quality == Some(StreamQuality::Preview);
+            self.sync_presence_explicit(track.as_ref(), now_playing, snap.position_secs, is_preview);
         } else if !self.queue.is_empty() {
             let idx = self.queue_index.unwrap_or(0);
             self.play_queue_at(idx);
@@ -2119,6 +2218,7 @@ impl MotlyApp {
             &mut self.search_results,
             &mut self.likes_tracks,
             &mut self.queue,
+            &mut self.recent_history,
             &mut self.profile_popular,
             &mut self.profile_tracks,
             &mut self.profile_likes,
@@ -2146,15 +2246,26 @@ impl MotlyApp {
         }
         self.likes_rev = self.likes_rev.wrapping_add(1);
         self.likes_filtered_cache = None;
+        self.persist_library_cache();
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
         if let Some(synced) = self.headless.take_ui_sync() {
+            let prev_idx = self.queue_index;
             self.queue_index = synced.queue_index;
             self.active_load_gen = synced.active_load_gen;
             self.is_buffering = synced.is_buffering;
             if let Some(q) = synced.quality {
                 self.current_quality = Some(q);
+            }
+            if synced.queue_index != prev_idx {
+                if let Some(track) = synced
+                    .queue_index
+                    .and_then(|idx| self.queue.get(idx))
+                    .cloned()
+                {
+                    self.record_history(track);
+                }
             }
             self.sync_headless();
         }
@@ -2183,7 +2294,17 @@ impl MotlyApp {
                         self.save_config();
                     }
                     let welcome = signed_in_toast(self.config.language, &user.username);
+                    if self
+                        .user
+                        .as_ref()
+                        .is_some_and(|prev| prev.id != user.id)
+                    {
+                        self.likes_tracks.clear();
+                        self.playlists = self.imported_playlists.clone();
+                        clear_library_cache(&self.cfg_path);
+                    }
                     self.user = Some(user);
+                    self.persist_library_cache();
                     self.show_toast(ctx, ToastKind::Success, welcome);
                     self.trigger_likes(false);
                     self.trigger_playlists();
@@ -2252,6 +2373,7 @@ impl MotlyApp {
                             api_host == MOTLY_AUTH_API_HOST,
                         );
                         self.user = Some(user);
+                        self.persist_library_cache();
                         self.show_toast(ctx, ToastKind::Success, welcome);
                         self.trigger_likes(false);
                         self.trigger_playlists();
@@ -2443,6 +2565,7 @@ impl MotlyApp {
                     } else {
                         self.likes_tracks = tracks;
                     }
+                    self.persist_library_cache();
                 }
                 AppEvent::LikesFailed { auth_gen, error } => {
                     if auth_gen != self.auth_session_gen {
@@ -2464,6 +2587,7 @@ impl MotlyApp {
                     let mut merged = self.imported_playlists.clone();
                     merged.extend(playlists);
                     self.playlists = merged;
+                    self.persist_library_cache();
                 }
                 AppEvent::PlaylistsFailed { auth_gen, error } => {
                     if auth_gen != self.auth_session_gen {
@@ -2496,6 +2620,7 @@ impl MotlyApp {
                             pl.tracks = tracks.clone();
                         }
                     }
+                    self.persist_library_cache();
                     if self.pending_play_playlist_id == Some(playlist_id) {
                         self.pending_play_playlist_id = None;
                         if !tracks.is_empty() {
@@ -2542,9 +2667,9 @@ impl MotlyApp {
                         let (b, c) = self.audio.cache_stats();
                         self.cache_bytes = b;
                         self.cache_tracks = c;
-                        if entered_preview {
-                            if let Some(track) = self.current_track().cloned() {
-                                let snap = self.audio.snapshot();
+                        if let Some(track) = self.current_track().cloned() {
+                            let snap = self.audio.snapshot();
+                            if entered_preview {
                                 self.media.set_metadata(
                                     &track.title,
                                     &track.artist,
@@ -2552,18 +2677,30 @@ impl MotlyApp {
                                     track.artwork_url.as_deref(),
                                 );
                                 self.media.set_playback(snap.is_playing, snap.position_secs);
+                                self.show_toast(
+                                    ctx,
+                                    ToastKind::Info,
+                                    tr(self.config.language).preview_toast,
+                                );
                             }
-                            self.show_toast(
-                                ctx,
-                                ToastKind::Info,
-                                tr(self.config.language).preview_toast,
+                            self.sync_presence_explicit(
+                                Some(&track),
+                                snap.is_playing,
+                                snap.position_secs,
+                                quality.is_preview(),
                             );
+                        }
+                        if entered_preview {
+                            self.sync_headless();
                         }
                     }
                 }
                 AppEvent::TrackLoadFailed { generation, error } => {
                     if generation == self.active_load_gen {
                         self.is_buffering = false;
+                        if !self.audio.snapshot().has_track {
+                            self.sync_presence_explicit(None, false, 0.0, false);
+                        }
                         let msg = playback_failed_toast(self.config.language, &error);
                         self.show_toast(ctx, ToastKind::Error, msg);
                     }
@@ -2762,7 +2899,13 @@ impl MotlyApp {
                         if self.config.enable_lyrics && self.show_lyrics {
                             self.trigger_lyrics();
                         }
-                        self.record_history(track);
+                        self.record_history(track.clone());
+                        self.sync_presence_explicit(
+                            Some(&track),
+                            true,
+                            0.0,
+                            quality.is_preview(),
+                        );
                         self.sync_headless();
                     }
                 }
@@ -2805,6 +2948,9 @@ impl MotlyApp {
                     self.last_media_playing = Some(false);
                     let pos = self.audio.snapshot().position_secs;
                     self.media.set_playback(false, pos);
+                    let track = self.current_track().cloned();
+                    let is_preview = self.current_quality == Some(StreamQuality::Preview);
+                    self.sync_presence_explicit(track.as_ref(), false, pos, is_preview);
                     self.sync_headless();
                     let msg = tr(self.config.language).sleep_triggered_toast;
                     self.show_toast(ctx, ToastKind::Info, msg);
@@ -2878,8 +3024,14 @@ impl MotlyApp {
 
         while let Ok(action) = self.media_rx.try_recv() {
             match action {
-                MediaAction::Play => self.audio.play(),
-                MediaAction::Pause => self.audio.pause(),
+                MediaAction::Play => {
+                    self.audio.play();
+                    self.sync_presence();
+                }
+                MediaAction::Pause => {
+                    self.audio.pause();
+                    self.sync_presence();
+                }
                 MediaAction::Toggle => self.toggle_play_or_start(),
                 MediaAction::Next => self.play_next(false),
                 MediaAction::Previous => self.play_prev(),
@@ -2911,6 +3063,7 @@ impl MotlyApp {
                 TrayAction::Previous => self.play_prev(),
                 TrayAction::Quit => {
                     self.explicit_quit = true;
+                    self.presence.shutdown();
                     self.audio.disconnect_cast(None, None);
                     self.audio.stop();
                 }
@@ -3084,14 +3237,22 @@ impl NativeApp for MotlyApp {
         if let Some(ref tray) = self.tray {
             tray.mark_shown();
         }
+        restore_ui_fonts(&self.egui_ctx, self.loaded_script_fonts);
         self.scan_loaded_scripts();
     }
 
     fn on_minimize_to_taskbar(&mut self, ctx: &egui::Context) {
         self.release_idle_ui_resources(ctx);
+        if let Some(ref tray) = self.tray {
+            tray.mark_minimized();
+        }
     }
 
     fn on_restore_from_minimize(&mut self) {
+        if let Some(ref tray) = self.tray {
+            tray.mark_shown();
+        }
+        restore_ui_fonts(&self.egui_ctx, self.loaded_script_fonts);
         self.scan_loaded_scripts();
     }
 
@@ -3103,7 +3264,10 @@ impl NativeApp for MotlyApp {
     }
 
     fn on_exit(&mut self) {
+        self.presence.shutdown();
         self.audio.stop();
+        #[cfg(target_os = "macos")]
+        crate::platform::macos_app::set_playback_activity(false);
     }
 
     fn update(&mut self, ctx: &egui::Context, _window: &Window) {
@@ -3506,9 +3670,21 @@ impl NativeApp for MotlyApp {
                     self.return_page = None;
                 }
                 self.now_playing_open = false;
+                let was_profile = self.profile_view_open;
                 self.profile_view_open = false;
                 if tab != NavTab::Settings {
                     self.clear_profile_state();
+                }
+                if page_before_sidebar.tab == NavTab::Discover && tab != NavTab::Discover {
+                    self.discover_tracks.clear();
+                    self.discover_tracks.shrink_to_fit();
+                    self.discover_playlists.clear();
+                    self.discover_playlists.shrink_to_fit();
+                    self.selected_discover_playlist = None;
+                }
+                if was_profile || (page_before_sidebar.tab == NavTab::Discover && tab != NavTab::Discover) {
+                    #[cfg(not(target_os = "windows"))]
+                    crate::platform::trim_process_memory();
                 }
                 if tab == NavTab::Discover
                     && self.discover_tracks.is_empty()
@@ -3574,6 +3750,7 @@ impl NativeApp for MotlyApp {
                 oauth_waiting_url: self.oauth_waiting_url.as_deref(),
                 oauth_waiting_host: self.oauth_waiting_host.as_deref(),
                 has_session_auth: self.has_session_auth,
+                discord_id_input: &mut self.discord_id_input,
                 output_devices: &self.output_devices,
                 cache_bytes: self.cache_bytes,
                 cache_tracks: self.cache_tracks,
@@ -3721,9 +3898,14 @@ impl NativeApp for MotlyApp {
             .play_track_in_list
             .or(main_action.profile.play_track_in_list)
         {
-            // When picking a single song from Search, queue only that song and
+            // When picking a single song from Search results, queue only that song and
             // auto-populate SoundCloud Related Tracks ("Track Radio") instead of 25 search duplicates.
-            if !self.profile_view_open && self.active_tab == NavTab::Search {
+            // When playing from the Search landing Recently Played list (`search_results.is_empty()`),
+            // queue the full Recently Played list normally.
+            if !self.profile_view_open
+                && self.active_tab == NavTab::Search
+                && !self.search_results.is_empty()
+            {
                 if let Some(track) = list.get(idx).cloned() {
                     let seed_id = track.id;
                     self.queue = vec![track];
@@ -3983,6 +4165,12 @@ impl NativeApp for MotlyApp {
                 Err(e) => self.show_toast(ctx, ToastKind::Error, e),
             }
         }
+        if st.cache_limit_changed {
+            self.audio.enforce_cache_limit(self.config.audio_cache_limit_mb);
+            let (b, c) = self.audio.cache_stats();
+            self.cache_bytes = b;
+            self.cache_tracks = c;
+        }
         if st.refresh_cache_stats {
             let (b, c) = self.audio.cache_stats();
             self.cache_bytes = b;
@@ -4057,8 +4245,39 @@ impl NativeApp for MotlyApp {
         if st.check_for_updates {
             self.trigger_update_check(true);
         }
+        if st.save_discord_id {
+            let trimmed = self.discord_id_input.trim();
+            if trimmed.is_empty() || trimmed == DEFAULT_DISCORD_APP_ID {
+                self.config.discord_client_id = None;
+                self.discord_id_input.clear();
+                self.save_config();
+                self.presence.sync_config(&self.config);
+                let msg = tr(self.config.language).discord_id_saved_toast;
+                self.show_toast(ctx, ToastKind::Success, msg);
+            } else if is_valid_discord_id(trimmed) {
+                let norm = normalize_discord_id(Some(trimmed));
+                self.config.discord_client_id = Some(norm.clone());
+                self.discord_id_input = norm;
+                self.save_config();
+                self.presence.sync_config(&self.config);
+                let msg = tr(self.config.language).discord_id_saved_toast;
+                self.show_toast(ctx, ToastKind::Success, msg);
+            } else {
+                let msg = tr(self.config.language).discord_id_invalid_toast;
+                self.show_toast(ctx, ToastKind::Error, msg);
+            }
+        }
+        if st.reset_discord_id {
+            self.config.discord_client_id = None;
+            self.discord_id_input.clear();
+            self.save_config();
+            self.presence.sync_config(&self.config);
+            let msg = tr(self.config.language).discord_id_saved_toast;
+            self.show_toast(ctx, ToastKind::Info, msg);
+        }
         if st.config_changed {
             self.save_config();
+            self.presence.sync_config(&self.config);
             self.sync_headless();
         }
 

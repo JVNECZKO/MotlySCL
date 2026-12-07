@@ -54,6 +54,8 @@ jobs:
   macos:
     name: macOS Build, Test & Package
     runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     defaults:
       run:
         working-directory: desktop

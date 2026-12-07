@@ -7,8 +7,11 @@ mod cast;
 mod config;
 mod history;
 mod i18n;
+mod library_cache;
 mod models;
 mod platform;
+mod presence;
+mod time_fmt;
 mod ui;
 mod updater;
 
@@ -125,9 +128,10 @@ fn main() -> Result<(), String> {
 
     let cfg = config::AppConfig::load_from(&cfg_path);
 
-    // Compact Tokio pools (512 KB thread stack saves ~8 MB virtual/RSS overhead).
+    // Compact Tokio pool (1 async worker + max 2 blocking threads, 512 KB stacks)
+    // minimizes idle OS thread & work-stealing queue RAM overhead.
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(1)
         .max_blocking_threads(2)
         .thread_stack_size(512 * 1024)
         .enable_all()

@@ -12,7 +12,7 @@
       using winit, glutin, egui_glow (OpenGL), rodio/symphonia, and rustls with zero Electron or WebView2 bloat.
     </p>
     <p>
-      Features include Wi-Fi Speakers (Google Cast &amp; DLNA/UPnP), 13 modular performance toggles,
+      Features include Wi-Fi Speakers (Google Cast &amp; DLNA/UPnP), Discord Rich Presence, 14 modular performance toggles,
       Discover charts, Related Tracks Radio, non-DRM Go+ HQ (256kbps AAC/Opus/HLS),
       10-band graphic equalizer with custom presets, AutoMix beat-sync crossfade, smart volume
       normalization, A-B loop, Sleep Timer, synced LRCLib lyrics, third-party playlist importer,
@@ -30,6 +30,21 @@
   </screenshots>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.8.1" date="2026-12-07">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.1</url>
+      <description>
+        <p>Major pure-Rust RAM optimization (read-only OS font mmap, disabled egui default_fonts, minimal OpenGL config, CJK deduplication, idle font/animation flushing), YouTube &amp; YouTube Music public playlist importer, leaner streaming disk cache (16 KB write / 32 KB read, 50 MB–5 GB LRU presets with compact eviction), macOS App Nap playback assertion and occluded stepping fix, persistent guest/signed-in listening history and local library cache, Linux ChaCha20-Poly1305 fallback keystore, relative track upload age, resilient artwork CDN/avatar fallbacks, and audio mutex/crossfade &amp; Cast/Discord cancel-safety hardening.</p>
+      </description>
+    </release>
+    <release version="1.8.0" date="2026-12-06">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0</url>
+      <description>
+        <p>Prebuilt macOS 11+ Universal (.dmg/.zip) support, Discord Rich Presence over local IPC, 14 modular performance toggles, shared CJK/symbol font deduplication, PipeWire idle poll suppression, and expanded X11/AppImage runtime bundling.</p>
+      </description>
+    </release>
+    <release version="1.7.10" date="2026-12-06">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.10</url>
+    </release>
     <release version="1.7.9" date="2026-12-06">
       <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.9</url>
     </release>

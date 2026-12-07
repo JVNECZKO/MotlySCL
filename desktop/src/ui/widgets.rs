@@ -766,7 +766,16 @@ pub fn track_row(
         pos2(rect.left() + 40.0 + art_side * 0.5, rect.center().y),
         Vec2::splat(art_side),
     );
-    paint_artwork(ui, artwork, track.artwork_url.as_deref(), art_rect, 8.0);
+    paint_artwork(
+        ui,
+        artwork,
+        track
+            .artwork_url
+            .as_deref()
+            .or(track.artist_avatar_url.as_deref()),
+        art_rect,
+        8.0,
+    );
     if pointer_in_row && !(is_current && is_playing) {
         ui.painter()
             .rect_filled(art_rect, CornerRadius::same(8), shade(0.42 * h));
@@ -918,14 +927,39 @@ pub fn track_row(
         }
     }
 
+    let age_galley = track
+        .created_at
+        .as_deref()
+        .and_then(|ts| crate::time_fmt::format_relative_upload_age(ts, lang))
+        .map(|age| {
+            ui.painter().layout_no_wrap(
+                format!("  ·  {age}"),
+                regular(if compact { 11.5 } else { 12.0 }),
+                TEXT_MUTED,
+            )
+        });
+    let age_w = age_galley.as_ref().map(|g| g.size().x).unwrap_or(0.0);
+    let show_age = age_galley.is_some() && text_max_w > age_w + 64.0;
+    let artist_max_w = if show_age {
+        (text_max_w - age_w).max(40.0)
+    } else {
+        text_max_w
+    };
     let artist_rect = text_elided(
         ui,
         pos2(text_x, artist_y),
         &track.artist,
         regular(if compact { 12.0 } else { 12.5 }),
         TEXT_SECONDARY,
-        text_max_w,
+        artist_max_w,
     );
+    if show_age {
+        if let Some(galley) = age_galley {
+            let age_y = artist_rect.center().y - galley.size().y * 0.5;
+            ui.painter()
+                .galley(pos2(artist_rect.right(), age_y), galley, TEXT_MUTED);
+        }
+    }
     if let Some(aid) = track.artist_id.filter(|&id| id > 0) {
         let art_click_r = artist_rect.expand2(vec2(2.0, 2.0));
         let art_link = ui

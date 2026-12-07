@@ -8,6 +8,9 @@ use crate::i18n::Language;
 
 const DEFAULT_VOLUME: f32 = 0.75;
 const DEFAULT_CACHE_LIMIT_MB: u64 = 250;
+pub const MIN_CACHE_LIMIT_MB: u64 = 50;
+pub const MAX_CACHE_LIMIT_MB: u64 = 5120;
+pub const CACHE_LIMIT_PRESETS_MB: &[u64] = &[50, 100, 250, 500, 1024, 2048, 5120];
 
 /// Window backdrop rendering mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -374,9 +377,15 @@ pub struct AppConfig {
     pub enable_playlist_import: bool,
     #[serde(default = "default_true")]
     pub enable_wifi_cast: bool,
+    #[serde(default = "default_true")]
+    pub enable_discord_rpc: bool,
+
+    // Discord Rich Presence
+    #[serde(default)]
+    pub discord_client_id: Option<String>,
 }
 
-pub const PERF_FEATURE_COUNT: usize = 13;
+pub const PERF_FEATURE_COUNT: usize = 14;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -408,6 +417,7 @@ impl AppConfig {
         self.enable_miniplayer = false;
         self.enable_playlist_import = false;
         self.enable_wifi_cast = false;
+        self.enable_discord_rpc = false;
     }
 
     pub fn restore_all_features(&mut self) {
@@ -424,6 +434,7 @@ impl AppConfig {
         self.enable_miniplayer = true;
         self.enable_playlist_import = true;
         self.enable_wifi_cast = true;
+        self.enable_discord_rpc = true;
     }
 
     pub fn disabled_feature_count(&self) -> usize {
@@ -441,6 +452,7 @@ impl AppConfig {
             !self.enable_miniplayer,
             !self.enable_playlist_import,
             !self.enable_wifi_cast,
+            !self.enable_discord_rpc,
         ]
         .into_iter()
         .filter(|&off| off)
@@ -497,7 +509,18 @@ impl Default for AppConfig {
             enable_miniplayer: true,
             enable_playlist_import: true,
             enable_wifi_cast: true,
+            enable_discord_rpc: true,
+            discord_client_id: None,
         }
+    }
+}
+
+pub fn normalize_discord_client_id(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if crate::presence::discord::is_valid_client_id(t) {
+        Some(t.to_string())
+    } else {
+        None
     }
 }
 
@@ -610,12 +633,7 @@ pub fn resolve_app_paths() -> (PathBuf, PathBuf) {
         #[cfg(target_os = "macos")]
         if !cfg.exists() {
             if let Some(legacy_proj) = ProjectDirs::from("com", "MotlySCL", "MotlySCL") {
-                let legacy_cfg = legacy_proj.config_dir().join("config.json");
-                if legacy_cfg.exists() {
-                    if let Ok(raw) = fs::read(&legacy_cfg) {
-                        let _ = write_atomic_private(&cfg, &raw, false);
-                    }
-                }
+                migrate_legacy_config(&legacy_proj.config_dir().join("config.json"), &cfg);
             }
         }
         return (cfg, cache);
@@ -627,9 +645,162 @@ pub fn resolve_app_paths() -> (PathBuf, PathBuf) {
     )
 }
 
-/// Path of the per-user key that protects credentials at rest on macOS. It sits
-/// next to `config.json` and is created with mode `0600` on first use.
 #[cfg(target_os = "macos")]
+fn zeroize_secret_bytes(buf: &mut [u8]) {
+    use std::sync::atomic::{Ordering, compiler_fence};
+
+    for byte in buf.iter_mut() {
+        // SAFETY: `byte` points to initialized, exclusively owned memory in `buf`.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+/// Carries a pre-rename macOS config directory over to the current bundle id.
+///
+/// Copies `config.json` and, first, the `secrets.key` that decrypts the
+/// `local:v1:` envelopes inside it. Both copies create missing parent
+/// directories and publish via a `0600` temp file + `hard_link` so concurrent
+/// launches cannot overwrite each other. When the key cannot be carried over
+/// the migration stops before touching either file, so the next launch retries
+/// instead of leaving a config whose credentials can never be opened.
+#[cfg(target_os = "macos")]
+fn migrate_legacy_config(legacy_cfg: &Path, new_cfg: &Path) {
+    let Ok(raw) = fs::read(legacy_cfg) else {
+        return;
+    };
+    let (Some(legacy_dir), Some(new_dir)) = (legacy_cfg.parent(), new_cfg.parent()) else {
+        return;
+    };
+
+    let legacy_key = legacy_dir.join("secrets.key");
+    let new_key = new_dir.join("secrets.key");
+    if legacy_key.exists() && !new_key.exists() {
+        let Ok(mut key) = fs::read(&legacy_key) else {
+            return;
+        };
+        let copy_res = write_new_private_file(&new_key, &key);
+        zeroize_secret_bytes(&mut key);
+        if matches!(&copy_res, Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists) {
+            return;
+        }
+    }
+
+    if write_new_private_file(new_cfg, &raw).is_err() {
+        return;
+    }
+    scrub_plaintext_credentials(legacy_cfg);
+    // Carry over local history and imported playlists if not yet present in the new dir.
+    for sidecar in ["recent_history.json", "imported_playlists.json"] {
+        let src = legacy_dir.join(sidecar);
+        let dst = new_dir.join(sidecar);
+        if src.exists() && !dst.exists() {
+            if let Ok(bytes) = fs::read(&src) {
+                let _ = write_new_private_file(&dst, &bytes);
+            }
+        }
+    }
+}
+
+/// Creates a `0600` file atomically via temp file + `hard_link`, creating
+/// missing parent directories first and retrying staging-name collisions so
+/// `AlreadyExists` strictly reports a pre-existing destination file.
+#[cfg(target_os = "macos")]
+fn write_new_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const MAX_STAGING_ATTEMPTS: usize = 32;
+    static NEW_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(dir) = parent {
+        fs::create_dir_all(dir)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+
+    let mut staged = None;
+    for _ in 0..MAX_STAGING_ATTEMPTS {
+        let seq = NEW_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+        let tmp_path = match parent {
+            Some(dir) => dir.join(tmp_name),
+            None => PathBuf::from(tmp_name),
+        };
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)
+        {
+            Ok(file) => {
+                staged = Some((tmp_path, file));
+                break;
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+
+    let Some((tmp_path, mut file)) = staged else {
+        return Err(Error::other(format!(
+            "failed to allocate unique staging file for {}",
+            path.display()
+        )));
+    };
+
+    let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    let link_res = fs::hard_link(&tmp_path, path);
+    let _ = fs::remove_file(&tmp_path);
+    link_res
+}
+
+/// Blanks `oauth_token` / `oauth_session_id` in the superseded config so the
+/// plaintext original does not outlive the migration (CWE-312). Non-secret
+/// settings stay behind as a backup.
+#[cfg(target_os = "macos")]
+fn scrub_plaintext_credentials(path: &Path) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    // `load_from` tolerates a UTF-8 BOM; the scrubber has to as well, otherwise a
+    // BOM-prefixed legacy file silently keeps its plaintext credentials.
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return;
+    };
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    let mut touched = false;
+    for field in ["oauth_token", "oauth_session_id"] {
+        if let Some(slot) = object.get_mut(field) {
+            if !slot.is_null() {
+                *slot = serde_json::Value::Null;
+                touched = true;
+            }
+        }
+    }
+    if touched {
+        if let Ok(bytes) = serde_json::to_vec_pretty(&value) {
+            let _ = write_atomic_private(path, &bytes, false);
+        }
+    }
+}
+
+/// Path of the per-user key that protects credentials at rest on macOS (and on Linux
+/// when no unlocked Secret Service daemon is available). Sits next to `config.json` (`0600`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn secret_key_path() -> PathBuf {
     let (cfg, _) = resolve_app_paths();
     cfg.parent()
@@ -770,10 +941,19 @@ impl AppConfig {
             .oauth_api_host
             .as_deref()
             .and_then(normalize_oauth_api_host);
+        cfg.discord_client_id = cfg
+            .discord_client_id
+            .as_deref()
+            .and_then(normalize_discord_client_id);
         cfg.volume = if cfg.volume.is_finite() {
             cfg.volume.clamp(0.0, 1.0)
         } else {
             DEFAULT_VOLUME
+        };
+        cfg.audio_cache_limit_mb = match cfg.audio_cache_limit_mb {
+            0 => DEFAULT_CACHE_LIMIT_MB,
+            1000 => 1024,
+            v => v.clamp(MIN_CACHE_LIMIT_MB, MAX_CACHE_LIMIT_MB),
         };
         cfg.playback_speed = if cfg.playback_speed.is_finite() {
             cfg.playback_speed.clamp(0.5, 2.0)
@@ -938,6 +1118,92 @@ mod tests {
     // Linux test credentials are stored in one process-wide mock Secret Service,
     // so serialize config tests that write the same credential slots.
     static SECRET_CONFIG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_migration_carries_the_key_and_scrubs_plaintext_credentials() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let base =
+            std::env::temp_dir().join(format!("motly_legacy_mig_{}_{}", std::process::id(), seq));
+        let legacy_dir = base.join("com.MotlySCL.MotlySCL");
+        let new_dir = base.join("org.motlysuana.MotlySCL");
+        fs::create_dir_all(&legacy_dir).unwrap();
+
+        // BOM-prefixed legacy config with plaintext credentials, plus its key.
+        let legacy_cfg = legacy_dir.join("config.json");
+        fs::write(
+            &legacy_cfg,
+            "\u{feff}{\"oauth_token\":\"2-plaintext-token\",\"oauth_session_id\":\"2-session\",\"volume\":0.31}",
+        )
+        .unwrap();
+        let legacy_key = legacy_dir.join("secrets.key");
+        fs::write(&legacy_key, [7u8; 32]).unwrap();
+
+        // Do not pre-create `new_dir`: the first migration must create it on demand.
+        let new_cfg = new_dir.join("config.json");
+        let legacy_bytes = fs::read(&legacy_cfg).unwrap();
+        migrate_legacy_config(&legacy_cfg, &new_cfg);
+        assert!(new_dir.is_dir());
+
+        // The migrated config is a byte-for-byte copy, key carried over and locked
+        // down; the legacy file is scrubbed afterwards.
+        assert_eq!(fs::read(&new_cfg).unwrap(), legacy_bytes);
+        let migrated_key = new_dir.join("secrets.key");
+        assert_eq!(fs::read(&migrated_key).unwrap(), vec![7u8; 32]);
+        assert_eq!(
+            fs::metadata(&migrated_key).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // The legacy file keeps settings but no longer holds credentials.
+        let legacy_raw = fs::read_to_string(&legacy_cfg).unwrap();
+        let legacy_after: serde_json::Value =
+            serde_json::from_str(legacy_raw.trim_start_matches('\u{feff}')).unwrap();
+        assert!(legacy_after["oauth_token"].is_null());
+        assert!(legacy_after["oauth_session_id"].is_null());
+        assert!((legacy_after["volume"].as_f64().unwrap() - 0.31).abs() < 1e-6);
+
+        // An existing destination config is never replaced.
+        let sentinel_cfg = br#"{"volume":0.99}"#;
+        fs::write(&new_cfg, sentinel_cfg).unwrap();
+        migrate_legacy_config(&legacy_cfg, &new_cfg);
+        assert_eq!(fs::read(&new_cfg).unwrap(), sentinel_cfg);
+
+        // An existing destination key is never replaced.
+        fs::write(&migrated_key, [9u8; 32]).unwrap();
+        let other_cfg = new_dir.join("other.json");
+        migrate_legacy_config(&legacy_cfg, &other_cfg);
+        assert_eq!(fs::read(&migrated_key).unwrap(), vec![9u8; 32]);
+
+        // An unreadable legacy key aborts the migration before anything is
+        // written, so the next launch can retry.
+        fs::remove_file(&other_cfg).unwrap();
+        fs::remove_file(&migrated_key).unwrap();
+        fs::set_permissions(&legacy_key, fs::Permissions::from_mode(0o000)).unwrap();
+        let retry_cfg = new_dir.join("retry.json");
+        migrate_legacy_config(&legacy_cfg, &retry_cfg);
+        assert!(!retry_cfg.exists());
+        fs::set_permissions(&legacy_key, fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Pre-existing stale staging files must be retried rather than mistaken
+        // for an already-installed destination key.
+        let collide_dir = base.join("collide_dest");
+        fs::create_dir_all(&collide_dir).unwrap();
+        for n in 0..=10u64 {
+            fs::write(
+                collide_dir.join(format!(".secrets.key.tmp.{}.{}", std::process::id(), n)),
+                b"stale",
+            )
+            .unwrap();
+        }
+        migrate_legacy_config(&legacy_cfg, &collide_dir.join("config.json"));
+        assert_eq!(fs::read(collide_dir.join("secrets.key")).unwrap(), vec![7u8; 32]);
+        assert!(collide_dir.join("config.json").is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn normalize_oauth_token_handles_prefixes_quotes_and_whitespace() {
@@ -1235,6 +1501,7 @@ mod tests {
         assert!(recovered.enable_miniplayer);
         assert!(recovered.enable_playlist_import);
         assert!(recovered.enable_wifi_cast);
+        assert!(recovered.enable_discord_rpc);
         assert_eq!(recovered.disabled_feature_count(), 0);
 
         let _ = fs::remove_dir_all(&dir);
@@ -1271,7 +1538,18 @@ mod tests {
         assert!(!reloaded.enable_miniplayer);
         assert!(!reloaded.enable_playlist_import);
         assert!(!reloaded.enable_wifi_cast);
+        assert!(!reloaded.enable_discord_rpc);
         assert!(reloaded.is_ultra_lite());
+
+        let id_22 = "1234567890123456789012";
+        assert_eq!(normalize_discord_client_id(id_22).as_deref(), Some(id_22));
+        let rpc_cfg = AppConfig {
+            discord_client_id: Some("1579086432742678710".to_string()),
+            ..AppConfig::default()
+        };
+        rpc_cfg.save_to(&path).expect("save discord id");
+        let loaded_rpc = AppConfig::load_from(&path);
+        assert_eq!(loaded_rpc.discord_client_id.as_deref(), Some("1579086432742678710"));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1372,6 +1650,35 @@ mod tests {
         assert!(!persisted.contains("2-mig-plain-secret"));
         assert!(!persisted.contains("sid_mig_plain"));
         assert!(!bak_path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_limit_clamps_to_50mb_through_5gb_and_migrates_legacy_1000() {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "motly_cfg_cache_lim_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        fs::write(&path, r#"{"audio_cache_limit_mb":1000}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).audio_cache_limit_mb, 1024);
+
+        fs::write(&path, r#"{"audio_cache_limit_mb":10}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).audio_cache_limit_mb, MIN_CACHE_LIMIT_MB);
+
+        fs::write(&path, r#"{"audio_cache_limit_mb":99999}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).audio_cache_limit_mb, MAX_CACHE_LIMIT_MB);
+
+        fs::write(&path, r#"{"audio_cache_limit_mb":5120}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).audio_cache_limit_mb, 5120);
+
+        fs::write(&path, r#"{"audio_cache_limit_mb":0}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).audio_cache_limit_mb, DEFAULT_CACHE_LIMIT_MB);
 
         let _ = fs::remove_dir_all(&dir);
     }

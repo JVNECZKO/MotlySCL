@@ -34,6 +34,8 @@
 	<true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>MotlySCL uses the local network only when you choose to discover and cast audio to Google Cast or DLNA/UPnP Wi-Fi speakers.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © Motly Suana. Licensed under GPL-3.0.</string>
 </dict>

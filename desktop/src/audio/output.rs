@@ -274,6 +274,20 @@ pub fn detect_linux_sound_servers() -> SoundServerState {
     )
 }
 
+/// Returns `false` on Linux when PipeWire or PulseAudio is running (sound servers
+/// route `"default"` across sinks transparently, whereas polling CPAL/ALSA every 3s
+/// reparses `/usr/share/alsa/*.conf` and probes `/dev/snd/controlC*` FDs).
+pub fn should_poll_default_output_route() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !detect_linux_sound_servers().any_active()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
 /// Returns unique `(device_id, display_name)` signature of the OS default output device.
 pub fn default_output_signature() -> Option<(String, String)> {
     let dev = cpal::default_host().default_output_device()?;

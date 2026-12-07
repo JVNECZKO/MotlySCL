@@ -1,7 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
@@ -17,7 +18,9 @@ const HERO_SIZE_PX: u32 = 320;
 const MAX_CONCURRENT_DOWNLOADS: usize = 3;
 const MAX_INFLIGHT_DOWNLOADS: usize = 18;
 const MAX_FAILED_CACHE: usize = 96;
+const FAILED_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 const MAX_PALETTE_CACHE: usize = 160;
+const MAX_ARTWORK_BYTES: usize = 8 * 1024 * 1024;
 
 #[inline]
 fn mode_allows_fetch(mode_u8: u8, is_hero: bool) -> bool {
@@ -50,6 +53,8 @@ impl ArtworkPalette {
 struct LoadedArtwork {
     url: String,
     is_hero: bool,
+    hero_gen: u64,
+    cancelled: bool,
     image: Option<ColorImage>,
     accent: Option<Color32>,
     palette: Option<ArtworkPalette>,
@@ -67,7 +72,7 @@ pub struct ArtworkCache {
     hero: Option<(String, TextureHandle)>,
     hero_inflight: Option<String>,
     inflight: HashSet<String>,
-    failed: HashSet<String>,
+    failed: HashMap<String, Instant>,
     tx: Sender<LoadedArtwork>,
     rx: Receiver<LoadedArtwork>,
     http: reqwest::Client,
@@ -77,6 +82,7 @@ pub struct ArtworkCache {
     mode: ArtworkMode,
     mode_atomic: Arc<AtomicU8>,
     fetch_gen: Arc<AtomicU64>,
+    hero_gen: Arc<AtomicU64>,
 }
 
 impl ArtworkCache {
@@ -93,7 +99,7 @@ impl ArtworkCache {
             hero: None,
             hero_inflight: None,
             inflight: HashSet::new(),
-            failed: HashSet::new(),
+            failed: HashMap::new(),
             tx,
             rx,
             http: shared_http,
@@ -103,6 +109,7 @@ impl ArtworkCache {
             mode: ArtworkMode::Full,
             mode_atomic: Arc::new(AtomicU8::new(ArtworkMode::Full.as_u8())),
             fetch_gen: Arc::new(AtomicU64::new(0)),
+            hero_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -121,6 +128,7 @@ impl ArtworkCache {
         match mode {
             ArtworkMode::Full => {}
             ArtworkMode::NowPlayingOnly => {
+                self.fetch_gen.fetch_add(1, Ordering::AcqRel);
                 self.textures.clear();
                 self.inflight.clear();
                 self.inflight.shrink_to_fit();
@@ -137,6 +145,7 @@ impl ArtworkCache {
 
     /// Drops only the `320×320` Now Playing hero texture when the Now Playing sheet closes.
     pub fn release_hero(&mut self) {
+        self.hero_gen.fetch_add(1, Ordering::AcqRel);
         self.hero = None;
         self.hero_inflight = None;
     }
@@ -157,13 +166,18 @@ impl ArtworkCache {
     pub fn drain_ready(&mut self, ctx: &Context) {
         while let Ok(item) = self.rx.try_recv() {
             if item.is_hero {
+                let current_hero_gen = self.hero_gen.load(Ordering::Acquire);
+                if item.hero_gen != current_hero_gen {
+                    continue;
+                }
                 if self.hero_inflight.as_deref() == Some(item.url.as_str()) {
                     self.hero_inflight = None;
                 }
-                if self.mode == ArtworkMode::Off {
+                if item.cancelled || self.mode == ArtworkMode::Off {
                     continue;
                 }
                 if let Some(color_img) = item.image {
+                    self.failed.remove(&item.url);
                     let handle = ctx.load_texture(
                         format!("hero:{}", item.url),
                         color_img,
@@ -171,22 +185,20 @@ impl ArtworkCache {
                     );
                     self.hero = Some((item.url.clone(), handle));
                 } else {
-                    // Never retry a failed hero fetch on every frame; the fallback
-                    // (compact thumbnail via get_or_request below) still renders.
-                    if self.failed.len() >= MAX_FAILED_CACHE {
-                        self.failed.clear();
-                    }
-                    self.failed.insert(item.url.clone());
+                    // Cooldown failed hero fetches so we do not spam every frame,
+                    // while allowing automatic recovery after transient network errors.
+                    self.record_failed(item.url.clone());
                 }
                 self.record_color_meta(&item.url, item.accent, item.palette);
                 continue;
             }
 
             self.inflight.remove(&item.url);
-            if self.mode != ArtworkMode::Full {
+            if item.cancelled || self.mode != ArtworkMode::Full {
                 continue;
             }
             if let Some(color_img) = item.image {
+                self.failed.remove(&item.url);
                 let handle = ctx.load_texture(&item.url, color_img, TextureOptions::LINEAR);
                 if let Some((evicted_url, _)) = self.textures.push(item.url.clone(), handle) {
                     if evicted_url != item.url {
@@ -195,12 +207,31 @@ impl ArtworkCache {
                 }
                 self.record_color_meta(&item.url, item.accent, item.palette);
             } else {
-                if self.failed.len() >= MAX_FAILED_CACHE {
-                    self.failed.clear();
-                }
-                self.failed.insert(item.url);
+                self.record_failed(item.url);
             }
         }
+    }
+
+    fn record_failed(&mut self, url: String) {
+        let now = Instant::now();
+        if self.failed.len() >= MAX_FAILED_CACHE {
+            self.failed
+                .retain(|_, failed_at| now.duration_since(*failed_at) < FAILED_RETRY_COOLDOWN);
+            if self.failed.len() >= MAX_FAILED_CACHE {
+                self.failed.clear();
+            }
+        }
+        self.failed.insert(url, now);
+    }
+
+    fn is_in_failed_cooldown(&mut self, url: &str) -> bool {
+        if let Some(&failed_at) = self.failed.get(url) {
+            if failed_at.elapsed() < FAILED_RETRY_COOLDOWN {
+                return true;
+            }
+            self.failed.remove(url);
+        }
+        false
     }
 
     fn record_color_meta(
@@ -226,7 +257,7 @@ impl ArtworkCache {
         if self.textures.contains(&url) {
             return self.textures.get(&url);
         }
-        if self.failed.contains(&url)
+        if self.is_in_failed_cooldown(&url)
             || self.inflight.contains(&url)
             || self.inflight.len() >= MAX_INFLIGHT_DOWNLOADS
         {
@@ -248,8 +279,9 @@ impl ArtworkCache {
             return self.hero.as_ref().map(|(_, h)| h);
         }
         if self.hero_inflight.as_deref() != Some(hero_url.as_str())
-            && !self.failed.contains(&hero_url)
+            && !self.is_in_failed_cooldown(&hero_url)
         {
+            self.hero_gen.fetch_add(1, Ordering::AcqRel);
             self.hero_inflight = Some(hero_url.clone());
             self.spawn_fetch(ctx.clone(), hero_url, HERO_SIZE_PX, true);
         }
@@ -307,20 +339,37 @@ impl ArtworkCache {
         let mode_atomic = self.mode_atomic.clone();
         let fetch_gen = self.fetch_gen.clone();
         let expected_gen = fetch_gen.load(Ordering::Acquire);
+        let hero_gen = self.hero_gen.clone();
+        let expected_hero_gen = hero_gen.load(Ordering::Acquire);
 
         self.rt.spawn(async move {
             let is_stale = || {
-                fetch_gen.load(Ordering::Acquire) != expected_gen
+                (is_hero && hero_gen.load(Ordering::Acquire) != expected_hero_gen)
+                    || (!is_hero && fetch_gen.load(Ordering::Acquire) != expected_gen)
                     || hidden.load(Ordering::Acquire)
                     || !mode_allows_fetch(mode_atomic.load(Ordering::Acquire), is_hero)
             };
+            let send_cancelled = |url: String| {
+                let _ = tx.send(LoadedArtwork {
+                    url,
+                    is_hero,
+                    hero_gen: expected_hero_gen,
+                    cancelled: true,
+                    image: None,
+                    accent: None,
+                    palette: None,
+                });
+            };
             if is_stale() {
+                send_cancelled(url);
                 return;
             }
             let Ok(_permit) = sem.acquire().await else {
                 let _ = tx.send(LoadedArtwork {
                     url,
                     is_hero,
+                    hero_gen: expected_hero_gen,
+                    cancelled: false,
                     image: None,
                     accent: None,
                     palette: None,
@@ -328,44 +377,68 @@ impl ArtworkCache {
                 return;
             };
             if is_stale() {
+                send_cancelled(url);
                 return;
             }
-            let decoded = match http.get(&url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    if is_stale() {
-                        return;
-                    }
-                    match resp.bytes().await {
-                        Ok(bytes) => {
-                            if is_stale() {
-                                return;
-                            }
-                            tokio::task::spawn_blocking(move || {
-                                let dyn_img = image::load_from_memory(&bytes).ok()?;
-                                let resized =
-                                    if dyn_img.width() == size_px && dyn_img.height() == size_px {
-                                        dyn_img.to_rgba8()
-                                    } else {
-                                        dyn_img
-                                            .resize_to_fill(size_px, size_px, FilterType::Triangle)
-                                            .to_rgba8()
-                                    };
-                                let size = [resized.width() as usize, resized.height() as usize];
-                                let color = ColorImage::from_rgba_unmultiplied(size, resized.as_raw());
-                                let accent = extract_accent_color(&color);
-                                let palette = extract_artwork_palette(&color);
-                                Some((color, accent, palette))
-                            })
-                            .await
-                            .ok()
-                            .flatten()
-                        }
-                        Err(_) => None,
-                    }
+
+            let candidates = artwork_fallback_candidates(&url, is_hero);
+            let mut decoded = None;
+            for candidate in candidates {
+                if is_stale() {
+                    send_cancelled(url);
+                    return;
                 }
-                _ => None,
-            };
+                let Ok(resp) = http.get(&candidate).send().await else {
+                    continue;
+                };
+                if !resp.status().is_success() {
+                    continue;
+                }
+                if resp
+                    .content_length()
+                    .is_some_and(|len| len > MAX_ARTWORK_BYTES as u64)
+                {
+                    continue;
+                }
+                if is_stale() {
+                    send_cancelled(url);
+                    return;
+                }
+                let Ok(bytes) = resp.bytes().await else {
+                    continue;
+                };
+                if bytes.len() > MAX_ARTWORK_BYTES {
+                    continue;
+                }
+                if is_stale() {
+                    send_cancelled(url);
+                    return;
+                }
+                let maybe = tokio::task::spawn_blocking(move || {
+                    let dyn_img = image::load_from_memory(&bytes).ok()?;
+                    let resized = if dyn_img.width() == size_px && dyn_img.height() == size_px {
+                        dyn_img.to_rgba8()
+                    } else {
+                        dyn_img
+                            .resize_to_fill(size_px, size_px, FilterType::Triangle)
+                            .to_rgba8()
+                    };
+                    let size = [resized.width() as usize, resized.height() as usize];
+                    let color = ColorImage::from_rgba_unmultiplied(size, resized.as_raw());
+                    let accent = extract_accent_color(&color);
+                    let palette = extract_artwork_palette(&color);
+                    Some((color, accent, palette))
+                })
+                .await
+                .ok()
+                .flatten();
+                if maybe.is_some() {
+                    decoded = maybe;
+                    break;
+                }
+            }
             if is_stale() {
+                send_cancelled(url);
                 return;
             }
             let (image, accent, palette) = match decoded {
@@ -375,6 +448,8 @@ impl ArtworkCache {
             let _ = tx.send(LoadedArtwork {
                 url,
                 is_hero,
+                hero_gen: expected_hero_gen,
+                cancelled: false,
                 image,
                 accent,
                 palette,
@@ -419,7 +494,7 @@ impl ArtworkCache {
 }
 
 fn hero_artwork_url(raw: &str) -> String {
-    let trimmed = raw.trim();
+    let trimmed = normalize_artwork_scheme(raw.trim());
     for pat in [
         "-large.",
         "-t200x200.",
@@ -432,7 +507,49 @@ fn hero_artwork_url(raw: &str) -> String {
             return trimmed.replace(pat, "-t500x500.");
         }
     }
-    trimmed.to_string()
+    trimmed
+}
+
+fn normalize_artwork_scheme(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix("http://") {
+        format!("https://{rest}")
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Builds deduplicated fallback URL candidates when SoundCloud CDN lacks a rewritten
+/// size variant (e.g. older avatars/tracks returning 404 for `-t200x200.` or `-t500x500.`).
+fn artwork_fallback_candidates(url: &str, is_hero: bool) -> Vec<String> {
+    let primary = normalize_artwork_scheme(url.trim());
+    let mut out = Vec::with_capacity(4);
+    if !primary.is_empty() {
+        out.push(primary.clone());
+    }
+    const VARIANTS: &[&str] = &[
+        "-t200x200.",
+        "-t500x500.",
+        "-t300x300.",
+        "-large.",
+        "-crop.",
+        "-original.",
+    ];
+    let fallbacks: &[&str] = if is_hero {
+        &["-t300x300.", "-large.", "-t200x200."]
+    } else {
+        &["-large.", "-t300x300.", "-t500x500."]
+    };
+    if let Some(matched) = VARIANTS.iter().copied().find(|pat| primary.contains(pat)) {
+        for &target in fallbacks {
+            if target != matched {
+                let cand = primary.replace(matched, target);
+                if !out.contains(&cand) {
+                    out.push(cand);
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -732,12 +849,16 @@ mod tests {
         let hidden = Arc::new(AtomicBool::new(false));
         let mut cache = ArtworkCache::new(rt.handle().clone(), http, hidden);
 
-        cache.failed.insert("https://example.com/bad.jpg".to_string());
+        cache
+            .failed
+            .insert("https://example.com/bad.jpg".to_string(), Instant::now());
         cache.inflight.insert("https://example.com/in.jpg".to_string());
         cache.hero_inflight = Some("https://example.com/hero.jpg".to_string());
         let _ = cache.tx.send(LoadedArtwork {
             url: "https://example.com/queued.jpg".to_string(),
             is_hero: false,
+            hero_gen: 0,
+            cancelled: false,
             image: Some(ColorImage::new([4, 4], vec![Color32::RED; 16])),
             accent: Some(Color32::RED),
             palette: None,
@@ -753,6 +874,8 @@ mod tests {
         let _ = cache.tx.send(LoadedArtwork {
             url: "https://example.com/queued2.jpg".to_string(),
             is_hero: true,
+            hero_gen: 0,
+            cancelled: false,
             image: Some(ColorImage::new([4, 4], vec![Color32::BLUE; 16])),
             accent: None,
             palette: None,
@@ -761,5 +884,23 @@ mod tests {
         assert!(cache.rx.is_empty());
         assert!(cache.failed.is_empty());
         assert_eq!(cache.mode_atomic.load(Ordering::Acquire), ArtworkMode::Off.as_u8());
+    }
+
+    #[test]
+    fn artwork_fallback_candidates_cover_large_and_upgrade_http() {
+        let thumb = artwork_fallback_candidates(
+            "http://i1.sndcdn.com/artworks-123-t200x200.jpg",
+            false,
+        );
+        assert_eq!(thumb[0], "https://i1.sndcdn.com/artworks-123-t200x200.jpg");
+        assert!(thumb.contains(&"https://i1.sndcdn.com/artworks-123-large.jpg".to_string()));
+        assert!(thumb.contains(&"https://i1.sndcdn.com/artworks-123-t500x500.jpg".to_string()));
+
+        let hero = artwork_fallback_candidates(
+            "https://i1.sndcdn.com/artworks-123-t500x500.jpg",
+            true,
+        );
+        assert_eq!(hero[0], "https://i1.sndcdn.com/artworks-123-t500x500.jpg");
+        assert!(hero.contains(&"https://i1.sndcdn.com/artworks-123-large.jpg".to_string()));
     }
 }
